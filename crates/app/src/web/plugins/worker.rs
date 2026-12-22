@@ -32,7 +32,11 @@ struct InstanceState {
     /// The CPU time left for the current request, in milliseconds, as of
     /// `resumed`.
     budget: f64,
+    /// Per-request CPU slice limit, refreshed on `progress.set` heartbeats.
+    limit: f64,
     resumed: f64,
+    /// When the current request started, for enforcing `MAX_PROGRESS_DEADLINE`.
+    request_started: f64,
     timer: Option<(i32, Closure<dyn FnMut()>)>,
     /// The wall-clock deadline of the current request, host calls included.
     deadline: Option<(i32, Closure<dyn FnMut()>)>,
@@ -177,6 +181,8 @@ impl Instance {
             let mut state = self.state.borrow_mut();
             state.pending = Some((id, sender));
             state.budget = limit;
+            state.limit = limit;
+            state.request_started = now();
             state.context = documents.to_vec();
         }
         let message = Object::new();
@@ -291,9 +297,19 @@ fn arm(state: &Rc<RefCell<InstanceState>>, dead: &Rc<Cell<bool>>, worker: &Worke
     state.borrow_mut().timer = Some((handle, expired));
 }
 
-/// Ends the current request after a minute of wall-clock time, however its
-/// time was spent, discarding the worker (section 6).
+/// Ends the current request after a minute of idle wall-clock time (or up to
+/// `MAX_PROGRESS_DEADLINE` when actively reporting progress), discarding the
+/// worker (section 6).
 fn set_deadline(state: &Rc<RefCell<InstanceState>>, dead: &Rc<Cell<bool>>, worker: &Worker) {
+    if let Some((old, _)) = state.borrow_mut().deadline.take() {
+        window().clear_timeout_with_handle(old);
+    }
+    let elapsed = (now() - state.borrow().request_started).max(0.);
+    let remaining_cap = (refmd_plugins::browser::MAX_PROGRESS_DEADLINE - elapsed).max(0.);
+    let timeout_ms = refmd_plugins::browser::REQUEST_DEADLINE
+        .min(remaining_cap)
+        .ceil()
+        .max(1.) as i32;
     let expired = {
         let (state, dead, worker) = (state.clone(), dead.clone(), worker.clone());
         Closure::<dyn FnMut()>::new(move || {
@@ -311,7 +327,7 @@ fn set_deadline(state: &Rc<RefCell<InstanceState>>, dead: &Rc<Cell<bool>>, worke
     let handle = window()
         .set_timeout_with_callback_and_timeout_and_arguments_0(
             expired.as_ref().unchecked_ref(),
-            refmd_plugins::browser::REQUEST_DEADLINE as i32,
+            timeout_ms,
         )
         .unwrap_or_default();
     state.borrow_mut().deadline = Some((handle, expired));
@@ -376,6 +392,22 @@ fn handle(
             }
         }
         Some("paused") => disarm(state),
+        Some("progress") => {
+            if state.borrow().pending.is_some() {
+                let cap_ok = {
+                    let mut st = state.borrow_mut();
+                    let ok =
+                        now() - st.request_started < refmd_plugins::browser::MAX_PROGRESS_DEADLINE;
+                    if ok {
+                        st.budget = st.limit;
+                    }
+                    ok
+                };
+                if cap_ok {
+                    set_deadline(state, dead, worker);
+                }
+            }
+        }
         Some("logs") => {
             let Some(plugins) = plugins.upgrade() else {
                 return;

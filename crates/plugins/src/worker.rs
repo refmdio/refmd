@@ -141,6 +141,7 @@ async fn instantiate(data: &JsValue) -> Result<(), PluginError> {
                 origin,
                 budget: HostBudget::default(),
                 exhausted: None,
+                progress_reported: false,
             },
             exports: None,
             started_ms: js_sys::Date::now(),
@@ -366,6 +367,10 @@ fn host_call(pointer: i32, length: i32) -> i64 {
                 ..
             } = state;
             let response = dispatcher.handle(services, &request);
+            if services.progress_reported {
+                services.progress_reported = false;
+                state.host_call_bytes = 0;
+            }
             // A request past its host calls or its deadline ends here.
             if dispatcher.exhausted() {
                 return Err(PluginError::limit("too many host calls in one request"));
@@ -461,6 +466,7 @@ struct WorkerServices {
     /// time limit, and why it was stopped, if it was.
     budget: HostBudget,
     exhausted: Option<PluginError>,
+    progress_reported: bool,
 }
 
 impl WorkerServices {
@@ -515,6 +521,11 @@ impl Services for WorkerServices {
     /// The page performs the interface's host functions; `reads` goes with
     /// the call, as the page does not see the plugin's grants.
     fn client(&mut self, method: &str, params: &Value, reads: bool) -> Result<Value, PluginError> {
+        if method == "progress.set" {
+            self.budget.note_progress(js_sys::Date::now());
+            self.progress_reported = true;
+            post(&[("kind", "progress".into())]);
+        }
         self.page(method, json!({ "params": params, "reads": reads }))
     }
 

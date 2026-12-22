@@ -10,7 +10,7 @@ use crate::PluginError;
 use crate::capability::{Capability, Grants};
 
 /// The most host calls during one request (docs/plugins.md, section 7).
-pub const MAX_CALLS_PER_REQUEST: u32 = 10_000;
+pub const MAX_CALLS_PER_REQUEST: u32 = 50_000;
 
 /// The most notifications a plugin may show during one request.
 pub const MAX_NOTIFICATIONS_PER_REQUEST: u32 = 5;

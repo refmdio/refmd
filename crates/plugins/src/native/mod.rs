@@ -90,9 +90,13 @@ pub struct LoadedPlugin {
     module: Module,
 }
 
-/// Wall-clock deadline for one request on desktop (matching Web's 60 s cap),
+/// Idle wall-clock deadline for one request on desktop (matching Web's 60 s cap),
 /// preventing unbounded host-call loops outside WASM CPU ticks.
 const WALL_CLOCK_DEADLINE: Duration = Duration::from_secs(60);
+
+/// Absolute wall-clock cap for a long-running request that actively reports
+/// progress via `progress.set` (30 minutes, matching Web).
+const MAX_PROGRESS_DEADLINE: Duration = Duration::from_secs(1800);
 
 struct State<S> {
     services: S,
@@ -100,10 +104,14 @@ struct State<S> {
     limits: StoreLimits,
     /// The CPU time left for the current request, as of `resumed`.
     budget: Duration,
+    /// Per-request CPU slice limit, refreshed on `progress.set` heartbeats.
+    request_limit: Duration,
     /// When the plugin last started or resumed running.
     resumed: Instant,
-    /// When the current request began (wall-clock deadline check).
+    /// When the current request began (hard wall-clock cap check).
     request_started: Instant,
+    /// When the request started or last reported progress (idle deadline check).
+    last_progress: Instant,
     /// Cumulative `refmd::call` payload bytes read in the current request.
     host_call_bytes: usize,
     /// Monotonic origin for Micro-WASI `clock_time_get(MONOTONIC)`.
@@ -147,8 +155,10 @@ impl<S: Services + 'static> Instance<S> {
                 .with_script(plugin.manifest.script.clone()),
             limits,
             budget: Duration::MAX,
+            request_limit: Duration::MAX,
             resumed: now,
             request_started: now,
+            last_progress: now,
             host_call_bytes: 0,
             started: now,
             logs: LogBuffer::new(),
@@ -172,9 +182,11 @@ impl<S: Services + 'static> Instance<S> {
                     // CPU time limit (docs/plugins.md, section 7), but the
                     // whole request still has a 60 s wall-clock deadline and
                     // cumulative host-call byte quota.
-                    let remaining = {
+                    let mut remaining = {
                         let state = caller.data();
-                        if state.request_started.elapsed() > WALL_CLOCK_DEADLINE {
+                        if state.last_progress.elapsed() > WALL_CLOCK_DEADLINE
+                            || state.request_started.elapsed() > MAX_PROGRESS_DEADLINE
+                        {
                             return Err(wasmtime::Error::new(PluginError::limit(
                                 "request wall-clock deadline exceeded",
                             )));
@@ -182,6 +194,10 @@ impl<S: Services + 'static> Instance<S> {
                         state.budget.saturating_sub(state.resumed.elapsed())
                     };
                     let request = read(&mut caller, pointer, length)?;
+                    let is_progress = serde_json::from_slice::<Value>(&request)
+                        .ok()
+                        .and_then(|v| v["method"].as_str().map(|m| m == "progress.set"))
+                        .unwrap_or(false);
                     let State {
                         services,
                         dispatcher,
@@ -196,6 +212,11 @@ impl<S: Services + 'static> Instance<S> {
                     // Restore the deadline before writing the response, which
                     // runs the plugin's allocator.
                     let state = caller.data_mut();
+                    if is_progress && state.request_started.elapsed() < MAX_PROGRESS_DEADLINE {
+                        state.last_progress = Instant::now();
+                        state.host_call_bytes = 0;
+                        remaining = state.request_limit;
+                    }
                     state.budget = remaining;
                     state.resumed = Instant::now();
                     if remaining < Duration::MAX / 2 {
@@ -216,8 +237,10 @@ impl<S: Services + 'static> Instance<S> {
             let now = Instant::now();
             let state = store.data_mut();
             state.budget = init_limit;
+            state.request_limit = init_limit;
             state.resumed = now;
             state.request_started = now;
+            state.last_progress = now;
             state.host_call_bytes = 0;
             state.logs.begin_request();
             store.set_epoch_deadline(ticks(init_limit));
@@ -268,8 +291,10 @@ impl<S: Services + 'static> Instance<S> {
         let now = Instant::now();
         let state = self.store.data_mut();
         state.budget = time_limit;
+        state.request_limit = time_limit;
         state.resumed = now;
         state.request_started = now;
+        state.last_progress = now;
         state.host_call_bytes = 0;
         state.logs.begin_request();
         self.store.set_epoch_deadline(ticks(time_limit));
