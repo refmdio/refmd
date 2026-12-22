@@ -134,48 +134,28 @@ fn write_leb(output: &mut Vec<u8>, mut value: u64) {
     }
 }
 
-/// The idle wall-clock time of one request without progress heartbeats,
-/// host calls included, in milliseconds (section 7).
+/// The wall-clock time of one request, host calls included, in
+/// milliseconds (section 7).
 pub const REQUEST_DEADLINE: f64 = 60_000.;
-
-/// The absolute wall-clock cap for a long-running request that actively
-/// reports progress via `progress.set`, in milliseconds (30 minutes).
-pub const MAX_PROGRESS_DEADLINE: f64 = 1_800_000.;
 
 /// The wall-clock deadline of one request, which host calls that pause its
 /// CPU time limit are checked against.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct HostBudget {
     started: f64,
-    last_progress: f64,
 }
 
 impl HostBudget {
     /// The budget of a request that begins at `now`, in milliseconds.
     pub fn begin(now: f64) -> Self {
-        Self {
-            started: now,
-            last_progress: now,
-        }
-    }
-
-    /// Extends the idle wall-clock deadline when a plugin reports live progress
-    /// via `progress.set`, up to [`MAX_PROGRESS_DEADLINE`] from request start.
-    pub fn note_progress(&mut self, now: f64) {
-        self.last_progress = now;
+        Self { started: now }
     }
 
     /// Admits a host call made at `now`, refusing it once the request has
-    /// run too long without progress or exceeded the hard cap, which ends
-    /// the plugin's instance.
+    /// run too long, which ends the plugin's instance.
     pub fn admit(&mut self, now: f64) -> Result<(), PluginError> {
-        if now - self.last_progress > REQUEST_DEADLINE {
+        if now - self.started > REQUEST_DEADLINE {
             return Err(PluginError::limit("the request ran longer than a minute"));
-        }
-        if now - self.started > MAX_PROGRESS_DEADLINE {
-            return Err(PluginError::limit(
-                "the request exceeded the maximum progress deadline",
-            ));
         }
         Ok(())
     }
@@ -192,7 +172,7 @@ pub fn redirected_away(requested: &str, final_url: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{HostBudget, MAX_PROGRESS_DEADLINE, REQUEST_DEADLINE};
+    use super::{HostBudget, REQUEST_DEADLINE};
 
     #[test]
     fn requests_have_a_wall_clock_deadline() {
@@ -200,32 +180,6 @@ mod tests {
         budget.admit(1_000. + REQUEST_DEADLINE).unwrap();
         assert_eq!(
             budget.admit(1_001. + REQUEST_DEADLINE).unwrap_err().code,
-            "limit"
-        );
-    }
-
-    #[test]
-    fn progress_heartbeats_extend_idle_deadline_up_to_hard_cap() {
-        let mut budget = HostBudget::begin(1_000.);
-        budget.note_progress(1_000. + 50_000.);
-        // Still within 60 s of the last progress heartbeat even though >60 s since start.
-        budget.admit(1_000. + 90_000.).unwrap();
-        // Past 60 s without a new progress heartbeat -> rejected.
-        assert_eq!(
-            budget
-                .admit(1_000. + 50_000. + REQUEST_DEADLINE + 1.)
-                .unwrap_err()
-                .code,
-            "limit"
-        );
-        // Even with fresh progress heartbeats, the hard cap is enforced.
-        budget.note_progress(1_000. + MAX_PROGRESS_DEADLINE);
-        budget.admit(1_000. + MAX_PROGRESS_DEADLINE).unwrap();
-        assert_eq!(
-            budget
-                .admit(1_000. + MAX_PROGRESS_DEADLINE + 1.)
-                .unwrap_err()
-                .code,
             "limit"
         );
     }
