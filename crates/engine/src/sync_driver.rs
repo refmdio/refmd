@@ -430,6 +430,8 @@ pub(crate) async fn handle<H: SyncHost>(
             if let Scope::Workspace(workspace) = scope {
                 let changes = refresh_principals(host, joined, workspace).await?;
                 host.emit_changed(changes);
+                let _ =
+                    host.with_engine(|engine| engine.compact_plugin_data_for_workspace(workspace))?;
                 migrate_workspace_if_needed(host, joined, workspace).await?;
                 finish_pending_legacy_migrations(host, joined).await?;
             } else {

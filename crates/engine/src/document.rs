@@ -485,6 +485,13 @@ impl Document {
     }
 
     pub(crate) fn snapshot(&self) -> Result<Vec<u8>, Error> {
+        if self.kind() == KIND_PLUGIN_DATA {
+            let frontiers = self.doc.oplog_frontiers();
+            return self
+                .doc
+                .export(ExportMode::shallow_snapshot(&frontiers))
+                .map_err(|_| Error::Internal("snapshot"));
+        }
         self.doc
             .export(ExportMode::Snapshot)
             .map_err(|_| Error::Internal("snapshot"))
@@ -536,7 +543,10 @@ impl Document {
         let Ok(meta) = LoroDoc::decode_import_blob_meta(state, true) else {
             return Ok(false);
         };
-        if !matches!(meta.mode, loro::EncodedBlobMode::Snapshot) {
+        if !matches!(
+            meta.mode,
+            loro::EncodedBlobMode::Snapshot | loro::EncodedBlobMode::ShallowSnapshot
+        ) {
             return Ok(false);
         }
         let before = self.doc.oplog_vv();
@@ -734,12 +744,13 @@ pub(crate) fn save(
         return Ok(());
     }
     if content_changed {
-        let compact = match &document.stored {
-            None => true,
-            Some(stored) => {
-                stored.updates + 1 >= COMPACT_UPDATES || stored.update_bytes >= COMPACT_BYTES
-            }
-        };
+        let compact = meta.kind == KIND_PLUGIN_DATA
+            || match &document.stored {
+                None => true,
+                Some(stored) => {
+                    stored.updates + 1 >= COMPACT_UPDATES || stored.update_bytes >= COMPACT_BYTES
+                }
+            };
         if compact {
             write_snapshot(connection, workspace, resource, document)?;
         } else if let Some(stored) = &mut document.stored {
