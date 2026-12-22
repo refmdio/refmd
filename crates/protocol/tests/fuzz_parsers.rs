@@ -143,6 +143,9 @@ fn mutate_bytes(seed_bytes: &[u8], op: u8, pos: usize, extra: &[u8]) -> Vec<u8> 
             }
         }
     }
+    if out == seed_bytes {
+        out[idx] ^= 0x01;
+    }
     out
 }
 
