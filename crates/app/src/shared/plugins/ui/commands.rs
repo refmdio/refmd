@@ -206,41 +206,98 @@ impl<B: Hooks> Workbench<B> {
             .find(|found| found.plugin == plugin && found.id == command)
             .map(|found| PluginAction::Command(found).title())
             .unwrap_or_else(|| command.to_owned());
-        let reply = host.request(plugin, "command.run", params, documents.clone(), cx);
+        let reply = host.request(plugin, "command.run", params.clone(), documents.clone(), cx);
         let (plugin, command) = (plugin.to_owned(), command.to_owned());
         cx.spawn_in(window, async move |this, cx| {
-            let result = reply.await;
-            this.update_in(cx, |this, window, cx| {
-                this.after_plugin_request(window, cx);
-                match result {
-                    Ok(answer) => this.handle_command_answer(
-                        host, plugin, command, title, answer, documents, window, cx,
-                    ),
-                    Err(error)
-                        if allow_grant_prompt
-                            && error.code == "denied"
-                            && this.pending_grants_for(&plugin).is_some() =>
-                    {
-                        if let Some((info, _)) = this.pending_grants_for(&plugin) {
-                            this.open_plugin_grants_dialog(
-                                vec![info],
-                                Some((plugin, command, retry_target)),
-                                window,
-                                cx,
-                            );
+            const MAX_COMMAND_CONTINUATIONS: usize = 40;
+            let mut current_reply = reply;
+            let mut step = 0usize;
+            loop {
+                let result = current_reply.await;
+                let mut next_delay_ms: Option<u64> = None;
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.after_plugin_request(window, cx);
+                    match result {
+                        Ok(answer)
+                            if answer.get("continue").and_then(serde_json::Value::as_bool)
+                                == Some(true)
+                                && step + 1 < MAX_COMMAND_CONTINUATIONS =>
+                        {
+                            let still_enabled =
+                                enabled(host.as_ref()).iter().any(|info| info.id == plugin);
+                            if still_enabled {
+                                let delay = answer
+                                    .get("delay_ms")
+                                    .and_then(serde_json::Value::as_u64)
+                                    .unwrap_or(100)
+                                    .clamp(50, 5_000);
+                                next_delay_ms = Some(delay);
+                            }
                         }
-                    }
-                    Err(error) => crate::shared::workbench::notify(
-                        window,
-                        tr_with(
-                            "plugins.request_failed",
-                            &[("title", &title), ("error", &error.message)],
+                        Ok(answer)
+                            if answer.get("continue").and_then(serde_json::Value::as_bool)
+                                == Some(true) =>
+                        {
+                            // Reached continuation cap; do not open an empty dialog.
+                        }
+                        Ok(answer) => this.handle_command_answer(
+                            host.clone(),
+                            plugin.clone(),
+                            command.clone(),
+                            title.clone(),
+                            answer,
+                            documents.clone(),
+                            window,
+                            cx,
                         ),
-                        cx,
-                    ),
-                }
-            })
-            .ok();
+                        Err(error)
+                            if step == 0
+                                && allow_grant_prompt
+                                && error.code == "denied"
+                                && this.pending_grants_for(&plugin).is_some() =>
+                        {
+                            if let Some((info, _)) = this.pending_grants_for(&plugin) {
+                                this.open_plugin_grants_dialog(
+                                    vec![info],
+                                    Some((plugin.clone(), command.clone(), retry_target.clone())),
+                                    window,
+                                    cx,
+                                );
+                            }
+                        }
+                        Err(error) => crate::shared::workbench::notify(
+                            window,
+                            tr_with(
+                                "plugins.request_failed",
+                                &[("title", &title), ("error", &error.message)],
+                            ),
+                            cx,
+                        ),
+                    }
+                });
+                let Some(delay_ms) = next_delay_ms else {
+                    break;
+                };
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(delay_ms))
+                    .await;
+                step += 1;
+                let next_reply = this
+                    .update(cx, |_, cx| {
+                        host.request(
+                            &plugin,
+                            "command.run",
+                            params.clone(),
+                            documents.clone(),
+                            cx,
+                        )
+                    })
+                    .ok();
+                let Some(reply) = next_reply else {
+                    break;
+                };
+                current_reply = reply;
+            }
         })
         .detach();
     }
