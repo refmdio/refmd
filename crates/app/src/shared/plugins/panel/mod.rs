@@ -22,7 +22,7 @@ use gpui_kit::*;
 use refmd_plugins::capability::{Capability, Grants};
 
 use super::manager::{Installed, Registry};
-use super::{SharedPluginSource, WorkspacePlugins};
+use super::{PersonalPlugins, SharedPluginSource, WorkspacePlugins};
 use crate::i18n::{tr, tr_with};
 use crate::shared::backend::{Reply, settle};
 use crate::shared::model::ItemId;
@@ -56,6 +56,8 @@ pub enum PanelScope {
     Personal {
         /// Workspaces where this account holds `Permission::PersonalPlugins`.
         allowed_workspaces: BTreeSet<String>,
+        /// Account-synced personal plugin catalog (`plugin_id` + distribution sources).
+        config: PersonalPlugins,
     },
     /// Workspace plugins (Workspace settings → Plugins).
     Workspace {
@@ -80,12 +82,18 @@ pub enum PluginsEvent {
     OpenSharedPlugins,
     /// Open the Personal plugins page in Settings.
     OpenPersonalPlugins,
-    /// Toggle a plugin ON/OFF in `workspace`'s shared plugins configuration.
-    SetWorkspaceEnabled {
-        workspace: ItemId,
-        plugin: String,
+    /// A plugin was turned ON or OFF strictly on this device (personal or workspace).
+    DeviceEnabledChanged {
+        workspace: Option<ItemId>,
         enabled: bool,
     },
+    /// Add a plugin to the account's synced personal plugin catalog.
+    AddPersonalPlugin {
+        plugin: String,
+        source: Option<SharedPluginSource>,
+    },
+    /// Remove a plugin from the account's synced personal plugin catalog.
+    RemovePersonalPlugin { plugin: String },
     /// Add a plugin to `workspace`'s shared plugins configuration.
     AddWorkspacePlugin {
         workspace: ItemId,
@@ -156,6 +164,7 @@ impl PluginsPanel {
             admin,
             PanelScope::Personal {
                 allowed_workspaces: BTreeSet::new(),
+                config: PersonalPlugins::default(),
             },
             window,
             cx,
@@ -235,19 +244,22 @@ impl PluginsPanel {
     }
 
     /// Updates personal-scope metadata: which workspaces allow personal
-    /// plugins (`Permission::PersonalPlugins`) and whether an active workspace
-    /// is open for the link banner.
+    /// plugins (`Permission::PersonalPlugins`), the synced personal plugin
+    /// catalog, and whether an active workspace is open for the link banner.
     pub fn set_personal_scope(
         &mut self,
         allowed_workspaces: BTreeSet<String>,
+        config: PersonalPlugins,
         has_workspace: bool,
         cx: &mut Context<Self>,
     ) {
         if let PanelScope::Personal {
             allowed_workspaces: current,
+            config: current_config,
         } = &mut self.scope
         {
             *current = allowed_workspaces;
+            *current_config = config;
         }
         self.has_workspace = has_workspace;
         cx.notify();
@@ -361,16 +373,25 @@ impl Render for PluginsPanel {
         };
 
         let in_scope = |plugin: &Installed| match &self.scope {
-            PanelScope::Personal { .. } => plugin.in_personal(),
+            PanelScope::Personal { config, .. } => {
+                plugin.manifest.scope.allows_personal()
+                    && (plugin.official
+                        || plugin.in_personal()
+                        || config.contains(&plugin.manifest.id))
+            }
             PanelScope::Workspace { config, .. } => {
-                plugin.manifest.scope.allows_workspace() && config.contains(&plugin.manifest.id)
+                plugin.manifest.scope.allows_workspace()
+                    && (plugin.official || config.contains(&plugin.manifest.id))
             }
         };
 
-        let available_bundled: Vec<(String, String)> = plugins
+        // Only already-installed third-party plugins not yet in this scope
+        // appear in the Install dropdown; official plugins are always shown
+        // in the Official section above.
+        let available_third_party: Vec<(String, String)> = plugins
             .iter()
             .filter(|p| {
-                p.official
+                !p.official
                     && !in_scope(p)
                     && match &self.scope {
                         PanelScope::Personal { .. } => p.manifest.scope.allows_personal(),
@@ -396,14 +417,32 @@ impl Render for PluginsPanel {
             .filter(|(_, p)| !p.official && in_scope(p) && matches(p))
             .collect();
 
-        // In workspace scope, include third-party shared plugins not yet
-        // installed on this device.
+        // Include registered third-party plugins (personal or workspace) that
+        // are not yet installed on this device so the user can install them
+        // with SHA-384 verification or remove them from the catalog.
         let (missing_third_party, can_add) = match &self.scope {
-            PanelScope::Personal { .. } => (Vec::new(), true),
+            PanelScope::Personal { config, .. } => {
+                let missing: Vec<(String, Option<SharedPluginSource>)> = config
+                    .plugins
+                    .iter()
+                    .filter(|(id, registered)| {
+                        **registered && !plugins.iter().any(|p| p.manifest.id == **id)
+                    })
+                    .filter(|(id, _)| {
+                        query.is_empty()
+                            || id.to_lowercase().contains(&query)
+                            || config
+                                .source(id)
+                                .is_some_and(|s| s.name.to_lowercase().contains(&query))
+                    })
+                    .map(|(id, _)| (id.clone(), config.source(id).cloned()))
+                    .collect();
+                (missing, true)
+            }
             PanelScope::Workspace {
                 config, can_manage, ..
             } => {
-                let missing: Vec<(String, bool, Option<SharedPluginSource>)> = config
+                let missing: Vec<(String, Option<SharedPluginSource>)> = config
                     .plugins
                     .iter()
                     .filter(|(id, _)| !plugins.iter().any(|p| p.manifest.id == **id))
@@ -414,7 +453,7 @@ impl Render for PluginsPanel {
                                 .source(id)
                                 .is_some_and(|s| s.name.to_lowercase().contains(&query))
                     })
-                    .map(|(id, enabled)| (id.clone(), *enabled, config.source(id).cloned()))
+                    .map(|(id, _)| (id.clone(), config.source(id).cloned()))
                     .collect();
                 (missing, *can_manage)
             }
@@ -555,7 +594,7 @@ impl Render for PluginsPanel {
                                     ),
                             )
                             .when(can_add, |this| {
-                                this.child(self.render_add_button(available_bundled, cx))
+                                this.child(self.render_add_button(available_third_party, cx))
                             }),
                     )
                     .when(self.address_open, |this| {
@@ -605,15 +644,8 @@ impl Render for PluginsPanel {
                             .map(|(index, plugin)| self.render_plugin(index, plugin, cx)),
                     )
                     .children(missing_third_party.into_iter().enumerate().map(
-                        |(row_index, (plugin_id, enabled, source))| {
-                            self.render_missing_workspace_plugin(
-                                row_index,
-                                plugin_id,
-                                enabled,
-                                source,
-                                can_manage_ws,
-                                cx,
-                            )
+                        |(row_index, (plugin_id, source))| {
+                            self.render_missing_plugin(row_index, plugin_id, source, can_manage_ws, cx)
                         },
                     )),
             )

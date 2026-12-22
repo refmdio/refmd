@@ -144,17 +144,59 @@ impl<B: Hooks> Workbench<B> {
         );
     }
 
-    /// Loads all account-synchronized UI settings (built-in features, bookmarks,
-    /// appearance, language, open mode, keymap, and Neovim configuration).
+    /// Loads local feature toggles, synced feature configuration, bookmarks,
+    /// appearance, language, open mode, keymap, personal plugin catalog, and
+    /// Neovim configuration.
     pub(super) fn load_synced_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let reply = self.backend.setting("features");
         crate::shared::backend::settle_in(self, window, cx, reply, |this, result, window, cx| {
+            let apply_synced_config = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                let cfg_reply = this.backend.setting("features_config");
+                crate::shared::backend::settle_in(
+                    this,
+                    window,
+                    cx,
+                    cfg_reply,
+                    |this, result, _window, cx| {
+                        if let Ok(Some(ref json)) = result
+                            && let Ok(cfg) = serde_json::from_str::<
+                                crate::shared::features::FeaturesConfig,
+                            >(json)
+                        {
+                            this.features.daily_notes_config = cfg.daily_notes_config;
+                            this.features.templates_config = cfg.templates_config;
+                            cx.notify();
+                        } else if matches!(result, Ok(None))
+                            && (this.features.daily_notes_config
+                                != crate::shared::features::DailyNotesConfig::default()
+                                || this.features.templates_config
+                                    != crate::shared::features::TemplatesConfig::default())
+                        {
+                            // One-time migration from legacy `"features"` JSON.
+                            this.save_features_config(cx);
+                        }
+                    },
+                );
+            };
             if let Ok(Some(json)) = result
                 && let Ok(parsed) = serde_json::from_str::<crate::shared::features::Features>(&json)
             {
+                let synced_daily = this.features.daily_notes_config.clone();
+                let synced_templates = this.features.templates_config.clone();
                 this.features = parsed;
+                if this.features.daily_notes_config
+                    == crate::shared::features::DailyNotesConfig::default()
+                {
+                    this.features.daily_notes_config = synced_daily;
+                }
+                if this.features.templates_config
+                    == crate::shared::features::TemplatesConfig::default()
+                {
+                    this.features.templates_config = synced_templates;
+                }
                 this.features_loaded = true;
                 crate::shared::properties::set_enabled(this.features.properties, cx);
+                apply_synced_config(this, window, cx);
                 cx.notify();
                 return;
             }
@@ -165,7 +207,7 @@ impl<B: Hooks> Workbench<B> {
                 window,
                 cx,
                 legacy,
-                |this, result, _window, cx| {
+                move |this, result, window, cx| {
                     this.features_loaded = true;
                     if let Ok(Some(json)) = result
                         && let Ok(parsed) =
@@ -174,6 +216,7 @@ impl<B: Hooks> Workbench<B> {
                         this.features = parsed;
                     }
                     crate::shared::properties::set_enabled(this.features.properties, cx);
+                    apply_synced_config(this, window, cx);
                     cx.notify();
                 },
             );
@@ -211,6 +254,7 @@ impl<B: Hooks> Workbench<B> {
             },
         );
         self.load_nvim_setting(window, cx);
+        self.load_personal_plugins_setting(window, cx);
         if !self.is_guest() {
             let open_mode_reply = self
                 .backend
@@ -514,6 +558,17 @@ impl<B: Hooks> Workbench<B> {
         }
     }
 
+    fn save_features_config(&mut self, cx: &mut Context<Self>) {
+        let cfg = crate::shared::features::FeaturesConfig {
+            daily_notes_config: self.features.daily_notes_config.clone(),
+            templates_config: self.features.templates_config.clone(),
+        };
+        if let Ok(json) = serde_json::to_string(&cfg) {
+            let reply = self.backend.set_setting("features_config", json);
+            crate::shared::backend::settle(self, cx, reply, |_, _, _| {});
+        }
+    }
+
     /// Enables or disables a built-in feature and persists the setting on
     /// this device.
     pub fn set_feature(
@@ -542,7 +597,7 @@ impl<B: Hooks> Workbench<B> {
         cx.notify();
     }
 
-    /// Updates Daily notes configuration and persists it with `features`.
+    /// Updates Daily notes configuration and persists it to synced `"features_config"`.
     pub fn update_daily_notes_config(
         &mut self,
         update: impl FnOnce(&mut crate::shared::features::DailyNotesConfig),
@@ -551,12 +606,12 @@ impl<B: Hooks> Workbench<B> {
         let before = self.features.daily_notes_config.clone();
         update(&mut self.features.daily_notes_config);
         if self.features.daily_notes_config != before {
-            self.save_features(cx);
+            self.save_features_config(cx);
             cx.notify();
         }
     }
 
-    /// Updates Templates configuration and persists it with `features`.
+    /// Updates Templates configuration and persists it to synced `"features_config"`.
     pub fn update_templates_config(
         &mut self,
         update: impl FnOnce(&mut crate::shared::features::TemplatesConfig),
@@ -565,7 +620,7 @@ impl<B: Hooks> Workbench<B> {
         let before = self.features.templates_config.clone();
         update(&mut self.features.templates_config);
         if self.features.templates_config != before {
-            self.save_features(cx);
+            self.save_features_config(cx);
             cx.notify();
         }
     }

@@ -404,15 +404,22 @@ impl<B: Hooks> Workbench<B> {
                 window.close_dialog(cx);
                 self.open_settings(Some("plugins"), window, cx);
             }
-            PluginsEvent::SetWorkspaceEnabled {
-                workspace,
-                plugin,
-                enabled,
+            PluginsEvent::DeviceEnabledChanged {
+                workspace, enabled, ..
             } => {
-                if *enabled {
+                if *enabled
+                    && let Some(workspace) = workspace
+                {
                     self.dismissed_pending_grants.remove(workspace);
                 }
-                self.set_shared_plugin_enabled(*workspace, plugin, *enabled, cx);
+                self.apply_active_workspace_plugins(cx);
+                cx.notify();
+            }
+            PluginsEvent::AddPersonalPlugin { plugin, source } => {
+                self.add_personal_plugin(plugin, source.clone(), cx);
+            }
+            PluginsEvent::RemovePersonalPlugin { plugin } => {
+                self.remove_personal_plugin(plugin, cx);
             }
             PluginsEvent::AddWorkspacePlugin {
                 workspace,
@@ -442,6 +449,8 @@ impl<B: Hooks> Workbench<B> {
                         config.set_source(plugin.clone(), source);
                     }
                     self.save_workspace_plugins(workspace, config, cx);
+                } else if workspace.is_none() {
+                    self.add_personal_plugin(plugin, source.clone(), cx);
                 } else {
                     self.apply_active_workspace_plugins(cx);
                     cx.notify();

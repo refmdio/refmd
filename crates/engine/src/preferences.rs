@@ -42,19 +42,23 @@ pub const GIT_SYNC_PLUGIN_ID: &str = "org.refmd.git";
 
 /// All UI setting keys (without the `"ui."` prefix) synchronized across an
 /// account's full devices, in alphabetical order.
-pub const SYNCED_UI_SETTING_KEYS: [&str; 13] = [
+///
+/// Enablement toggles (`"features"`, `"core_plugins"`, `"nvim_mode"`) are
+/// intentionally excluded so each device controls which built-in features and
+/// plugins run locally, while shared configuration (`"features_config"`,
+/// `"personal_plugins"`, `"git_credentials"`, `"nvim_init_lua"`, etc.) syncs.
+pub const SYNCED_UI_SETTING_KEYS: [&str; 12] = [
     "appearance",
     "bookmarks",
-    "core_plugins",
-    "features",
+    "features_config",
     "git_credentials",
     "keymap",
     "language",
     "nvim_init_lua",
-    "nvim_mode",
     "nvim_plugins",
     "nvim_relative_line_numbers",
     "open_mode",
+    "personal_plugins",
     "theme_package",
 ];
 
@@ -292,22 +296,15 @@ impl Engine {
         self.set_ui_setting(GIT_CREDENTIALS_SETTING, &json, updated)
     }
 
-    /// One-time migration for full devices that already saved `"features"` or
-    /// local Git sync credentials before they were synced via
-    /// [`AccountPreferences`]. Uses timestamp `1` so any newer remote
-    /// preference from another device always wins.
+    /// One-time migration for full devices that already saved local Git sync
+    /// credentials before they were synced via [`AccountPreferences`]. Uses
+    /// timestamp `1` so any newer remote preference from another device always
+    /// wins.
     pub fn backfill_synced_preferences(&mut self) -> Result<bool, Error> {
         if !self.is_full_device()? {
             return Ok(false);
         }
         let mut queued = false;
-        if self.ui_setting_timestamp("features")? == 0
-            && let Some(bytes) = self.device_setting(&value_key("features"))?
-            && let Ok(text) = String::from_utf8(bytes)
-            && self.set_ui_setting("features", &text, 1)?
-        {
-            queued = true;
-        }
         if self.ui_setting_timestamp(GIT_CREDENTIALS_SETTING)? == 0
             && self
                 .device_setting(&value_key(GIT_CREDENTIALS_SETTING))?
@@ -428,10 +425,20 @@ mod tests {
             context: BTreeSet::new(),
         };
 
-        // 1. Enabling built-in features (including git_sync) queues AccountPreferences.
+        // 1. Saving synced feature config queues AccountPreferences, while
+        //    per-device feature ON/OFF toggles stay local.
+        assert!(
+            !alice_pc
+                .set_ui_setting("features", r#"{"git_sync":true}"#, 100)
+                .unwrap()
+        );
         assert!(
             alice_pc
-                .set_ui_setting("features", r#"{"git_sync":true}"#, 100)
+                .set_ui_setting(
+                    "features_config",
+                    r#"{"daily_notes_config":{"date_format":"%Y-%m-%d"}}"#,
+                    100,
+                )
                 .unwrap()
         );
 
@@ -488,9 +495,10 @@ mod tests {
         server.sync(&mut alice_laptop).unwrap();
         server.sync(&mut alice_laptop).unwrap();
 
+        assert_eq!(alice_laptop.device_setting("ui.features").unwrap(), None);
         assert_eq!(
-            alice_laptop.device_setting("ui.features").unwrap(),
-            Some(br#"{"git_sync":true}"#.to_vec())
+            alice_laptop.device_setting("ui.features_config").unwrap(),
+            Some(br#"{"daily_notes_config":{"date_format":"%Y-%m-%d"}}"#.to_vec())
         );
         let got_cfg = alice_laptop
             .plugin_host_call(
@@ -601,7 +609,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_local_features_and_git_secrets_backfill_without_clobbering_newer_remote() {
+    fn legacy_local_git_secrets_backfill_while_feature_toggles_stay_local() {
         let mut server = LocalServer::default();
         let mut pc =
             Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap())
@@ -609,9 +617,20 @@ mod tests {
         let created = pc.create_account(1).unwrap();
         server.sync(&mut pc).unwrap();
 
-        // Simulate state saved before `features` and `git_credentials` were synced.
-        pc.set_device_setting("ui.features", Some(br#"{"git_sync":true}"#))
+        // Device-local enablement toggles must NOT sync across devices.
+        pc.set_ui_setting("features", r#"{"git_sync":true}"#, 10)
             .unwrap();
+        pc.set_ui_setting("nvim_mode", "true", 10).unwrap();
+        // Synced feature config and personal plugin catalog DO sync.
+        pc.set_ui_setting("features_config", r#"{"daily_notes_config":{}}"#, 10)
+            .unwrap();
+        pc.set_ui_setting(
+            "personal_plugins",
+            r#"{"plugins":{"org.refmd.mermaid":true}}"#,
+            10,
+        )
+        .unwrap();
+        // Legacy local git secret is backfilled into synced git_credentials.
         pc.set_plugin_secret(
             super::GIT_SYNC_PLUGIN_ID,
             "workspace:abc",
@@ -619,12 +638,12 @@ mod tests {
         )
         .unwrap();
 
-        // Backfill queues both with timestamp 1, and is idempotent on repeat calls.
         assert!(pc.backfill_synced_preferences().unwrap());
         assert!(!pc.backfill_synced_preferences().unwrap());
         server.sync(&mut pc).unwrap();
 
-        // Another device receives the backfilled features and legacy credential.
+        // Another device receives synced config and legacy git credential,
+        // but NOT the device-local feature/nvim ON/OFF toggles.
         let mut laptop =
             Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap())
                 .unwrap();
@@ -635,9 +654,15 @@ mod tests {
             .unwrap();
         server.sync(&mut laptop).unwrap();
 
+        assert_eq!(laptop.device_setting("ui.features").unwrap(), None);
+        assert_eq!(laptop.device_setting("ui.nvim_mode").unwrap(), None);
         assert_eq!(
-            laptop.device_setting("ui.features").unwrap(),
-            Some(br#"{"git_sync":true}"#.to_vec())
+            laptop.device_setting("ui.features_config").unwrap(),
+            Some(br#"{"daily_notes_config":{}}"#.to_vec())
+        );
+        assert_eq!(
+            laptop.device_setting("ui.personal_plugins").unwrap(),
+            Some(br#"{"plugins":{"org.refmd.mermaid":true}}"#.to_vec())
         );
         assert_eq!(
             laptop.git_credential("workspace:abc").unwrap().as_deref(),

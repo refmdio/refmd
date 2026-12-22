@@ -59,6 +59,10 @@ pub struct Record {
     /// isolating each workspace's permissions and allowed network origins.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub workspace_grants: HashMap<String, Grants>,
+    /// Per-workspace enablement override on this device (`workspace_id -> enabled`).
+    /// When absent for a workspace where the plugin is registered, defaults to `true`.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub workspace_enabled: HashMap<String, bool>,
     pub settings: Value,
     /// For a plugin installed from a file, the hash of its module, which is
     /// kept in the device settings.
@@ -116,6 +120,16 @@ impl Installed {
             .get(workspace)
             .cloned()
             .unwrap_or_default()
+    }
+
+    /// Whether this plugin is enabled on this device in `workspace`.
+    /// Defaults to `true` when the device has not explicitly toggled it off.
+    pub fn workspace_enabled_on_device(&self, workspace: &str) -> bool {
+        self.record
+            .workspace_enabled
+            .get(workspace)
+            .copied()
+            .unwrap_or(true)
     }
 
     /// The commands the plugin contributes: identifier and title.
@@ -408,6 +422,47 @@ impl Registry {
                 record.personal = Some(true);
             }
         });
+    }
+
+    /// Turns a workspace-registered plugin ON or OFF strictly on this device.
+    pub fn set_workspace_enabled(&self, id: &str, workspace: &str, enabled: bool) {
+        self.update(id, |record| {
+            record
+                .workspace_enabled
+                .insert(workspace.to_owned(), enabled);
+        });
+    }
+
+    /// Reconciles local personal membership flags against the account-synced
+    /// [`super::PersonalPlugins`] catalog without overriding per-device ON/OFF
+    /// toggles for plugins already registered in personal scope.
+    pub fn sync_personal_membership(&self, catalog: &super::PersonalPlugins) {
+        let mut changed = false;
+        let mut to_stop = Vec::new();
+        {
+            let mut plugins = self.plugins.borrow_mut();
+            for plugin in plugins.iter_mut() {
+                if !plugin.manifest.scope.allows_personal() {
+                    continue;
+                }
+                let in_catalog = catalog.contains(&plugin.manifest.id);
+                if in_catalog && !plugin.in_personal() {
+                    plugin.record.personal = Some(true);
+                    changed = true;
+                } else if !in_catalog && plugin.in_personal() {
+                    plugin.record.personal = Some(false);
+                    plugin.record.enabled = false;
+                    to_stop.push(plugin.manifest.id.clone());
+                    changed = true;
+                }
+            }
+        }
+        for id in to_stop {
+            self.store.stop(&id);
+        }
+        if changed {
+            self.save();
+        }
     }
 
     /// Adds or removes a plugin in the user's personal plugins list.
@@ -829,24 +884,26 @@ impl Registry {
     }
 
     /// Whether `id` is effectively enabled in the active workspace
-    /// (`Workspace > Personal`).
+    /// (`Workspace > Personal`, with per-device enablement overrides).
     pub fn is_enabled(&self, id: &str) -> bool {
         let ws = self.workspace_plugins.borrow();
+        let active_ws = self.active_workspace.borrow();
         self.plugins
             .borrow()
             .iter()
             .find(|plugin| plugin.manifest.id == id)
-            .is_some_and(|plugin| effective_enabled(plugin, &ws))
+            .is_some_and(|plugin| effective_enabled(plugin, &ws, active_ws.as_deref()))
     }
 
     /// The background tasks of the enabled plugins: plugin, task, and
     /// interval.
     pub fn tasks(&self) -> Vec<(String, String, Duration)> {
         let ws = self.workspace_plugins.borrow();
+        let active_ws = self.active_workspace.borrow();
         self.plugins
             .borrow()
             .iter()
-            .filter(|plugin| effective_enabled(plugin, &ws))
+            .filter(|plugin| effective_enabled(plugin, &ws, active_ws.as_deref()))
             .flat_map(|plugin| {
                 plugin.manifest.contributes.tasks.iter().map(|task| {
                     (
@@ -869,7 +926,7 @@ impl Registry {
             .map(|plugin| {
                 let mut info = plugin.info();
                 let ws_state = ws.get(&plugin.manifest.id).copied();
-                info.enabled = effective_enabled(plugin, &ws);
+                info.enabled = effective_enabled(plugin, &ws, active_ws.as_deref());
                 info.workspace_scoped = ws_state == Some(true);
                 let mut access = self.effective_access(&plugin.manifest.id);
                 if access.personal
@@ -886,10 +943,23 @@ impl Registry {
     }
 }
 
-/// Evaluates effective enablement with `Workspace > Personal` precedence.
-fn effective_enabled(plugin: &Installed, workspace_plugins: &BTreeMap<String, bool>) -> bool {
+/// Evaluates effective enablement with `Workspace > Personal` precedence and
+/// per-device workspace enablement overrides.
+fn effective_enabled(
+    plugin: &Installed,
+    workspace_plugins: &BTreeMap<String, bool>,
+    active_workspace: Option<&str>,
+) -> bool {
     match workspace_plugins.get(&plugin.manifest.id) {
-        Some(&enabled) => enabled,
+        Some(&ws_registered) => {
+            if !ws_registered {
+                false
+            } else if let Some(ws_id) = active_workspace {
+                plugin.workspace_enabled_on_device(ws_id)
+            } else {
+                true
+            }
+        }
         None => plugin.personal_enabled(),
     }
 }
@@ -1540,5 +1610,93 @@ mod tests {
             access_other.workspaces,
             ["WS_OTHER".to_owned()].into_iter().collect()
         );
+    }
+
+    #[test]
+    fn workspace_enabled_override_is_per_device_and_per_workspace() {
+        let manifest = Manifest::from_json(
+            br#"{"id":"org.refmd.bases","name":"Bases","version":"1.0.0","publisher":"RefMD","format":1,"scope":"workspace"}"#,
+        )
+        .unwrap();
+        let registry = Registry::load(
+            Box::new(Memory::default()),
+            vec![Official {
+                manifest,
+                hash: "aa".into(),
+                module: None,
+                enabled: false,
+            }],
+            HashMap::new(),
+            |_| None,
+        );
+        let ws_plugins = std::collections::BTreeMap::from([("org.refmd.bases".to_owned(), true)]);
+        registry.set_active_workspace(Some("WS_A".to_owned()), ws_plugins.clone());
+        assert!(registry.is_enabled("org.refmd.bases"));
+
+        // Turning OFF in WS_A disables only WS_A on this device.
+        registry.set_workspace_enabled("org.refmd.bases", "WS_A", false);
+        assert!(!registry.is_enabled("org.refmd.bases"));
+
+        // WS_B remains enabled by default.
+        registry.set_active_workspace(Some("WS_B".to_owned()), ws_plugins.clone());
+        assert!(registry.is_enabled("org.refmd.bases"));
+
+        // Switching back to WS_A preserves the local OFF override until turned back ON.
+        registry.set_active_workspace(Some("WS_A".to_owned()), ws_plugins);
+        assert!(!registry.is_enabled("org.refmd.bases"));
+        registry.set_workspace_enabled("org.refmd.bases", "WS_A", true);
+        assert!(registry.is_enabled("org.refmd.bases"));
+    }
+
+    #[test]
+    fn sync_personal_membership_updates_catalog_without_forcing_device_enable() {
+        let mermaid = Manifest::from_json(
+            br#"{"id":"org.refmd.mermaid","name":"Mermaid","version":"1.0.0","publisher":"RefMD","format":1,"scope":"both"}"#,
+        )
+        .unwrap();
+        let math = Manifest::from_json(
+            br#"{"id":"org.refmd.math","name":"Math","version":"1.0.0","publisher":"RefMD","format":1,"scope":"both"}"#,
+        )
+        .unwrap();
+        let registry = Registry::load(
+            Box::new(Memory::default()),
+            vec![
+                Official {
+                    manifest: mermaid,
+                    hash: "aa".into(),
+                    module: None,
+                    enabled: true,
+                },
+                Official {
+                    manifest: math,
+                    hash: "bb".into(),
+                    module: None,
+                    enabled: false,
+                },
+            ],
+            HashMap::new(),
+            |_| None,
+        );
+        registry.set_personal("org.refmd.math", false, false);
+        assert!(registry.plugin("org.refmd.mermaid").unwrap().personal_enabled());
+        assert!(!registry.plugin("org.refmd.math").unwrap().in_personal());
+
+        // Remote catalog adds `math` and removes `mermaid`.
+        let mut catalog = crate::shared::plugins::PersonalPlugins {
+            plugins: std::collections::BTreeMap::new(),
+            sources: std::collections::BTreeMap::new(),
+        };
+        catalog.add("org.refmd.math", None);
+        registry.sync_personal_membership(&catalog);
+
+        let math_after = registry.plugin("org.refmd.math").unwrap();
+        assert!(math_after.in_personal());
+        assert!(
+            !math_after.personal_enabled(),
+            "remote catalog addition must not forcibly turn ON a plugin on another device"
+        );
+        let mermaid_after = registry.plugin("org.refmd.mermaid").unwrap();
+        assert!(!mermaid_after.in_personal());
+        assert!(!mermaid_after.personal_enabled());
     }
 }

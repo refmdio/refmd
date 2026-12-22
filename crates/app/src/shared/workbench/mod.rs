@@ -180,6 +180,8 @@ pub struct Workbench<B: Hooks> {
     /// E2EE-synced shared plugins configuration per workspace.
     pub workspace_plugins: BTreeMap<ItemId, super::plugins::WorkspacePlugins>,
     pub(crate) workspace_plugins_gen: BTreeMap<ItemId, u64>,
+    /// E2EE-synced personal plugin catalog for this account.
+    pub personal_plugins: super::plugins::PersonalPlugins,
     /// Shared plugins being selected inside the "New workspace" dialog.
     pending_workspace_plugins: Option<super::plugins::WorkspacePlugins>,
     /// Workspaces for which the user dismissed the "missing shared plugins" banner.
@@ -316,6 +318,7 @@ impl<B: Hooks> Workbench<B> {
             workspace_presets: Vec::new(),
             workspace_plugins: BTreeMap::new(),
             workspace_plugins_gen: BTreeMap::new(),
+            personal_plugins: super::plugins::PersonalPlugins::default(),
             pending_workspace_plugins: None,
             dismissed_missing_plugins: std::collections::BTreeSet::new(),
             dismissed_pending_grants: std::collections::BTreeSet::new(),

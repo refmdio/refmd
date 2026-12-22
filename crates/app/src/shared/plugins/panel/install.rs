@@ -180,10 +180,26 @@ impl PluginsPanel {
             // Module binary is already on this device: if it is not yet listed
             // in the target scope, attach it cleanly without re-installing.
             match &mut self.scope {
-                PanelScope::Personal { .. } if personal_install && !existing.in_personal() => {
+                PanelScope::Personal { config, .. }
+                    if personal_install && !existing.in_personal() =>
+                {
+                    let source = (!existing.official).then(|| SharedPluginSource {
+                        name: existing.name(),
+                        url: candidate
+                            .source
+                            .clone()
+                            .or_else(|| existing.record.source.clone())
+                            .unwrap_or_default(),
+                        hash: existing.hash.clone(),
+                    });
+                    config.add(existing.manifest.id.clone(), source.clone());
                     self.admin
                         .registry()
                         .set_personal(&existing.manifest.id, true, true);
+                    cx.emit(PluginsEvent::AddPersonalPlugin {
+                        plugin: existing.manifest.id.clone(),
+                        source,
+                    });
                     self.message = Some((
                         tr_with("plugins.installed", &[("name", &existing.name())]),
                         false,
@@ -389,13 +405,17 @@ impl PluginsPanel {
                             Ok(()) => {
                                 this.address
                                     .update(cx, |input, cx| input.set_value("", window, cx));
-                                if let PanelScope::Workspace {
-                                    config, can_manage, ..
-                                } = &mut this.scope
-                                    && *can_manage
-                                {
-                                    config.plugins.entry(plugin_id.clone()).or_insert(true);
-                                    config.set_source(plugin_id.clone(), source.clone());
+                                match &mut this.scope {
+                                    PanelScope::Workspace {
+                                        config, can_manage, ..
+                                    } if *can_manage => {
+                                        config.plugins.entry(plugin_id.clone()).or_insert(true);
+                                        config.set_source(plugin_id.clone(), source.clone());
+                                    }
+                                    PanelScope::Personal { config, .. } if personal => {
+                                        config.add(plugin_id.clone(), Some(source.clone()));
+                                    }
+                                    _ => {}
                                 }
                                 (tr_with("plugins.installed", &[("name", &name)]), false)
                             }

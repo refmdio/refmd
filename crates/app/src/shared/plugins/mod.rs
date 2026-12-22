@@ -314,6 +314,9 @@ pub trait PluginHost {
 #[cfg(any(not(target_arch = "wasm32"), test))]
 pub const WORKSPACE_PLUGINS_KEY: &str = "org.refmd.workspace.plugins";
 
+/// Synced account UI setting key storing [`PersonalPlugins`] as JSON.
+pub const PERSONAL_PLUGINS_SETTING: &str = "personal_plugins";
+
 /// Preinstalled plugins shipped with the client:
 /// `(wasm_module_name, plugin_id, personal_default_enabled, workspace_default_enabled)`.
 ///
@@ -415,6 +418,70 @@ impl WorkspacePlugins {
 
     pub fn set_source(&mut self, id: impl Into<String>, source: SharedPluginSource) {
         self.sources.insert(id.into(), source);
+    }
+
+    pub fn source(&self, id: &str) -> Option<&SharedPluginSource> {
+        self.sources.get(id)
+    }
+
+    pub fn remove(&mut self, id: &str) {
+        self.plugins.remove(id);
+        self.sources.remove(id);
+    }
+}
+
+/// Account-scoped personal plugin catalog, synchronized end-to-end encrypted
+/// across the account's full devices via [`PERSONAL_PLUGINS_SETTING`].
+///
+/// This stores *which* plugins are registered in the user's personal scope and
+/// where third-party modules can be downloaded with SHA-384 verification.
+/// Per-device ON/OFF state, installed `.wasm` binaries, capability grants, and
+/// plugin settings remain strictly device-local in [`manager::Record`].
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PersonalPlugins {
+    /// Plugins registered in personal scope (`plugin_id -> true`).
+    #[serde(default)]
+    pub plugins: std::collections::BTreeMap<String, bool>,
+    /// Distribution metadata (`url` + SHA-384 `hash`) for third-party personal
+    /// plugins so other devices can install them with verification.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub sources: std::collections::BTreeMap<String, SharedPluginSource>,
+}
+
+impl Default for PersonalPlugins {
+    fn default() -> Self {
+        let mut plugins = std::collections::BTreeMap::new();
+        for &(_, id, personal_default, _) in PREINSTALLED_PLUGINS {
+            if personal_default {
+                plugins.insert(id.to_owned(), true);
+            }
+        }
+        Self {
+            plugins,
+            sources: std::collections::BTreeMap::new(),
+        }
+    }
+}
+
+impl PersonalPlugins {
+    pub fn from_json(text: Option<&str>) -> Option<Self> {
+        text.and_then(|raw| serde_json::from_str::<Self>(raw).ok())
+    }
+
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self).unwrap_or_else(|_| "{}".to_owned())
+    }
+
+    pub fn contains(&self, id: &str) -> bool {
+        self.plugins.get(id).copied().unwrap_or(false)
+    }
+
+    pub fn add(&mut self, id: impl Into<String>, source: Option<SharedPluginSource>) {
+        let id = id.into();
+        self.plugins.insert(id.clone(), true);
+        if let Some(source) = source {
+            self.sources.insert(id, source);
+        }
     }
 
     pub fn source(&self, id: &str) -> Option<&SharedPluginSource> {

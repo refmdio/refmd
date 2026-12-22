@@ -614,9 +614,23 @@ impl PluginsPanel {
     ) -> AnyElement {
         let id = plugin.manifest.id.clone();
         let (enabled, can_toggle, can_remove, workspace_update) = match &self.scope {
-            PanelScope::Personal { .. } => (plugin.personal_enabled(), true, true, None),
+            PanelScope::Personal { config, .. } => {
+                let source = config.source(&id);
+                let update = (!plugin.official
+                    && source.is_some_and(|s| !s.hash.is_empty() && s.hash != plugin.hash))
+                .then(|| {
+                    source
+                        .filter(|s| !s.url.is_empty())
+                        .map(|s| (s.url.clone(), s.hash.clone()))
+                })
+                .flatten();
+                (plugin.personal_enabled(), true, !plugin.official, update)
+            }
             PanelScope::Workspace {
-                config, can_manage, ..
+                workspace_id,
+                config,
+                can_manage,
+                ..
             } => {
                 let source = config.source(&id);
                 let update = (!plugin.official
@@ -627,7 +641,11 @@ impl PluginsPanel {
                         .map(|s| (s.url.clone(), s.hash.clone()))
                 })
                 .flatten();
-                (config.is_enabled(&id), *can_manage, *can_manage, update)
+                let ws_registered = config.is_enabled(&id);
+                let device_enabled = ws_registered && plugin.workspace_enabled_on_device(workspace_id);
+                let can_toggle = ws_registered || (plugin.official && *can_manage);
+                let can_remove = !plugin.official && *can_manage;
+                (device_enabled, can_toggle, can_remove, update)
             }
         };
         let grants = self.grants_for(plugin);
@@ -674,7 +692,9 @@ impl PluginsPanel {
             || can_remove;
         let open = enabled && expanded;
         let allowed_personal_workspaces = match &self.scope {
-            PanelScope::Personal { allowed_workspaces } => Some(allowed_workspaces.clone()),
+            PanelScope::Personal {
+                allowed_workspaces, ..
+            } => Some(allowed_workspaces.clone()),
             PanelScope::Workspace { .. } => None,
         };
         let meta = PluginRowMeta {
@@ -728,13 +748,12 @@ impl PluginsPanel {
             .into_any_element()
     }
 
-    /// Renders a workspace-shared third-party plugin that is not yet installed
-    /// on this device.
-    pub(super) fn render_missing_workspace_plugin(
+    /// Renders a registered third-party plugin (personal or workspace) that is
+    /// not yet installed on this device.
+    pub(super) fn render_missing_plugin(
         &self,
         row_index: usize,
         plugin_id: String,
-        enabled: bool,
         source: Option<SharedPluginSource>,
         can_manage: bool,
         cx: &mut Context<Self>,
@@ -752,7 +771,6 @@ impl PluginsPanel {
         let installable = source
             .filter(|s| !s.url.is_empty())
             .map(|s| (s.url, s.hash));
-        let toggle_id = plugin_id.clone();
         let remove_id = plugin_id;
         h_flex()
             .id(("shared-plugin-missing", row_index))
@@ -818,19 +836,7 @@ impl PluginsPanel {
                                 },
                             )),
                         )
-                    })
-                    .child(
-                        Switch::new(SharedString::from(format!(
-                            "shared-plugin-toggle-missing-{row_index}"
-                        )))
-                        .checked(enabled)
-                        .disabled(!can_manage)
-                        .on_click(cx.listener(
-                            move |this, checked: &bool, _, cx| {
-                                this.set_enabled(&toggle_id, *checked, cx);
-                            },
-                        )),
-                    ),
+                    }),
             )
             .into_any_element()
     }

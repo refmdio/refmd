@@ -8,13 +8,21 @@ use serde_json::Value;
 
 use super::{PanelScope, PluginsEvent, PluginsPanel};
 use crate::i18n::{tr, tr_with};
+use crate::shared::plugins::SharedPluginSource;
 use crate::shared::plugins::manager::Installed;
 use crate::shared::theme_parts::{SafeTone, protected_alert, safe_text};
 
 impl PluginsPanel {
     pub(super) fn set_enabled(&mut self, id: &str, enabled: bool, cx: &mut Context<Self>) {
         match &mut self.scope {
-            PanelScope::Personal { .. } => {
+            PanelScope::Personal { config, .. } => {
+                if enabled && !config.contains(id) {
+                    config.add(id.to_owned(), None);
+                    cx.emit(PluginsEvent::AddPersonalPlugin {
+                        plugin: id.to_owned(),
+                        source: None,
+                    });
+                }
                 self.admin.registry().set_enabled(id, enabled);
                 if enabled {
                     self.expanded = Some(id.to_owned());
@@ -24,29 +32,44 @@ impl PluginsPanel {
                     self.admin.enabled_changed(&plugin, effective, cx);
                 }
                 self.message = None;
+                cx.emit(PluginsEvent::DeviceEnabledChanged {
+                    workspace: None,
+                    enabled,
+                });
                 self.reload(cx);
             }
             PanelScope::Workspace {
                 workspace,
+                workspace_id,
                 config,
                 can_manage,
                 ..
             } => {
-                if !*can_manage {
-                    return;
-                }
                 let workspace = *workspace;
-                config.set_enabled(id.to_owned(), enabled);
+                if enabled && !config.is_enabled(id) {
+                    if !*can_manage {
+                        return;
+                    }
+                    config.set_enabled(id.to_owned(), true);
+                    cx.emit(PluginsEvent::AddWorkspacePlugin {
+                        workspace,
+                        plugin: id.to_owned(),
+                        source: None,
+                    });
+                }
+                self.admin
+                    .registry()
+                    .set_workspace_enabled(id, workspace_id, enabled);
                 if enabled {
                     self.expanded = Some(id.to_owned());
                 }
                 if let Some(plugin) = self.admin.registry().plugin(id) {
-                    self.admin.enabled_changed(&plugin, enabled, cx);
+                    let effective = self.admin.registry().is_enabled(id);
+                    self.admin.enabled_changed(&plugin, effective, cx);
                 }
                 self.message = None;
-                cx.emit(PluginsEvent::SetWorkspaceEnabled {
-                    workspace,
-                    plugin: id.to_owned(),
+                cx.emit(PluginsEvent::DeviceEnabledChanged {
+                    workspace: Some(workspace),
                     enabled,
                 });
                 self.reload(cx);
@@ -187,19 +210,35 @@ impl PluginsPanel {
         self.reload(cx);
     }
 
-    /// Adds a bundled official plugin to this scope (personal or workspace).
+    /// Adds an already-installed plugin (official or third-party) to this scope.
     pub(super) fn add_bundled(&mut self, id: &str, cx: &mut Context<Self>) {
+        let source = self
+            .admin
+            .registry()
+            .plugin(id)
+            .filter(|plugin| !plugin.official)
+            .map(|plugin| SharedPluginSource {
+                name: plugin.name(),
+                url: plugin.record.source.clone().unwrap_or_default(),
+                hash: plugin.hash.clone(),
+            });
         match &mut self.scope {
-            PanelScope::Personal { .. } => {
+            PanelScope::Personal { config, .. } => {
+                config.add(id.to_owned(), source.clone());
                 self.admin.registry().set_personal(id, true, true);
                 if let Some(plugin) = self.admin.registry().plugin(id) {
                     let effective = self.admin.registry().is_enabled(id);
                     self.admin.enabled_changed(&plugin, effective, cx);
                 }
+                cx.emit(PluginsEvent::AddPersonalPlugin {
+                    plugin: id.to_owned(),
+                    source,
+                });
                 self.reload(cx);
             }
             PanelScope::Workspace {
                 workspace,
+                workspace_id,
                 config,
                 can_manage,
                 ..
@@ -209,23 +248,30 @@ impl PluginsPanel {
                 }
                 let workspace = *workspace;
                 config.set_enabled(id.to_owned(), true);
+                if let Some(source) = source.clone() {
+                    config.set_source(id.to_owned(), source);
+                }
+                self.admin
+                    .registry()
+                    .set_workspace_enabled(id, workspace_id, true);
                 if let Some(plugin) = self.admin.registry().plugin(id) {
                     self.admin.enabled_changed(&plugin, true, cx);
                 }
                 cx.emit(PluginsEvent::AddWorkspacePlugin {
                     workspace,
                     plugin: id.to_owned(),
-                    source: None,
+                    source,
                 });
                 self.reload(cx);
             }
         }
     }
 
-    /// Removes a plugin from this scope (personal list or workspace list).
+    /// Removes a plugin from this scope (personal catalog or workspace catalog).
     pub(super) fn remove_from_scope(&mut self, id: &str, cx: &mut Context<Self>) {
         match &mut self.scope {
-            PanelScope::Personal { .. } => {
+            PanelScope::Personal { config, .. } => {
+                config.remove(id);
                 self.admin.registry().set_personal(id, false, false);
                 if let Some(plugin) = self.admin.registry().plugin(id) {
                     let effective = self.admin.registry().is_enabled(id);
@@ -234,6 +280,9 @@ impl PluginsPanel {
                 if self.expanded.as_deref() == Some(id) {
                     self.expanded = None;
                 }
+                cx.emit(PluginsEvent::RemovePersonalPlugin {
+                    plugin: id.to_owned(),
+                });
                 self.reload(cx);
             }
             PanelScope::Workspace {

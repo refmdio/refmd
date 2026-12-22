@@ -144,6 +144,17 @@ fn default_true() -> bool {
     true
 }
 
+/// Account-synchronized configuration for built-in features (stored under the
+/// synced `"features_config"` UI setting key, separate from per-device ON/OFF
+/// toggles in [`Features`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FeaturesConfig {
+    #[serde(default)]
+    pub daily_notes_config: DailyNotesConfig,
+    #[serde(default)]
+    pub templates_config: TemplatesConfig,
+}
+
 /// Per-device enablement state of every built-in feature.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Features {
