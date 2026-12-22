@@ -54,11 +54,32 @@ impl Engine {
                 None => return Ok(None),
             },
         };
+        let ws_bytes = workspace.0.to_vec();
+        let res_bytes = resource.0.to_vec();
+        let cached: Option<Option<String>> = self
+            .store()
+            .connection()
+            .prepare_cached(
+                "SELECT value FROM plugin_data_cache
+                 WHERE workspace = ?1 AND resource = ?2 AND plugin = ?3",
+            )?
+            .query_row(params![ws_bytes, res_bytes, plugin], |row| row.get(0))
+            .optional()?;
+        if let Some(value) = cached {
+            return Ok(value);
+        }
         let (_, certificate, _, _) = self.identity()?;
-        Ok(
-            document::load(self.store().connection(), workspace, resource, &certificate)?
-                .plugin_data(plugin),
-        )
+        let value = document::load(self.store().connection(), workspace, resource, &certificate)?
+            .plugin_data(plugin);
+        let _ = self
+            .store()
+            .connection()
+            .prepare_cached(
+                "INSERT OR REPLACE INTO plugin_data_cache (workspace, resource, plugin, value)
+                 VALUES (?1, ?2, ?3, ?4)",
+            )
+            .and_then(|mut stmt| stmt.execute(params![ws_bytes, res_bytes, plugin, value]));
+        Ok(value)
     }
 
     /// Replaces a plugin's data in a place, or removes it, as a change of the

@@ -758,6 +758,17 @@ pub(crate) fn save(
             stored.update_bytes += update.len();
             stored.version = version;
         }
+        connection
+            .prepare_cached("DELETE FROM plugin_data_cache WHERE workspace = ?1 AND resource = ?2")?
+            .execute(params![key.0, key.1])?;
+        for (plugin, value) in document.all_plugin_data() {
+            connection
+                .prepare_cached(
+                    "INSERT INTO plugin_data_cache (workspace, resource, plugin, value)
+                     VALUES (?1, ?2, ?3, ?4)",
+                )?
+                .execute(params![key.0, key.1, plugin, value])?;
+        }
     }
     if meta_changed {
         connection

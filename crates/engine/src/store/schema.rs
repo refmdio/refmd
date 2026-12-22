@@ -240,10 +240,24 @@ CREATE TABLE IF NOT EXISTS document_links (
 CREATE INDEX IF NOT EXISTS document_links_by_target ON document_links (workspace, target);
 ";
 
+/// Read-through cache of plugin key-value payloads stored inside a resource's
+/// Loro `plugins` map so `plugin_data()` / `data.get` completes in O(1) SQLite
+/// time without replaying large Loro snapshots.
+pub(crate) const PLUGIN_DATA_CACHE_SQL: &str = "
+CREATE TABLE IF NOT EXISTS plugin_data_cache (
+    workspace BLOB NOT NULL,
+    resource BLOB NOT NULL,
+    plugin TEXT NOT NULL,
+    value TEXT,
+    PRIMARY KEY (workspace, resource, plugin)
+);
+";
+
 /// Ensures tables added to existing `SCHEMA_VERSION` stores exist, queueing
 /// a re-index if reference tables were freshly created.
 fn ensure_auxiliary_tables(connection: &Connection) -> rusqlite::Result<()> {
     connection.execute_batch(AUDIT_TABLES_SQL)?;
+    connection.execute_batch(PLUGIN_DATA_CACHE_SQL)?;
     let existed: bool = connection.query_row(
         "SELECT count(*) > 0 FROM sqlite_master WHERE type = 'table' AND name = 'document_links'",
         [],
@@ -315,6 +329,7 @@ pub(super) fn prepare(connection: &mut Connection) -> Result<(), StoreError> {
             transaction.execute_batch(SCHEMA)?;
             transaction.execute_batch(REFERENCE_TABLES_SQL)?;
             transaction.execute_batch(AUDIT_TABLES_SQL)?;
+            transaction.execute_batch(PLUGIN_DATA_CACHE_SQL)?;
             transaction.execute_batch(V2_FEDERATION_TABLES_SQL)?;
             transaction.execute(
                 "INSERT OR REPLACE INTO settings (name, value) VALUES ('inline_tags_indexed_v1', X'01')",
