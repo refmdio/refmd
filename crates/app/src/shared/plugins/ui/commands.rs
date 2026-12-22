@@ -209,7 +209,7 @@ impl<B: Hooks> Workbench<B> {
         let reply = host.request(plugin, "command.run", params.clone(), documents.clone(), cx);
         let (plugin, command) = (plugin.to_owned(), command.to_owned());
         cx.spawn_in(window, async move |this, cx| {
-            const MAX_COMMAND_CONTINUATIONS: usize = 40;
+            const MAX_COMMAND_CONTINUATIONS: usize = 2_000;
             let mut current_reply = reply;
             let mut step = 0usize;
             loop {
