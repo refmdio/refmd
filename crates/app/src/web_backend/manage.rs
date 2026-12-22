@@ -879,6 +879,12 @@ impl<T: Transport> Manage for WebBackend<T> {
         })
     }
 
+    fn empty_trash(&self, workspace: ItemId) -> Reply<()> {
+        self.done(Call::EmptyTrash {
+            workspace: workspace.encode(),
+        })
+    }
+
     fn notifications(&self) -> Reply<Vec<refmd_web_api::NotificationItem>> {
         self.ask(Call::Notifications, |answer| match answer {
             Answer::Notifications { items } => Some(items),

@@ -106,6 +106,10 @@ pub enum Call {
         workspace: String,
         resource: String,
     },
+    /// Queues permanent deletion for every item currently in `workspace`'s trash.
+    EmptyTrash {
+        workspace: String,
+    },
     /// The documents and folders in the trash, answered with
     /// [`Reply::Documents`].
     TrashedDocuments {

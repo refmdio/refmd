@@ -556,6 +556,10 @@ pub trait Manage: Backend {
     fn purge(&self, _workspace: ItemId, _resource: ItemId) -> Reply<()> {
         unsupported()
     }
+    /// Queues permanent deletion for every item currently in `workspace`'s trash.
+    fn empty_trash(&self, _workspace: ItemId) -> Reply<()> {
+        unsupported()
+    }
     /// The account's notifications, newest first.
     fn notifications(&self) -> Reply<Vec<refmd_model::NotificationItem>> {
         Box::pin(futures::future::ready(Ok(Vec::new())))

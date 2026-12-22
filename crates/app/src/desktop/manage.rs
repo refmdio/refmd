@@ -1177,6 +1177,10 @@ impl Manage for Backend {
         self.change(|engine| engine.purge_document(workspace.into(), resource.into()))
     }
 
+    fn empty_trash(&self, workspace: ItemId) -> Reply<()> {
+        self.change(|engine| engine.empty_trash(workspace.into()).map(|_| ()))
+    }
+
     fn notifications(&self) -> Reply<Vec<refmd_model::NotificationItem>> {
         use refmd_engine::NotificationKind;
 

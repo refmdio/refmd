@@ -159,6 +159,7 @@ pub(super) async fn answer(call: Call, tab_changes: &mut TabChanges) -> Result<R
         | Call::TrashDocument { .. }
         | Call::RestoreDocument { .. }
         | Call::PurgeDocument { .. }
+        | Call::EmptyTrash { .. }
         | Call::ImportFiles { .. }
         | Call::ExportTree { .. }
         | Call::DocumentTags { .. }

@@ -255,3 +255,62 @@ fn a_new_workspace_stays_listed_while_it_is_sent() {
     assert_eq!(listed(&alice), 1);
     assert_eq!(alice.workspace_name(workspace).as_deref(), Some("Notes"));
 }
+
+#[test]
+fn empty_trash_batches_nested_and_flat_items_in_order() {
+    let mut server = LocalServer::default();
+    let mut alice =
+        Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap()).unwrap();
+    alice.create_account(1).unwrap();
+    server.sync(&mut alice).unwrap();
+    let workspace = alice.create_workspace("Notes", 2).unwrap();
+    server.sync(&mut alice).unwrap();
+    let folder = alice
+        .create_document(workspace, "Archive", "folder", None, 3)
+        .unwrap();
+    let child = alice
+        .create_document(workspace, "Child", "document", Some(folder), 3)
+        .unwrap();
+    let loose = alice
+        .create_document(workspace, "Loose", "document", None, 3)
+        .unwrap();
+    let kept = alice
+        .create_document(workspace, "Kept", "document", None, 3)
+        .unwrap();
+
+    alice.trash_document(workspace, folder, 4).unwrap();
+    alice.trash_document(workspace, loose, 4).unwrap();
+    accept_requests(&mut alice);
+    server.sync(&mut alice).unwrap();
+
+    let count = alice.empty_trash(workspace).unwrap();
+    assert_eq!(count, 3);
+    let sent = accept_requests(&mut alice);
+    let child_trash = sent
+        .iter()
+        .position(|r| *r == ("trash".into(), child))
+        .unwrap();
+    let child_purge = sent
+        .iter()
+        .position(|r| *r == ("purge".into(), child))
+        .unwrap();
+    let folder_purge = sent
+        .iter()
+        .position(|r| *r == ("purge".into(), folder))
+        .unwrap();
+    assert!(child_trash < child_purge);
+    assert!(child_purge < folder_purge);
+    assert!(sent.contains(&("purge".into(), loose)));
+    assert!(!sent.iter().any(|(_, id)| *id == kept));
+
+    alice
+        .forget_documents_batch(workspace, &[child, folder, loose])
+        .unwrap();
+    let remaining: Vec<_> = alice
+        .all_documents(workspace)
+        .unwrap()
+        .into_iter()
+        .map(|d| d.resource)
+        .collect();
+    assert_eq!(remaining, vec![kept]);
+}

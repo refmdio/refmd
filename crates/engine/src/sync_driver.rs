@@ -174,16 +174,110 @@ pub(crate) async fn flush_all<H: SyncHost>(
     upload_chunks(host, joined, false).await?;
     // Requests about resources follow the changes they describe.
     let requests = host.with_engine(|engine| engine.pending_requests())?;
-    for request in requests {
+    let mut index = 0;
+    while index < requests.len() {
+        let request = &requests[index];
         let scope = Scope::Workspace(request.workspace);
         if host.with_engine(|engine| engine.has_outbox(scope))? {
+            index += 1;
             continue;
         }
         let Some(channel) = joined.get(&scope) else {
+            index += 1;
             continue;
         };
+
+        // Batch consecutive `"purge"` requests for the same workspace and send
+        // them concurrently so emptying a large trash finishes in seconds
+        // while keeping server-confirmed progress accurate.
+        if request.event == "purge" {
+            const PURGE_CONCURRENCY: usize = 16;
+            let workspace = request.workspace;
+            let mut end = index + 1;
+            while end < requests.len()
+                && end - index < PURGE_CONCURRENCY
+                && requests[end].event == "purge"
+                && requests[end].workspace == workspace
+            {
+                end += 1;
+            }
+            let batch = &requests[index..end];
+            let signed_batch = host.with_engine(|engine| {
+                let mut signed = Vec::with_capacity(batch.len());
+                let ts = host.now();
+                for req in batch {
+                    let Some(operation) = req.operation() else {
+                        continue;
+                    };
+                    let s = engine.sign_server_request(
+                        req.workspace,
+                        req.resource,
+                        operation,
+                        None,
+                        ts,
+                    )?;
+                    signed.push((req.id, req.resource, s));
+                }
+                Ok(signed)
+            })?;
+            let results = futures::future::join_all(signed_batch.iter().map(
+                |(req_id, resource, signed)| async move {
+                    let res = host.resource_request(channel, "purge", signed).await;
+                    (*req_id, *resource, res)
+                },
+            ))
+            .await;
+
+            let mut purged_ids = Vec::new();
+            let mut remove_ids = Vec::new();
+            let mut rejected = Vec::new();
+            for (req_id, resource, outcome) in results {
+                match outcome? {
+                    Err(reason) if reason == "pending" => {}
+                    Err(reason) => {
+                        remove_ids.push(req_id);
+                        rejected.push(format!("the server refused to purge a document ({reason})"));
+                    }
+                    Ok(()) => {
+                        remove_ids.push(req_id);
+                        purged_ids.push(resource);
+                    }
+                }
+            }
+            if !remove_ids.is_empty() || !purged_ids.is_empty() {
+                let ts = host.now();
+                host.with_engine(|engine| {
+                    for &req_id in &remove_ids {
+                        engine.remove_request(req_id)?;
+                    }
+                    for &resource in &purged_ids {
+                        engine.record_audit(
+                            workspace,
+                            refmd_protocol::content::AuditOperation::Purge,
+                            resource,
+                            ts,
+                        )?;
+                    }
+                    engine.forget_documents_batch(workspace, &purged_ids)?;
+                    Ok(())
+                })?;
+            }
+            for msg in rejected {
+                host.emit_rejected(msg);
+            }
+            if !purged_ids.is_empty() {
+                host.emit_changed(Changes {
+                    workspaces: BTreeSet::from([workspace]),
+                    ..Changes::default()
+                });
+            }
+            index = end;
+            continue;
+        }
+
         let Some(operation) = request.operation() else {
             host.with_engine(|engine| engine.remove_request(request.id))?;
+            index += 1;
             continue;
         };
         // A fresh signature for every attempt: the server accepts each
@@ -203,7 +297,7 @@ pub(crate) async fn flush_all<H: SyncHost>(
         {
             // The state the request refers to is not stored yet; sent again
             // later.
-            Err(reason) if reason == "pending" => continue,
+            Err(reason) if reason == "pending" => {}
             Err(reason) => {
                 host.with_engine(|engine| engine.remove_request(request.id))?;
                 host.emit_rejected(format!(
@@ -214,25 +308,11 @@ pub(crate) async fn flush_all<H: SyncHost>(
             Ok(()) => {
                 host.with_engine(|engine| {
                     engine.remove_request(request.id)?;
-                    if request.event == "purge" {
-                        engine.record_audit(
-                            request.workspace,
-                            refmd_protocol::content::AuditOperation::Purge,
-                            request.resource,
-                            host.now(),
-                        )?;
-                        engine.forget_document(request.workspace, request.resource)?;
-                    }
                     Ok(())
                 })?;
-                if request.event == "purge" {
-                    host.emit_changed(Changes {
-                        workspaces: BTreeSet::from([request.workspace]),
-                        ..Changes::default()
-                    });
-                }
             }
         }
+        index += 1;
     }
     finish_pending_legacy_migrations(host, joined).await?;
     Ok(())

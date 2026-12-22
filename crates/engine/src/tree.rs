@@ -175,6 +175,139 @@ impl Engine {
         self.queue_request(workspace, "purge", resource)
     }
 
+    /// Queues permanent deletion for every document and folder currently in
+    /// `workspace`'s trash in a single O(N) pass: loads the workspace tree
+    /// once, batches V2 purge tombstones into chunks of 50, and inserts all
+    /// server purge requests inside a single SQLite savepoint.
+    ///
+    /// Returns the number of resources queued for permanent deletion.
+    pub fn empty_trash(&mut self, workspace: Id) -> Result<usize, Error> {
+        self.require(workspace, Permission::Purge)?;
+        let all = self.all_documents(workspace)?;
+        let trashed_ids: std::collections::HashSet<Id> = all
+            .iter()
+            .filter(|doc| doc.trashed.is_some())
+            .map(|doc| doc.resource)
+            .collect();
+        if trashed_ids.is_empty() {
+            return Ok(0);
+        }
+
+        let mut children_by_parent: std::collections::HashMap<Id, Vec<usize>> =
+            std::collections::HashMap::new();
+        for (idx, doc) in all.iter().enumerate() {
+            if let Some(parent) = doc.parent {
+                children_by_parent.entry(parent).or_default().push(idx);
+            }
+        }
+
+        let roots: Vec<(Id, Timestamp)> = all
+            .iter()
+            .filter(|doc| {
+                doc.trashed.is_some()
+                    && doc
+                        .parent
+                        .is_none_or(|parent| !trashed_ids.contains(&parent))
+            })
+            .map(|doc| (doc.resource, doc.trashed.unwrap_or(0)))
+            .collect();
+
+        let mut need_trash: Vec<(Id, Timestamp)> = Vec::new();
+        let mut to_purge: Vec<(Id, Timestamp)> = Vec::new();
+        let mut seen: std::collections::HashSet<Id> = std::collections::HashSet::new();
+
+        for (root_id, root_created) in roots {
+            if !seen.insert(root_id) {
+                continue;
+            }
+            let mut descendants: Vec<(Id, bool)> = Vec::new();
+            let mut frontier = vec![root_id];
+            while let Some(parent) = frontier.pop() {
+                if let Some(children) = children_by_parent.get(&parent) {
+                    for &idx in children {
+                        let child = &all[idx];
+                        if seen.insert(child.resource) {
+                            frontier.push(child.resource);
+                            descendants.push((child.resource, child.trashed.is_some()));
+                        }
+                    }
+                }
+            }
+            for &(desc_id, already_trashed) in &descendants {
+                if !already_trashed {
+                    need_trash.push((desc_id, root_created));
+                }
+            }
+            for &(desc_id, _) in descendants.iter().rev() {
+                to_purge.push((desc_id, root_created));
+            }
+            to_purge.push((root_id, root_created));
+        }
+
+        for (resource, created) in need_trash {
+            self.trash_document(workspace, resource, created)?;
+        }
+
+        let is_v2 = self.workspace(&workspace).is_some_and(|v| v.is_v2());
+        if is_v2 && !to_purge.is_empty() {
+            const TOMBSTONE_BATCH: usize = 50;
+            let auth_ref = self.workspace_auth_ref(workspace)?;
+            let mut objects = Vec::with_capacity(TOMBSTONE_BATCH);
+            let mut batch_ts = 0u64;
+            for &(resource, created) in &to_purge {
+                let tombstone =
+                    self.create_purge_tombstone(workspace, resource, auth_ref.clone(), created)?;
+                objects.push(AnyObject::ResourcePurgeTombstone(tombstone).to_object());
+                batch_ts = batch_ts.max(created);
+                if objects.len() >= TOMBSTONE_BATCH {
+                    outbox::queue(
+                        self.store().connection(),
+                        Scope::Workspace(workspace),
+                        &Submission {
+                            objects: std::mem::take(&mut objects),
+                        },
+                        batch_ts,
+                    )?;
+                    batch_ts = 0;
+                }
+            }
+            if !objects.is_empty() {
+                outbox::queue(
+                    self.store().connection(),
+                    Scope::Workspace(workspace),
+                    &Submission { objects },
+                    batch_ts,
+                )?;
+            }
+        }
+
+        let count = to_purge.len();
+        if count > 0 {
+            let conn = self.store().connection();
+            conn.execute_batch("SAVEPOINT empty_trash_requests")?;
+            let result: Result<(), Error> = (|| {
+                let mut stmt = conn.prepare(
+                    "INSERT INTO requests (workspace, event, resource) VALUES (?1, 'purge', ?2)",
+                )?;
+                let ws_bytes = workspace.0.to_vec();
+                for &(resource, _) in &to_purge {
+                    stmt.execute(params![&ws_bytes, resource.0.as_slice()])?;
+                }
+                Ok(())
+            })();
+            match result {
+                Ok(()) => conn.execute_batch("RELEASE SAVEPOINT empty_trash_requests")?,
+                Err(err) => {
+                    let _ = conn.execute_batch(
+                        "ROLLBACK TO SAVEPOINT empty_trash_requests; RELEASE SAVEPOINT empty_trash_requests",
+                    );
+                    return Err(err);
+                }
+            }
+        }
+        Ok(count)
+    }
+
     fn queue_trash_event(
         &mut self,
         workspace: Id,
@@ -260,27 +393,68 @@ impl Engine {
 
     /// Forgets a purged resource on this device.
     pub fn forget_document(&mut self, workspace: Id, resource: Id) -> Result<(), Error> {
-        // Whatever is still known beneath a purged folder goes with it.
-        let mut resources = vec![resource];
-        resources.extend(
-            self.descendants(workspace, resource)?
-                .into_iter()
-                .map(|document| document.resource),
-        );
-        for &r in &resources {
+        self.forget_documents_batch(workspace, &[resource])
+    }
+
+    /// Forgets a batch of purged resources (and any remaining known descendants)
+    /// on this device in a single workspace scan and SQLite savepoint.
+    pub fn forget_documents_batch(
+        &mut self,
+        workspace: Id,
+        resources: &[Id],
+    ) -> Result<(), Error> {
+        if resources.is_empty() {
+            return Ok(());
+        }
+        let all = self.all_documents(workspace)?;
+        let mut children_by_parent: std::collections::HashMap<Id, Vec<Id>> =
+            std::collections::HashMap::new();
+        for doc in &all {
+            if let Some(parent) = doc.parent {
+                children_by_parent
+                    .entry(parent)
+                    .or_default()
+                    .push(doc.resource);
+            }
+        }
+        let mut to_forget: std::collections::BTreeSet<Id> = resources.iter().copied().collect();
+        let mut frontier: Vec<Id> = resources.to_vec();
+        while let Some(parent) = frontier.pop() {
+            if let Some(children) = children_by_parent.get(&parent) {
+                for &child in children {
+                    if to_forget.insert(child) {
+                        frontier.push(child);
+                    }
+                }
+            }
+        }
+        for &r in &to_forget {
             self.evict_document_batch_state(workspace, r);
         }
         let connection = self.store().connection();
-        for resource in resources {
-            crate::document::forget(connection, workspace, resource)?;
-            connection.execute(
-                "DELETE FROM resource_keys WHERE workspace = ?1 AND resource = ?2",
-                params![workspace.0.to_vec(), resource.0.to_vec()],
-            )?;
-            connection.execute(
-                "DELETE FROM resource_keys_v2 WHERE workspace = ?1 AND resource = ?2",
-                params![workspace.0.as_slice(), resource.0.as_slice()],
-            )?;
+        connection.execute_batch("SAVEPOINT forget_documents_batch")?;
+        let result: Result<(), Error> = (|| {
+            for &resource in &to_forget {
+                crate::document::forget(connection, workspace, resource)?;
+                connection.execute(
+                    "DELETE FROM resource_keys WHERE workspace = ?1 AND resource = ?2",
+                    params![workspace.0.to_vec(), resource.0.to_vec()],
+                )?;
+                connection.execute(
+                    "DELETE FROM resource_keys_v2 WHERE workspace = ?1 AND resource = ?2",
+                    params![workspace.0.as_slice(), resource.0.as_slice()],
+                )?;
+            }
+            Ok(())
+        })();
+        match result {
+            Ok(()) => connection.execute_batch("RELEASE SAVEPOINT forget_documents_batch")?,
+            Err(err) => {
+                let _ = connection.execute_batch(
+                    "ROLLBACK TO SAVEPOINT forget_documents_batch; RELEASE SAVEPOINT forget_documents_batch",
+                );
+                return Err(err);
+            }
         }
         Ok(())
     }

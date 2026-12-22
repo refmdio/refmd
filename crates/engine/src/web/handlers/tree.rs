@@ -46,6 +46,13 @@ pub(super) async fn handle(call: Call, tab_changes: &mut TabChanges) -> Result<R
             tab_changes.workspace(ws_key);
             Ok(reply)
         }
+        Call::EmptyTrash { workspace } => {
+            let ws_key = workspace.clone();
+            let workspace = id(&workspace)?;
+            let reply = change(|engine| engine.empty_trash(workspace).map(|_| ()))?;
+            tab_changes.workspace(ws_key);
+            Ok(reply)
+        }
         Call::ImportFiles {
             workspace,
             parent,

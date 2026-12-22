@@ -9,7 +9,7 @@ use std::rc::Rc;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::{
-    ActiveTheme as _, IconName, Sizable as _, WindowExt as _, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, IconName, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -30,6 +30,9 @@ pub struct TrashView<B: Manage> {
     workspace: ItemId,
     items: Vec<DocumentItem>,
     can_purge: bool,
+    /// When emptying the trash, the initial item count so the UI can show
+    /// server-confirmed deletion progress (`done / total`) as items are purged.
+    emptying_total: Option<usize>,
     message: Option<(SharedString, bool)>,
 }
 
@@ -42,6 +45,7 @@ impl<B: Manage> TrashView<B> {
             workspace,
             items: Vec::new(),
             can_purge: false,
+            emptying_total: None,
             message: None,
         };
         view.refresh(cx);
@@ -61,8 +65,16 @@ impl<B: Manage> TrashView<B> {
         let reply = self.backend.trashed(self.workspace);
         settle(self, cx, reply, |this, result, cx| {
             match result {
-                Ok(items) => this.items = items,
-                Err(error) => this.message = Some((error.into(), true)),
+                Ok(items) => {
+                    if items.is_empty() {
+                        this.emptying_total = None;
+                    }
+                    this.items = items;
+                }
+                Err(error) => {
+                    this.emptying_total = None;
+                    this.message = Some((error.into(), true));
+                }
             }
             cx.notify();
         });
@@ -106,19 +118,6 @@ impl<B: Manage> TrashView<B> {
         );
     }
 
-    /// The items to delete to empty the trash: those not beneath a folder
-    /// that is in the trash too, which takes them with it.
-    fn roots(&self) -> Vec<ItemId> {
-        self.items
-            .iter()
-            .filter(|item| {
-                item.parent
-                    .is_none_or(|parent| !self.items.iter().any(|other| other.resource == parent))
-            })
-            .map(|item| item.resource)
-            .collect()
-    }
-
     /// Asks before deleting everything in the trash for every member.
     pub fn confirm_empty(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.entity().downgrade();
@@ -141,28 +140,24 @@ impl<B: Manage> TrashView<B> {
         );
     }
 
-    /// Deletes everything in the trash for every member.
+    /// Deletes everything in the trash for every member in a single batched
+    /// engine call and tracks server-confirmed progress as items disappear.
     pub fn empty(&mut self, cx: &mut Context<Self>) {
-        let roots = self.roots();
-        let (backend, workspace) = (self.backend.clone(), self.workspace);
-        cx.spawn(async move |this, cx| {
-            let mut failed = None;
-            for resource in roots {
-                if let Err(error) = backend.purge(workspace, resource).await {
-                    failed = Some(error);
-                    break;
-                }
+        if self.emptying_total.is_some() || self.items.is_empty() {
+            return;
+        }
+        self.emptying_total = Some(self.items.len());
+        self.message = None;
+        cx.notify();
+        let reply = self.backend.empty_trash(self.workspace);
+        settle(self, cx, reply, |this, result, cx| {
+            if let Err(error) = result {
+                this.emptying_total = None;
+                this.message = Some((error.into(), true));
             }
-            this.update(cx, |this, cx| {
-                if let Some(error) = failed {
-                    this.message = Some((error.into(), true));
-                }
-                cx.emit(TrashEvent::Changed);
-                this.refresh(cx);
-            })
-            .ok();
-        })
-        .detach();
+            cx.emit(TrashEvent::Changed);
+            this.refresh(cx);
+        });
     }
 
     fn purge(&mut self, resource: ItemId, cx: &mut Context<Self>) {
@@ -194,11 +189,14 @@ impl<B: Manage> Render for TrashView<B> {
                     .text_color(muted),
             )
             .when(self.can_purge && !self.items.is_empty(), |this| {
+                let emptying = self.emptying_total.is_some();
                 this.child(
-                    h_flex().child(
+                    h_flex().gap_3().items_center().child(
                         Button::new("empty-trash")
                             .small()
                             .danger()
+                            .loading(emptying)
+                            .disabled(emptying)
                             .label(tr("tree.empty_trash_ellipsis"))
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.confirm_empty(window, cx)),
@@ -206,6 +204,44 @@ impl<B: Manage> Render for TrashView<B> {
                     ),
                 )
             })
+            .when_some(
+                self.emptying_total.filter(|_| !self.items.is_empty()),
+                |this, total| {
+                    let done = total.saturating_sub(self.items.len());
+                    let ratio = if total > 0 {
+                        (done as f32 / total as f32).clamp(0.0, 1.0)
+                    } else {
+                        1.0
+                    };
+                    this.child(
+                        v_flex()
+                            .w_full()
+                            .gap_1p5()
+                            .child(
+                                Label::new(tr_with(
+                                    "tree.empty_trash_progress",
+                                    &[("done", &done.to_string()), ("total", &total.to_string())],
+                                ))
+                                .text_xs()
+                                .text_color(muted),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .h(px(6.))
+                                    .rounded_full()
+                                    .bg(cx.theme().muted)
+                                    .overflow_hidden()
+                                    .child(
+                                        div()
+                                            .h_full()
+                                            .w(relative(ratio))
+                                            .bg(cx.theme().danger),
+                                    ),
+                            ),
+                    )
+                },
+            )
             .when(self.items.is_empty(), |this| {
                 this.child(
                     Label::new(tr("tree.trash_empty"))
