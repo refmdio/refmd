@@ -375,13 +375,20 @@ impl Render for PluginsPanel {
         let in_scope = |plugin: &Installed| match &self.scope {
             PanelScope::Personal { config, .. } => {
                 plugin.manifest.scope.allows_personal()
-                    && (plugin.official
-                        || plugin.in_personal()
-                        || config.contains(&plugin.manifest.id))
+                    && if plugin.official {
+                        crate::shared::plugins::is_personal_default_official(&plugin.manifest.id)
+                    } else {
+                        plugin.in_personal() || config.contains(&plugin.manifest.id)
+                    }
             }
             PanelScope::Workspace { config, .. } => {
                 plugin.manifest.scope.allows_workspace()
-                    && (plugin.official || config.contains(&plugin.manifest.id))
+                    && if plugin.official {
+                        crate::shared::plugins::is_workspace_default_official(&plugin.manifest.id)
+                            || config.is_enabled(&plugin.manifest.id)
+                    } else {
+                        config.contains(&plugin.manifest.id)
+                    }
             }
         };
 
@@ -445,7 +452,9 @@ impl Render for PluginsPanel {
                 let missing: Vec<(String, Option<SharedPluginSource>)> = config
                     .plugins
                     .iter()
-                    .filter(|(id, _)| !plugins.iter().any(|p| p.manifest.id == **id))
+                    .filter(|(id, enabled)| {
+                        **enabled && !plugins.iter().any(|p| p.manifest.id == **id)
+                    })
                     .filter(|(id, _)| {
                         query.is_empty()
                             || id.to_lowercase().contains(&query)

@@ -644,7 +644,7 @@ impl PluginsPanel {
                 let ws_registered = config.is_enabled(&id);
                 let device_enabled =
                     ws_registered && plugin.workspace_enabled_on_device(workspace_id);
-                let can_toggle = ws_registered || (plugin.official && *can_manage);
+                let can_toggle = ws_registered || *can_manage;
                 let can_remove = !plugin.official && *can_manage;
                 (device_enabled, can_toggle, can_remove, update)
             }

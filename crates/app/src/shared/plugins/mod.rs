@@ -347,6 +347,14 @@ pub fn is_personal_default_official(id: &str) -> bool {
         .any(|(_, plugin_id, personal, _)| *plugin_id == id && *personal)
 }
 
+/// Preinstalled plugins that belong to the workspace scope by default because
+/// they contribute shared workspace document types and views.
+pub fn is_workspace_default_official(id: &str) -> bool {
+    PREINSTALLED_PLUGINS
+        .iter()
+        .any(|(_, plugin_id, _, workspace)| *plugin_id == id && workspace.is_some())
+}
+
 /// Distribution metadata for a third-party plugin shared in a workspace so
 /// members who do not have it installed can install and verify it by SHA-384
 /// hash.

@@ -442,7 +442,7 @@ impl<B: Hooks> Workbench<B> {
                     && self.can_manage_in(workspace)
                 {
                     let mut config = self.shared_plugins_for(workspace);
-                    config.plugins.entry(plugin.clone()).or_insert(true);
+                    config.set_enabled(plugin.clone(), true);
                     if let Some(source) = source.clone() {
                         config.set_source(plugin.clone(), source);
                     }

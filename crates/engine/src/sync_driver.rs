@@ -187,20 +187,27 @@ pub(crate) async fn flush_all<H: SyncHost>(
             continue;
         };
 
-        // Batch consecutive `"purge"` requests for the same workspace and send
-        // them concurrently so emptying a large trash finishes in seconds
-        // while keeping server-confirmed progress accurate.
+        // Batch consecutive non-folder `"purge"` requests for the same
+        // workspace and send them concurrently. Folders are sent solo so
+        // child-before-parent ordering is strictly preserved.
         if request.event == "purge" {
             const PURGE_CONCURRENCY: usize = 16;
             let workspace = request.workspace;
-            let mut end = index + 1;
-            while end < requests.len()
-                && end - index < PURGE_CONCURRENCY
-                && requests[end].event == "purge"
-                && requests[end].workspace == workspace
-            {
-                end += 1;
-            }
+            let end = host.with_engine(|engine| {
+                if engine.is_folder_resource(workspace, request.resource) {
+                    return Ok(index + 1);
+                }
+                let mut end = index + 1;
+                while end < requests.len()
+                    && end - index < PURGE_CONCURRENCY
+                    && requests[end].event == "purge"
+                    && requests[end].workspace == workspace
+                    && !engine.is_folder_resource(workspace, requests[end].resource)
+                {
+                    end += 1;
+                }
+                Ok(end)
+            })?;
             let batch = &requests[index..end];
             let signed_batch = host.with_engine(|engine| {
                 let mut signed = Vec::with_capacity(batch.len());
@@ -231,14 +238,20 @@ pub(crate) async fn flush_all<H: SyncHost>(
             let mut purged_ids = Vec::new();
             let mut remove_ids = Vec::new();
             let mut rejected = Vec::new();
+            let mut transport_err = None;
             for (req_id, resource, outcome) in results {
-                match outcome? {
-                    Err(reason) if reason == "pending" => {}
-                    Err(reason) => {
+                match outcome {
+                    Err(err) => {
+                        if transport_err.is_none() {
+                            transport_err = Some(err);
+                        }
+                    }
+                    Ok(Err(reason)) if reason == "pending" => {}
+                    Ok(Err(reason)) => {
                         remove_ids.push(req_id);
                         rejected.push(format!("the server refused to purge a document ({reason})"));
                     }
-                    Ok(()) => {
+                    Ok(Ok(())) => {
                         remove_ids.push(req_id);
                         purged_ids.push(resource);
                     }
@@ -270,6 +283,9 @@ pub(crate) async fn flush_all<H: SyncHost>(
                     workspaces: BTreeSet::from([workspace]),
                     ..Changes::default()
                 });
+            }
+            if let Some(err) = transport_err {
+                return Err(err);
             }
             index = end;
             continue;
@@ -430,8 +446,6 @@ pub(crate) async fn handle<H: SyncHost>(
             if let Scope::Workspace(workspace) = scope {
                 let changes = refresh_principals(host, joined, workspace).await?;
                 host.emit_changed(changes);
-                let _ =
-                    host.with_engine(|engine| engine.compact_plugin_data_for_workspace(workspace))?;
                 migrate_workspace_if_needed(host, joined, workspace).await?;
                 finish_pending_legacy_migrations(host, joined).await?;
             } else {

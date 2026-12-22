@@ -433,16 +433,16 @@ impl Registry {
         });
     }
 
-    /// Reconciles local personal membership flags against the account-synced
-    /// [`super::PersonalPlugins`] catalog without overriding per-device ON/OFF
-    /// toggles for plugins already registered in personal scope.
+    /// Reconciles local personal membership flags for third-party plugins
+    /// against the account-synced [`super::PersonalPlugins`] catalog without
+    /// overriding per-device ON/OFF toggles or bundled official plugin defaults.
     pub fn sync_personal_membership(&self, catalog: &super::PersonalPlugins) {
         let mut changed = false;
         let mut to_stop = Vec::new();
         {
             let mut plugins = self.plugins.borrow_mut();
             for plugin in plugins.iter_mut() {
-                if !plugin.manifest.scope.allows_personal() {
+                if plugin.official || !plugin.manifest.scope.allows_personal() {
                     continue;
                 }
                 let in_catalog = catalog.contains(&plugin.manifest.id);
@@ -558,7 +558,7 @@ impl Registry {
                 for capability in capabilities {
                     entry.0.insert(capability.clone());
                 }
-            } else {
+            } else if plugin.manifest.scope.allows_personal() {
                 let mut touches_docs = false;
                 for capability in capabilities {
                     if matches!(
@@ -1650,58 +1650,45 @@ mod tests {
 
     #[test]
     fn sync_personal_membership_updates_catalog_without_forcing_device_enable() {
-        let mermaid = Manifest::from_json(
-            br#"{"id":"org.refmd.mermaid","name":"Mermaid","version":"1.0.0","publisher":"RefMD","format":1,"scope":"both"}"#,
-        )
-        .unwrap();
-        let math = Manifest::from_json(
-            br#"{"id":"org.refmd.math","name":"Math","version":"1.0.0","publisher":"RefMD","format":1,"scope":"both"}"#,
-        )
-        .unwrap();
-        let registry = Registry::load(
-            Box::new(Memory::default()),
-            vec![
-                Official {
-                    manifest: mermaid,
-                    hash: "aa".into(),
-                    module: None,
-                    enabled: true,
-                },
-                Official {
-                    manifest: math,
-                    hash: "bb".into(),
-                    module: None,
-                    enabled: false,
-                },
-            ],
-            HashMap::new(),
-            |_| None,
+        let registry = Registry::load(Box::new(Memory::default()), vec![], HashMap::new(), |_| {
+            None
+        });
+        let alpha_mod = module_from_json(
+            br#"{"id":"org.example.alpha","name":"Alpha","version":"1.0.0","publisher":"Example","format":1,"scope":"both"}"#,
         );
-        registry.set_personal("org.refmd.math", false, false);
+        let beta_mod = module_from_json(
+            br#"{"id":"org.example.beta","name":"Beta","version":"1.0.0","publisher":"Example","format":1,"scope":"both"}"#,
+        );
+        registry
+            .install_for(registry.inspect(alpha_mod).unwrap(), true)
+            .unwrap();
+        registry
+            .install_for(registry.inspect(beta_mod).unwrap(), false)
+            .unwrap();
         assert!(
             registry
-                .plugin("org.refmd.mermaid")
+                .plugin("org.example.alpha")
                 .unwrap()
                 .personal_enabled()
         );
-        assert!(!registry.plugin("org.refmd.math").unwrap().in_personal());
+        assert!(!registry.plugin("org.example.beta").unwrap().in_personal());
 
-        // Remote catalog adds `math` and removes `mermaid`.
+        // Remote catalog adds `beta` and removes `alpha`.
         let mut catalog = crate::shared::plugins::PersonalPlugins {
             plugins: std::collections::BTreeMap::new(),
             sources: std::collections::BTreeMap::new(),
         };
-        catalog.add("org.refmd.math", None);
+        catalog.add("org.example.beta", None);
         registry.sync_personal_membership(&catalog);
 
-        let math_after = registry.plugin("org.refmd.math").unwrap();
-        assert!(math_after.in_personal());
+        let beta_after = registry.plugin("org.example.beta").unwrap();
+        assert!(beta_after.in_personal());
         assert!(
-            !math_after.personal_enabled(),
+            !beta_after.personal_enabled(),
             "remote catalog addition must not forcibly turn ON a plugin on another device"
         );
-        let mermaid_after = registry.plugin("org.refmd.mermaid").unwrap();
-        assert!(!mermaid_after.in_personal());
-        assert!(!mermaid_after.personal_enabled());
+        let alpha_after = registry.plugin("org.example.alpha").unwrap();
+        assert!(!alpha_after.in_personal());
+        assert!(!alpha_after.personal_enabled());
     }
 }

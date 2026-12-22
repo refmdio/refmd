@@ -52,7 +52,9 @@ impl<B: Hooks> Workbench<B> {
                 Ok(Some(json)) => {
                     if let Some(parsed) = PersonalPlugins::from_json(Some(&json)) {
                         this.personal_plugins = parsed;
-                        if let Some(admin) = B::plugin_admin(this, cx) {
+                        if let Some(admin) = B::plugin_admin(this, cx)
+                            && admin.registry().is_loaded()
+                        {
                             admin
                                 .registry()
                                 .sync_personal_membership(&this.personal_plugins);
@@ -65,7 +67,9 @@ impl<B: Hooks> Workbench<B> {
                     }
                 }
                 Ok(None) => {
-                    if let Some(admin) = B::plugin_admin(this, cx) {
+                    if let Some(admin) = B::plugin_admin(this, cx)
+                        && admin.registry().is_loaded()
+                    {
                         let mut catalog = PersonalPlugins {
                             plugins: std::collections::BTreeMap::new(),
                             sources: std::collections::BTreeMap::new(),
@@ -365,6 +369,13 @@ impl<B: Hooks> Workbench<B> {
     /// device records and grants (such as on web startup).
     #[cfg(any(target_arch = "wasm32", test))]
     pub fn plugin_state_restored(&mut self, cx: &mut Context<Self>) {
+        if let Some(admin) = B::plugin_admin(self, cx)
+            && admin.registry().is_loaded()
+        {
+            admin
+                .registry()
+                .sync_personal_membership(&self.personal_plugins);
+        }
         self.apply_active_workspace_plugins(cx);
         for view in self.all_plugin_views() {
             view.update(cx, |view, cx| view.reopen(cx));
@@ -386,13 +397,16 @@ impl<B: Hooks> Workbench<B> {
         for ws in &self.workspaces {
             let cfg = self.shared_plugins_for(ws.workspace);
             for (id, enabled) in cfg.plugins {
-                if enabled {
-                    used_anywhere.insert(id.clone());
+                if !enabled {
+                    continue;
                 }
-                config.plugins.entry(id).or_insert(false);
+                used_anywhere.insert(id.clone());
+                config.plugins.entry(id).or_insert(true);
             }
             for (id, source) in cfg.sources {
-                config.sources.entry(id).or_insert(source);
+                if used_anywhere.contains(&id) {
+                    config.sources.entry(id).or_insert(source);
+                }
             }
         }
         for (id, enabled) in &mut config.plugins {

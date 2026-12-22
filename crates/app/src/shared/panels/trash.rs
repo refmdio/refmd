@@ -9,7 +9,7 @@ use std::rc::Rc;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, IconName, Sizable as _, WindowExt as _, h_flex, v_flex,
+    ActiveTheme as _, IconName, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -68,6 +68,8 @@ impl<B: Manage> TrashView<B> {
                 Ok(items) => {
                     if items.is_empty() {
                         this.emptying_total = None;
+                    } else if let Some(total) = &mut this.emptying_total {
+                        *total = (*total).max(items.len());
                     }
                     this.items = items;
                 }
@@ -143,7 +145,7 @@ impl<B: Manage> TrashView<B> {
     /// Deletes everything in the trash for every member in a single batched
     /// engine call and tracks server-confirmed progress as items disappear.
     pub fn empty(&mut self, cx: &mut Context<Self>) {
-        if self.emptying_total.is_some() || self.items.is_empty() {
+        if self.items.is_empty() {
             return;
         }
         self.emptying_total = Some(self.items.len());
@@ -189,14 +191,11 @@ impl<B: Manage> Render for TrashView<B> {
                     .text_color(muted),
             )
             .when(self.can_purge && !self.items.is_empty(), |this| {
-                let emptying = self.emptying_total.is_some();
                 this.child(
                     h_flex().gap_3().items_center().child(
                         Button::new("empty-trash")
                             .small()
                             .danger()
-                            .loading(emptying)
-                            .disabled(emptying)
                             .label(tr("tree.empty_trash_ellipsis"))
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.confirm_empty(window, cx)),

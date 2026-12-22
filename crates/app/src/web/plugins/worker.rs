@@ -417,7 +417,7 @@ fn handle(
                 let answer = plugins.host_call(plugin, context, call).await;
                 {
                     let mut state = state.borrow_mut();
-                    state.answer = answer.to_string().into_bytes();
+                    state.answer = answer.into_bytes();
                     state.sent = 0;
                 }
                 write_part(&state, &channel);

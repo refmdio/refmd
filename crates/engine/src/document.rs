@@ -485,13 +485,6 @@ impl Document {
     }
 
     pub(crate) fn snapshot(&self) -> Result<Vec<u8>, Error> {
-        if self.kind() == KIND_PLUGIN_DATA {
-            let frontiers = self.doc.oplog_frontiers();
-            return self
-                .doc
-                .export(ExportMode::shallow_snapshot(&frontiers))
-                .map_err(|_| Error::Internal("snapshot"));
-        }
         self.doc
             .export(ExportMode::Snapshot)
             .map_err(|_| Error::Internal("snapshot"))
@@ -543,10 +536,7 @@ impl Document {
         let Ok(meta) = LoroDoc::decode_import_blob_meta(state, true) else {
             return Ok(false);
         };
-        if !matches!(
-            meta.mode,
-            loro::EncodedBlobMode::Snapshot | loro::EncodedBlobMode::ShallowSnapshot
-        ) {
+        if !matches!(meta.mode, loro::EncodedBlobMode::Snapshot) {
             return Ok(false);
         }
         let before = self.doc.oplog_vv();
@@ -735,6 +725,7 @@ pub(crate) fn save(
     document.doc.commit();
     let version = document.doc.oplog_vv();
     let meta = document.meta();
+    let is_plugin_data = meta.kind == KIND_PLUGIN_DATA;
     let key = (workspace.0.to_vec(), resource.0.to_vec());
     let (content_changed, meta_changed) = match &document.stored {
         None => (true, true),
@@ -744,13 +735,12 @@ pub(crate) fn save(
         return Ok(());
     }
     if content_changed {
-        let compact = meta.kind == KIND_PLUGIN_DATA
-            || match &document.stored {
-                None => true,
-                Some(stored) => {
-                    stored.updates + 1 >= COMPACT_UPDATES || stored.update_bytes >= COMPACT_BYTES
-                }
-            };
+        let compact = match &document.stored {
+            None => true,
+            Some(stored) => {
+                stored.updates + 1 >= COMPACT_UPDATES || stored.update_bytes >= COMPACT_BYTES
+            }
+        };
         if compact {
             write_snapshot(connection, workspace, resource, document)?;
         } else if let Some(stored) = &mut document.stored {
@@ -802,11 +792,13 @@ pub(crate) fn save(
             stored.meta = meta;
         }
     }
-    connection
-        .prepare_cached(
-            "INSERT OR IGNORE INTO search_pending (workspace, resource) VALUES (?1, ?2)",
-        )?
-        .execute(params![key.0, key.1])?;
+    if !is_plugin_data {
+        connection
+            .prepare_cached(
+                "INSERT OR IGNORE INTO search_pending (workspace, resource) VALUES (?1, ?2)",
+            )?
+            .execute(params![key.0, key.1])?;
+    }
     Ok(())
 }
 
@@ -871,6 +863,7 @@ pub(crate) fn forget(connection: &Connection, workspace: Id, resource: Id) -> ru
         "documents",
         "document_states",
         "document_updates",
+        "plugin_data_cache",
         "search_pending",
     ] {
         connection.execute(

@@ -17,10 +17,20 @@ impl PluginsPanel {
         match &mut self.scope {
             PanelScope::Personal { config, .. } => {
                 if enabled && !config.contains(id) {
-                    config.add(id.to_owned(), None);
+                    let source = self
+                        .admin
+                        .registry()
+                        .plugin(id)
+                        .filter(|p| !p.official)
+                        .map(|p| SharedPluginSource {
+                            name: p.name(),
+                            url: p.record.source.clone().unwrap_or_default(),
+                            hash: p.hash.clone(),
+                        });
+                    config.add(id.to_owned(), source.clone());
                     cx.emit(PluginsEvent::AddPersonalPlugin {
                         plugin: id.to_owned(),
-                        source: None,
+                        source,
                     });
                 }
                 self.admin.registry().set_enabled(id, enabled);
@@ -204,9 +214,17 @@ impl PluginsPanel {
 
     /// Removes a third-party plugin from this device after confirmation.
     pub fn uninstall(&mut self, id: &str, cx: &mut Context<Self>) {
+        let removed = self.admin.registry().plugin(id);
         self.admin.registry().uninstall(id, self.keep_secrets);
+        if let Some(plugin) = removed {
+            self.admin.enabled_changed(&plugin, false, cx);
+        }
         self.uninstalling = None;
         self.keep_secrets = false;
+        cx.emit(PluginsEvent::DeviceEnabledChanged {
+            workspace: self.workspace_item_id(),
+            enabled: false,
+        });
         self.reload(cx);
     }
 

@@ -5,7 +5,7 @@ use refmd_protocol::authorization::Permission;
 use refmd_protocol::federation::TrashAction;
 use refmd_protocol::sync::{AnyObject, Submission};
 use refmd_protocol::wire::{Id, Timestamp};
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 
 use crate::document::KIND_FOLDER;
 use crate::{DocumentSummary, Engine, Error, Scope, outbox};
@@ -287,7 +287,12 @@ impl Engine {
             conn.execute_batch("SAVEPOINT empty_trash_requests")?;
             let result: Result<(), Error> = (|| {
                 let mut stmt = conn.prepare(
-                    "INSERT INTO requests (workspace, event, resource) VALUES (?1, 'purge', ?2)",
+                    "INSERT INTO requests (workspace, event, resource)
+                     SELECT ?1, 'purge', ?2
+                     WHERE NOT EXISTS (
+                         SELECT 1 FROM requests
+                         WHERE workspace = ?1 AND event = 'purge' AND resource = ?2
+                     )",
                 )?;
                 let ws_bytes = workspace.0.to_vec();
                 for &(resource, _) in &to_purge {
@@ -389,6 +394,23 @@ impl Engine {
             .into_iter()
             .filter(|document| document.trashed.is_some())
             .collect())
+    }
+
+    /// Whether `resource` in `workspace` is currently recorded as a folder.
+    pub fn is_folder_resource(&self, workspace: Id, resource: Id) -> bool {
+        self.store()
+            .connection()
+            .prepare_cached("SELECT kind FROM documents WHERE workspace = ?1 AND resource = ?2")
+            .and_then(|mut stmt| {
+                stmt.query_row(
+                    params![workspace.0.as_slice(), resource.0.as_slice()],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()
+            })
+            .ok()
+            .flatten()
+            .is_some_and(|kind| kind == crate::document::KIND_FOLDER)
     }
 
     /// Forgets a purged resource on this device.

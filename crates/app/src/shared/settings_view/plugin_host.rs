@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -10,20 +12,30 @@ use crate::i18n::{tr, tr_with};
 /// Hosts a plugin's `"settings"` [`PluginView`](super::super::plugins::view::PluginView)
 /// inside a Settings or Workspace dialog alongside client-owned inline
 /// permission and `network:user` server-origin grant bars.
+///
+/// The inner `PluginView` is created lazily on the first `render` so opening
+/// Settings or Workspace Settings does not spawn Workers / `view.open` for
+/// plugins the user has not navigated to.
 pub(super) struct PluginSettingsHostView<B: Hooks> {
     workbench: WeakEntity<Workbench<B>>,
+    host: Rc<dyn plugins::PluginHost>,
     plugin_id: String,
-    view: Entity<plugins::view::PluginView>,
+    workspace_id: Option<String>,
+    element_id: String,
+    view: Option<Entity<plugins::view::PluginView>>,
     server_input: Option<Entity<gpui_kit::component::input::InputState>>,
     server_error: Option<SharedString>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl<B: Hooks> PluginSettingsHostView<B> {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
         workbench: WeakEntity<Workbench<B>>,
+        host: Rc<dyn plugins::PluginHost>,
         plugin_id: String,
-        view: Entity<plugins::view::PluginView>,
+        workspace_id: Option<String>,
+        element_id: String,
         declares_user_network: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -52,12 +64,48 @@ impl<B: Hooks> PluginSettingsHostView<B> {
 
         Self {
             workbench,
+            host,
             plugin_id,
-            view,
+            workspace_id,
+            element_id,
+            view: None,
             server_input,
             server_error: None,
             _subscriptions: subscriptions,
         }
+    }
+
+    fn ensure_view(&mut self, cx: &mut Context<Self>) -> Entity<plugins::view::PluginView> {
+        if let Some(view) = &self.view {
+            return view.clone();
+        }
+        let host = self.host.clone();
+        let plugin_id = self.plugin_id.clone();
+        let workspace_id = self.workspace_id.clone();
+        let element_id = self.element_id.clone();
+        let view = cx.new(|cx| {
+            plugins::view::PluginView::open_own(
+                host,
+                plugin_id,
+                "settings",
+                "settings",
+                workspace_id,
+                element_id,
+                cx,
+            )
+        });
+        if let Some(wb) = self.workbench.upgrade() {
+            let view_for_wb = view.clone();
+            wb.update(cx, |wb, cx| {
+                wb.watch_view(&view_for_wb, cx);
+                wb.plugins
+                    .settings_views
+                    .retain(|weak| weak.upgrade().is_some());
+                wb.plugins.settings_views.push(view_for_wb.downgrade());
+            });
+        }
+        self.view = Some(view.clone());
+        view
     }
 
     fn submit_server_origin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -183,6 +231,6 @@ impl<B: Hooks> Render for PluginSettingsHostView<B> {
                     )
                 },
             )
-            .child(div().flex_1().min_h_0().child(self.view.clone()))
+            .child(div().flex_1().min_h_0().child(self.ensure_view(cx)))
     }
 }

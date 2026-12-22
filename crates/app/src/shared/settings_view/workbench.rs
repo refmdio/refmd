@@ -179,7 +179,11 @@ impl<B: Hooks> Workbench<B> {
         if let Some(host) = self.plugin_host() {
             let section = tr("plugins.title");
             for info in host.installed() {
-                if info.personal_enabled && plugins::has_settings(&info) {
+                if info.enabled
+                    && !info.workspace_scoped
+                    && info.personal_enabled
+                    && plugins::has_settings(&info)
+                {
                     pages.push(self.plugin_settings_page(
                         &host,
                         &info,
@@ -245,33 +249,20 @@ impl<B: Hooks> Workbench<B> {
             Some(ws) => format!("plugin-settings-{}-{ws}", info.id),
             None => format!("plugin-settings-{}", info.id),
         };
-        let view = cx.new(|cx| {
-            plugins::view::PluginView::open_own(
-                host.clone(),
-                info.id.clone(),
-                "settings",
-                "settings",
-                workspace_id,
-                element_id,
-                cx,
-            )
-        });
-        self.watch_view(&view, cx);
-        self.plugins
-            .settings_views
-            .retain(|weak| weak.upgrade().is_some());
-        self.plugins.settings_views.push(view.downgrade());
         let declares_user_network = info
             .manifest
             .capabilities
             .contains(&refmd_plugins::capability::Capability::UserNetwork);
         let workbench = cx.entity().downgrade();
         let plugin_id = info.id.clone();
+        let host = host.clone();
         let host_view = cx.new(|cx| {
             PluginSettingsHostView::new(
                 workbench,
+                host,
                 plugin_id,
-                view,
+                workspace_id,
+                element_id,
                 declares_user_network,
                 window,
                 cx,

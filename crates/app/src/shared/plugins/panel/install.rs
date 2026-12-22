@@ -209,10 +209,11 @@ impl PluginsPanel {
                 }
                 PanelScope::Workspace {
                     workspace,
+                    workspace_id,
                     config,
                     can_manage,
                     ..
-                } if *can_manage && !config.contains(&existing.manifest.id) => {
+                } if *can_manage && !config.is_enabled(&existing.manifest.id) => {
                     let workspace = *workspace;
                     let source = SharedPluginSource {
                         name: existing.name(),
@@ -225,6 +226,11 @@ impl PluginsPanel {
                     };
                     config.set_enabled(existing.manifest.id.clone(), true);
                     config.set_source(existing.manifest.id.clone(), source.clone());
+                    self.admin.registry().set_workspace_enabled(
+                        &existing.manifest.id,
+                        workspace_id,
+                        true,
+                    );
                     cx.emit(PluginsEvent::AddWorkspacePlugin {
                         workspace,
                         plugin: existing.manifest.id.clone(),
@@ -407,10 +413,20 @@ impl PluginsPanel {
                                     .update(cx, |input, cx| input.set_value("", window, cx));
                                 match &mut this.scope {
                                     PanelScope::Workspace {
-                                        config, can_manage, ..
-                                    } if *can_manage => {
-                                        config.plugins.entry(plugin_id.clone()).or_insert(true);
-                                        config.set_source(plugin_id.clone(), source.clone());
+                                        workspace_id,
+                                        config,
+                                        can_manage,
+                                        ..
+                                    } => {
+                                        this.admin.registry().set_workspace_enabled(
+                                            &plugin_id,
+                                            workspace_id,
+                                            true,
+                                        );
+                                        if *can_manage {
+                                            config.set_enabled(plugin_id.clone(), true);
+                                            config.set_source(plugin_id.clone(), source.clone());
+                                        }
                                     }
                                     PanelScope::Personal { config, .. } if personal => {
                                         config.add(plugin_id.clone(), Some(source.clone()));

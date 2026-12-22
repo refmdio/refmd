@@ -39,8 +39,9 @@ impl<B: Hooks> Workbench<B> {
         host.installed()
             .into_iter()
             .filter(|info| {
-                let active = (info.enabled && config.is_enabled(&info.id))
-                    || (info.personal_enabled && allow_personal);
+                let active = info.enabled
+                    && ((info.workspace_scoped && config.is_enabled(&info.id))
+                        || (!info.workspace_scoped && info.personal_enabled && allow_personal));
                 active && !info.missing_capabilities().is_empty()
             })
             .collect()
@@ -69,10 +70,15 @@ impl<B: Hooks> Workbench<B> {
             .installed()
             .into_iter()
             .find(|info| info.id == plugin_id)?;
-        let workspace_enabled = self
-            .workspace
-            .is_some_and(|ws| info.enabled && self.shared_plugins_for(ws).is_enabled(&info.id));
-        let personal_enabled = info.personal_enabled
+        if !info.enabled {
+            return None;
+        }
+        let workspace_enabled = info.workspace_scoped
+            && self
+                .workspace
+                .is_some_and(|ws| self.shared_plugins_for(ws).is_enabled(&info.id));
+        let personal_enabled = !info.workspace_scoped
+            && info.personal_enabled
             && self
                 .workspace
                 .is_none_or(|ws| self.can_personal_plugins_in(ws));
@@ -97,10 +103,15 @@ impl<B: Hooks> Workbench<B> {
             .installed()
             .into_iter()
             .find(|info| info.id == plugin_id)?;
-        let workspace_enabled = self
-            .workspace
-            .is_some_and(|ws| info.enabled && self.shared_plugins_for(ws).is_enabled(&info.id));
-        let personal_enabled = info.personal_enabled
+        if !info.enabled {
+            return None;
+        }
+        let workspace_enabled = info.workspace_scoped
+            && self
+                .workspace
+                .is_some_and(|ws| self.shared_plugins_for(ws).is_enabled(&info.id));
+        let personal_enabled = !info.workspace_scoped
+            && info.personal_enabled
             && self
                 .workspace
                 .is_none_or(|ws| self.can_personal_plugins_in(ws));

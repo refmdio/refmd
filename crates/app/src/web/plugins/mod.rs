@@ -404,9 +404,19 @@ impl WebPlugins {
     /// checked the plugin's grants: the engine worker performs those that
     /// use the engine with the same rules as the desktop
     /// (`refmd_engine::plugin_host`), and the page shows notifications.
-    async fn host_call(self: Rc<Self>, plugin: String, context: Vec<String>, call: Value) -> Value {
+    ///
+    /// Returns raw JSON text so engine responses pass straight to the plugin
+    /// worker without an extra UI-thread parse/re-serialize cycle.
+    async fn host_call(
+        self: Rc<Self>,
+        plugin: String,
+        context: Vec<String>,
+        call: Value,
+    ) -> String {
         let method = call["method"].as_str().unwrap_or_default().to_owned();
-        let failed = |error: PluginError| json!({ "error": { "code": error.code, "message": error.message } });
+        let failed = |error: PluginError| {
+            json!({ "error": { "code": error.code, "message": error.message } }).to_string()
+        };
         if method == "notify" {
             let name = self
                 .registry
@@ -417,7 +427,7 @@ impl WebPlugins {
             let _ = self
                 .notices
                 .unbounded_send((name, text("title"), text("body")));
-            return json!({ "result": null });
+            return r#"{"result":null}"#.to_owned();
         }
         let Some(entry) = self.registry.plugin(&plugin) else {
             return failed(PluginError::new("not_found", "no such plugin"));
@@ -433,7 +443,8 @@ impl WebPlugins {
                 "result": {
                     "extension": super::extension_bridge::is_available(),
                 }
-            });
+            })
+            .to_string();
         }
         if method == "network.fetch" {
             if access.personal && !self.active_workspace_allows_personal.get() {
@@ -464,7 +475,7 @@ impl WebPlugins {
                 ));
             }
             return match super::extension_bridge::fetch(&call["params"]).await {
-                Ok(value) => json!({ "result": value }),
+                Ok(value) => json!({ "result": value }).to_string(),
                 Err(error) => failed(error),
             };
         }
@@ -491,7 +502,7 @@ impl WebPlugins {
                 .client_calls
                 .call(&caller, &method, &call["params"]["params"])
             {
-                Ok(value) => json!({ "result": value }),
+                Ok(value) => json!({ "result": value }).to_string(),
                 Err(error) => failed(error),
             };
         }
@@ -538,7 +549,7 @@ impl WebPlugins {
                         end: end as usize,
                     });
                 }
-                serde_json::from_str(&response).unwrap_or(Value::Null)
+                response
             }
             Ok(_) => failed(PluginError::failed("the engine answered unexpectedly")),
             Err(error) => failed(PluginError::failed(error)),
