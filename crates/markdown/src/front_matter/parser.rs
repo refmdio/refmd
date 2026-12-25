@@ -447,7 +447,7 @@ fn parse_flow_list(s: &str) -> Option<PropertyValue> {
         if quote.is_some() {
             return None;
         }
-        let item_raw = inner[i..j].trim();
+        let item_raw = inner.get(i..j)?.trim();
         match parse_scalar(item_raw)? {
             PropertyValue::Text(s) => items.push(s),
             _ => return None,
@@ -491,6 +491,7 @@ fn parse_key_line(line: &str) -> Option<(String, &str, &str)> {
     let first = *bytes.first()?;
     if first == b'"' || first == b'\'' {
         let mut idx = 1;
+        let mut closed = false;
         while idx < bytes.len() {
             let b = bytes[idx];
             if first == b'"' && b == b'\\' {
@@ -503,15 +504,20 @@ fn parse_key_line(line: &str) -> Option<(String, &str, &str)> {
                     continue;
                 }
                 idx += 1;
+                closed = true;
                 break;
             }
             if b == first {
                 idx += 1;
+                closed = true;
                 break;
             }
             idx += 1;
         }
-        let key_raw = &line[..idx];
+        if !closed {
+            return None;
+        }
+        let key_raw = line.get(..idx)?;
         let key = if first == b'"' {
             parse_json_string(key_raw)?
         } else {
@@ -520,7 +526,7 @@ fn parse_key_line(line: &str) -> Option<(String, &str, &str)> {
         if key.is_empty() {
             return None;
         }
-        let rest = line[idx..].trim_start_matches([' ', '\t']);
+        let rest = line.get(idx..)?.trim_start_matches([' ', '\t']);
         let after_colon = rest.strip_prefix(':')?;
         if !after_colon.is_empty() && !matches!(after_colon.as_bytes()[0], b' ' | b'\t') {
             return None;

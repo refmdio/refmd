@@ -156,3 +156,71 @@ fn surgical_properties_model_preserves_formatting_and_types() {
         Some(PropertyValue::Number(42.0))
     );
 }
+
+#[test]
+fn unterminated_quoted_keys_and_flow_lists_never_panic() {
+    use std::collections::BTreeMap;
+
+    use super::{
+        ModelResult, PropertyType, PropertyValue, add, apply_edit, coerce, emit_key, emit_str,
+        parse_model, remove, rename, retype_value, set_value,
+    };
+
+    let overrides = BTreeMap::new();
+
+    // Exact shrunk proptest input: doc = "", key = "\"", new_key = "", raw_val = "\\"
+    let (doc, key, new_key, raw_val) = ("", "\"", "", "\\");
+    let _ = emit_key(key);
+    let _ = emit_str(raw_val);
+    let value = coerce(PropertyType::Text, raw_val)
+        .unwrap_or_else(|| PropertyValue::Text(raw_val.to_owned()));
+    let _ = retype_value(&value, PropertyType::Text);
+    assert!(set_value(doc, key, PropertyType::Text, &value, &overrides).is_none());
+    assert!(rename(doc, key, new_key).is_none());
+    assert!(remove(doc, key).is_none());
+    if let Some(te) = add(doc, key, PropertyType::Text, &value) {
+        let added = apply_edit(doc, &te);
+        assert!(matches!(
+            parse_model(&added, &overrides),
+            ModelResult::Valid(_)
+        ));
+    }
+    let structured = format!("---\n{key}: {raw_val}\n---\n{doc}");
+    assert!(matches!(
+        parse_model(&structured, &overrides),
+        ModelResult::Invalid(_)
+    ));
+    assert!(rename(&structured, key, new_key).is_none());
+    assert!(remove(&structured, key).is_none());
+
+    // Unterminated quoted keys with trailing backslash, backslash before multi-byte
+    // UTF-8, and trailing escaped single quotes (`''`).
+    for bad_line in [
+        "\"\\",
+        "\": \\",
+        "\"key\\",
+        "\"\\あ",
+        "\"\\あ: 1",
+        "\": \\あ",
+        "'",
+        "''",
+        "'key''",
+        "'key'': 1",
+        "'あ''",
+    ] {
+        let fm = format!("---\n{bad_line}\n---\n");
+        assert!(
+            matches!(parse_model(&fm, &overrides), ModelResult::Invalid(_)),
+            "expected Invalid for unterminated key line {bad_line:?}"
+        );
+    }
+
+    // Unterminated flow-list items with escapes and multi-byte UTF-8 stay read-only without panicking.
+    for bad_list in ["[\"\\", "[\"\\]", "[\"\\あ]", "['a'']"] {
+        let fm = format!("---\ntags: {bad_list}\n---\n");
+        let ModelResult::Valid(block) = parse_model(&fm, &overrides) else {
+            panic!("expected valid block with read-only entry for {bad_list:?}");
+        };
+        assert!(!block.entries[0].editable);
+    }
+}
