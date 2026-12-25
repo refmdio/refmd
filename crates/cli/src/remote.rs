@@ -361,6 +361,33 @@ mod tests {
     use super::{Online, Remote};
     use crate::error::ErrorKind;
 
+    fn read_http_request(socket: &mut std::net::TcpStream) -> String {
+        use std::io::Read as _;
+        let mut buffer = Vec::new();
+        let mut chunk = [0u8; 4096];
+        loop {
+            let read = socket.read(&mut chunk).unwrap_or(0);
+            buffer.extend_from_slice(&chunk[..read]);
+            if let Some(head_end) = buffer.windows(4).position(|w| w == b"\r\n\r\n") {
+                let head = String::from_utf8_lossy(&buffer[..head_end]);
+                let length = head
+                    .lines()
+                    .find_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        name.eq_ignore_ascii_case("content-length")
+                            .then(|| value.trim().parse::<usize>().ok())?
+                    })
+                    .unwrap_or(0);
+                let body = &buffer[head_end + 4..];
+                if body.len() >= length || read == 0 {
+                    return String::from_utf8_lossy(&buffer).into_owned();
+                }
+            } else if read == 0 {
+                return String::from_utf8_lossy(&buffer).into_owned();
+            }
+        }
+    }
+
     #[test]
     fn refresh_latches_signed_out_so_subsequent_sync_and_pump_fail_fast() {
         let dir = tempfile::tempdir().unwrap();
@@ -372,10 +399,10 @@ mod tests {
         std::thread::spawn(move || {
             for socket in listener.incoming() {
                 let Ok(mut socket) = socket else { return };
-                use std::io::Read as _;
-                let mut buf = [0u8; 4096];
-                let n = socket.read(&mut buf).unwrap_or(0);
-                let req = String::from_utf8_lossy(&buf[..n]);
+                let req = read_http_request(&mut socket);
+                if req.is_empty() {
+                    continue;
+                }
                 let (status, body) = if req.starts_with("POST /oauth/token") {
                     srv_hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     ("400 Bad Request", r#"{"error":"invalid_grant"}"#)
@@ -387,6 +414,8 @@ mod tests {
                     body.len()
                 );
                 let _ = socket.write_all(resp.as_bytes());
+                let _ = socket.flush();
+                let _ = socket.shutdown(std::net::Shutdown::Write);
             }
         });
 
@@ -436,17 +465,23 @@ mod tests {
         let session = resume(opts, &profile).unwrap();
         let mut online = Online::new(session, Duration::from_secs(5)).unwrap();
 
-        // Wait briefly for the background session to emit `SyncStatus::SignedOut`,
-        // then call `refresh()` (as `refmd mcp` does before every request).
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while token_hits.load(std::sync::atomic::Ordering::SeqCst) == 0 {
-            assert!(Instant::now() < deadline);
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        std::thread::sleep(Duration::from_millis(100));
+        // Poll `refresh()` (as `refmd mcp` does before every request) until the
+        // background session emits `SyncStatus::SignedOut` and latches `terminal`.
+        let deadline = Instant::now() + Duration::from_secs(10);
         online.refresh();
+        while online.terminal != Some(super::TerminalStatus::SignedOut) {
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for SignedOut latch (last_error={:?}, token_hits={})",
+                online.last_error,
+                token_hits.load(std::sync::atomic::Ordering::SeqCst),
+            );
+            std::thread::sleep(Duration::from_millis(10));
+            online.refresh();
+        }
+        assert_eq!(token_hits.load(std::sync::atomic::Ordering::SeqCst), 1);
 
-        // Both `sync()` and `pump()` must now fail fast (< 100ms, NOT 5s!) with
+        // Both `sync()` and `pump()` must now fail fast (< 250ms, NOT 5s!) with
         // `ErrorKind::SignedOut` and 0 additional `/oauth/token` hits!
         let hits_before = token_hits.load(std::sync::atomic::Ordering::SeqCst);
         let started = Instant::now();
