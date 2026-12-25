@@ -155,6 +155,7 @@ struct Shared {
     /// Requests written before the worker or leader listened.
     queued: RefCell<Vec<(u32, String)>>,
     events: RefCell<Option<mpsc::UnboundedSender<WorkerMessage>>>,
+    worker_ready: Cell<bool>,
     dropped: Cell<bool>,
 }
 
@@ -173,6 +174,7 @@ pub struct Bridge {
     _on_bus: Option<Closure<dyn FnMut(JsValue)>>,
     _on_tab: Option<Closure<dyn FnMut(JsValue)>>,
     _network: Vec<Closure<dyn FnMut()>>,
+    _pagehide: Closure<dyn FnMut(web_sys::Event)>,
 }
 
 /// The URL of a worker built with the application.
@@ -214,6 +216,7 @@ impl Bridge {
         // Once our local worker reports Ready, tell it to enter the Web Locks
         // leader election (the current leader keeps running until closed).
         let worker_for_ready = worker.clone();
+        let ready_state = shared.clone();
         let on_message = Closure::<dyn FnMut(MessageEvent)>::new(move |event: MessageEvent| {
             let Some(message) = event
                 .data()
@@ -223,8 +226,11 @@ impl Bridge {
                 return;
             };
             if matches!(message, WorkerMessage::Ready) {
-                let _ = worker_for_ready
-                    .post_message(&JsValue::from_str(r#"{"__refmd_control":"elect_leader"}"#));
+                ready_state.worker_ready.set(true);
+                if !ready_state.dropped.get() {
+                    let _ = worker_for_ready
+                        .post_message(&JsValue::from_str(r#"{"__refmd_control":"elect_leader"}"#));
+                }
             }
         });
         worker.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
@@ -344,11 +350,14 @@ impl Bridge {
             poll_state.lock_acquired.set(true);
             poll_register();
             wasm_bindgen_futures::spawn_local(async move {
-                for _ in 0..200 {
+                let mut attempt = 0u32;
+                loop {
+                    let timeout_ms = if attempt < 40 { 50 } else { 200 };
+                    attempt = attempt.saturating_add(1);
                     let delay = js_sys::Promise::new(&mut |resolve, _| {
                         if let Some(window) = web_sys::window() {
                             let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(
-                                &resolve, 50,
+                                &resolve, timeout_ms,
                             );
                         } else {
                             let _ = resolve.call0(&JsValue::NULL);
@@ -365,6 +374,7 @@ impl Bridge {
 
         let bridge = Rc::new_cyclic(|this: &std::rc::Weak<Self>| {
             let network = Self::install_network_listeners(this);
+            let pagehide = Self::install_pagehide_listener(this);
             Self {
                 worker,
                 shared,
@@ -378,6 +388,7 @@ impl Bridge {
                 _on_bus: Some(on_bus),
                 _on_tab: Some(on_tab),
                 _network: network,
+                _pagehide: pagehide,
             }
         });
         if let Some(window) = web_sys::window() {
@@ -411,9 +422,12 @@ impl Bridge {
             };
             match message {
                 WorkerMessage::Ready => {
-                    state.ready.set(true);
-                    for (_, request) in state.queued.borrow_mut().drain(..) {
-                        let _ = target.post_message(&JsValue::from_str(&request));
+                    state.worker_ready.set(true);
+                    if !state.dropped.get() {
+                        state.ready.set(true);
+                        for (_, request) in state.queued.borrow_mut().drain(..) {
+                            let _ = target.post_message(&JsValue::from_str(&request));
+                        }
                     }
                 }
                 WorkerMessage::Response { id, result } => {
@@ -433,6 +447,7 @@ impl Bridge {
         worker.set_onerror(Some(on_error.as_ref().unchecked_ref()));
         let bridge = Rc::new_cyclic(|this: &std::rc::Weak<Self>| {
             let network = Self::install_network_listeners(this);
+            let pagehide = Self::install_pagehide_listener(this);
             Self {
                 worker,
                 shared,
@@ -446,6 +461,7 @@ impl Bridge {
                 _on_bus: None,
                 _on_tab: None,
                 _network: network,
+                _pagehide: pagehide,
             }
         });
         if let Some(window) = web_sys::window() {
@@ -477,25 +493,90 @@ impl Bridge {
         network
     }
 
+    fn install_pagehide_listener(this: &std::rc::Weak<Self>) -> Closure<dyn FnMut(web_sys::Event)> {
+        let this = this.clone();
+        let closure = Closure::<dyn FnMut(web_sys::Event)>::new(move |_: web_sys::Event| {
+            if let Some(bridge) = this.upgrade() {
+                bridge.shutdown();
+            }
+        });
+        if let Some(window) = web_sys::window() {
+            let _ = window
+                .add_event_listener_with_callback("pagehide", closure.as_ref().unchecked_ref());
+        }
+        closure
+    }
+
+    /// Whether this bridge has been shut down (for example on `"pagehide"`).
+    pub fn is_shutdown(&self) -> bool {
+        self.shared.dropped.get()
+    }
+
+    /// Immediately releases tab locks, closes `BroadcastChannel`s, fails
+    /// in-flight RPCs, and asks the dedicated store worker to drop its SQLite
+    /// session, pause OPFS sync access handles, release the `"refmd-store"`
+    /// Web Lock, and close itself.
+    ///
+    /// Called on browser `"pagehide"` (since Rust `Drop` never runs on `F5` /
+    /// `Cmd+R` reload) as well as during `Bridge::drop`.
+    pub fn shutdown(&self) {
+        if self.shared.dropped.replace(true) {
+            return;
+        }
+        if let Some(release) = &self.tab_close_release
+            && let Some(func) = release.borrow_mut().take()
+        {
+            let _ = func.call0(&JsValue::NULL);
+        }
+        if let Some(tab_ch) = &self.tab_channel {
+            let _ = js_sys::Reflect::set(tab_ch, &"onmessage".into(), &JsValue::NULL);
+            close_broadcast_channel(tab_ch);
+        }
+        if let Some(bus) = &self.bus_channel {
+            let _ = js_sys::Reflect::set(bus, &"onmessage".into(), &JsValue::NULL);
+            close_broadcast_channel(bus);
+        }
+        self.shared.queued.borrow_mut().clear();
+        self.shared.in_flight.borrow_mut().clear();
+        for (_, sender) in self.shared.pending.borrow_mut().drain() {
+            let _ = sender.send(Err("the engine stopped".to_owned()));
+        }
+        let _ = self.shared.events.borrow_mut().take();
+        let _ = self
+            .worker
+            .post_message(&JsValue::from_str(r#"{"__refmd_control":"shutdown"}"#));
+        // Only call `Worker.terminate()` immediately when the worker has not
+        // even initialized `onmessage` yet (`!worker_ready`), so an active
+        // candidate/leader worker always receives `"shutdown"` in `onmessage`
+        // and synchronously runs `opfs::pause()` + `tabs::release()`.
+        if !self.shared.worker_ready.get() {
+            self.worker.terminate();
+        }
+    }
+
     /// Sends a request and returns its answer.
     pub fn call(&self, call: Call) -> impl Future<Output = Result<Reply, String>> + 'static {
         let id = self.next_id.get();
         self.next_id.set(id.wrapping_add(1));
         let (sender, receiver) = oneshot::channel();
-        self.shared.pending.borrow_mut().insert(id, sender);
-        match serde_json::to_string(&Request { id, call }) {
-            Ok(text) if self.shared.ready.get() => {
-                if let Some(tab_ch) = &self.tab_channel {
-                    self.shared.in_flight.borrow_mut().insert(id, text.clone());
-                    post_broadcast_channel(tab_ch, &text);
-                } else {
-                    let _ = self.worker.post_message(&JsValue::from_str(&text));
+        if self.shared.dropped.get() {
+            let _ = sender.send(Err("the engine stopped".to_owned()));
+        } else {
+            self.shared.pending.borrow_mut().insert(id, sender);
+            match serde_json::to_string(&Request { id, call }) {
+                Ok(text) if self.shared.ready.get() => {
+                    if let Some(tab_ch) = &self.tab_channel {
+                        self.shared.in_flight.borrow_mut().insert(id, text.clone());
+                        post_broadcast_channel(tab_ch, &text);
+                    } else {
+                        let _ = self.worker.post_message(&JsValue::from_str(&text));
+                    }
                 }
-            }
-            Ok(text) => self.shared.queued.borrow_mut().push((id, text)),
-            Err(error) => {
-                if let Some(sender) = self.shared.pending.borrow_mut().remove(&id) {
-                    let _ = sender.send(Err(error.to_string()));
+                Ok(text) => self.shared.queued.borrow_mut().push((id, text)),
+                Err(error) => {
+                    if let Some(sender) = self.shared.pending.borrow_mut().remove(&id) {
+                        let _ = sender.send(Err(error.to_string()));
+                    }
                 }
             }
         }
@@ -515,7 +596,6 @@ impl Bridge {
 
 impl Drop for Bridge {
     fn drop(&mut self) {
-        self.shared.dropped.set(true);
         if let Some(window) = web_sys::window() {
             let _ = window.remove_event_listener_with_callback(
                 "online",
@@ -525,23 +605,12 @@ impl Drop for Bridge {
                 "offline",
                 self._network[1].as_ref().unchecked_ref(),
             );
+            let _ = window.remove_event_listener_with_callback(
+                "pagehide",
+                self._pagehide.as_ref().unchecked_ref(),
+            );
         }
-        if let Some(release) = &self.tab_close_release
-            && let Some(func) = release.borrow_mut().take()
-        {
-            let _ = func.call0(&JsValue::NULL);
-        }
-        if let Some(tab_ch) = &self.tab_channel {
-            close_broadcast_channel(tab_ch);
-        }
-        if let Some(bus) = &self.bus_channel {
-            close_broadcast_channel(bus);
-        }
-        self.shared.queued.borrow_mut().clear();
-        self.shared.in_flight.borrow_mut().clear();
-        for (_, sender) in self.shared.pending.borrow_mut().drain() {
-            let _ = sender.send(Err("the engine stopped".to_owned()));
-        }
+        self.shutdown();
         self.worker.terminate();
     }
 }

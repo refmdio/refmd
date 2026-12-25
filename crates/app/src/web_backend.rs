@@ -326,6 +326,7 @@ pub fn event(message: WorkerMessage) -> Option<BackendEvent> {
         },
         WorkerMessage::Ready
         | WorkerMessage::Response { .. }
+        | WorkerMessage::OpeningProgress { .. }
         | WorkerMessage::Enrollment { .. }
         | WorkerMessage::DevicesOnline { .. }
         | WorkerMessage::CaughtUp

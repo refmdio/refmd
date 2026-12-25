@@ -43,6 +43,7 @@ pub mod notifications;
 pub mod nvim;
 pub mod nvim_config_view;
 pub mod open_mode_picker;
+pub mod opening;
 pub mod palette;
 pub mod panels;
 pub mod panes;

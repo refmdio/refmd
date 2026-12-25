@@ -41,6 +41,7 @@ impl<B: Hooks> Workbench<B> {
             window.set_window_title(&format!("{} — RefMD", self.tab_title(&tab)));
             self.send_presence(cx);
         }
+        self.sync_share_target(cx);
         cx.notify();
     }
 

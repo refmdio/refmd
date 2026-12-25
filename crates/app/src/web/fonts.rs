@@ -319,7 +319,11 @@ fn load(state: Rc<State>, subset: usize, cx: &mut App) {
 /// given in hexadecimal.
 pub async fn fetch_verified(path: &str, sha384: &str) -> Result<Vec<u8>, String> {
     let window = web_sys::window().ok_or("no window")?;
-    let response: web_sys::Response = JsFuture::from(window.fetch_with_str(path))
+    let timeout = super::browser::FetchTimeout::new(&window, super::browser::FETCH_TIMEOUT_MS)
+        .map_err(|error| format!("{error:?}"))?;
+    let init = web_sys::RequestInit::new();
+    init.set_signal(Some(timeout.signal()));
+    let response: web_sys::Response = JsFuture::from(window.fetch_with_str_and_init(path, &init))
         .await
         .map_err(|error| format!("{error:?}"))?
         .dyn_into()

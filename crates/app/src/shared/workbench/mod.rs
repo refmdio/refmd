@@ -199,11 +199,15 @@ pub struct Workbench<B: Hooks> {
     pending_open: Option<ItemId>,
     /// A deep-linked route from the initial URL to apply once workspaces load.
     pending_route: Option<AppRoute>,
+    /// A deep-linked or cross-workspace `(workspace, resource, new_tab)` item
+    /// waiting for an in-flight `load_workspace_documents` fetch to settle.
+    pub(crate) pending_item_open: Option<(ItemId, ItemId, bool)>,
     /// The currently open settings dialog view, if any (used for URL sync).
     pub(crate) settings_view: Option<WeakEntity<super::settings_view::PagedView>>,
     /// The currently open workspace settings dialog view, if any.
-    #[cfg(feature = "perf-harness")]
     pub(crate) workspace_dialog_view: Option<WeakEntity<super::settings_view::PagedView>>,
+    /// The currently open mobile/narrow Share dialog host view, if any.
+    pub(crate) share_dialog_view: Option<WeakEntity<super::share_popover::ShareDialogHost>>,
     /// The currently open workspace plugins panel, if any, kept in sync with
     /// E2EE workspace plugin changes.
     pub(crate) workspace_plugins_panel:
@@ -345,9 +349,10 @@ impl<B: Hooks> Workbench<B> {
             list_refresh: None,
             pending_open: None,
             pending_route: None,
+            pending_item_open: None,
             settings_view: None,
-            #[cfg(feature = "perf-harness")]
             workspace_dialog_view: None,
+            share_dialog_view: None,
             workspace_plugins_panel: None,
             import_status: super::transfer::ImportStatus::Idle,
             last_emitted_route: None,

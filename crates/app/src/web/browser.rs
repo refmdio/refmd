@@ -17,6 +17,122 @@ pub fn on_mac() -> bool {
 }
 
 impl WebShell {
+    /// Removes per-session `window` event listeners (`popstate`, `storage`, and
+    /// `dragenter`/`dragover`/`dragleave`/`drop`) and drops their captured
+    /// `Entity<Workbench>` tasks so the previous workbench and `Bridge` release
+    /// immediately on sign-out, account switch, or BFCache `pageshow` recovery.
+    pub(super) fn teardown_browser_listeners(&mut self) {
+        use wasm_bindgen::JsCast as _;
+        let browser = web_sys::window();
+        if let Some((old_closure, _)) = self._popstate.take()
+            && let Some(ref browser) = browser
+        {
+            let _ = browser.remove_event_listener_with_callback(
+                "popstate",
+                old_closure.as_ref().unchecked_ref(),
+            );
+        }
+        if let Some((old_closure, _)) = self._storage_sync.take()
+            && let Some(ref browser) = browser
+        {
+            let _ = browser.remove_event_listener_with_callback(
+                "storage",
+                old_closure.as_ref().unchecked_ref(),
+            );
+        }
+        if let Some((old_enter, old_over, old_leave, old_drop, _)) = self._file_drop.take()
+            && let Some(ref browser) = browser
+        {
+            let _ = browser.remove_event_listener_with_callback(
+                "dragenter",
+                old_enter.as_ref().unchecked_ref(),
+            );
+            let _ = browser
+                .remove_event_listener_with_callback("dragover", old_over.as_ref().unchecked_ref());
+            let _ = browser.remove_event_listener_with_callback(
+                "dragleave",
+                old_leave.as_ref().unchecked_ref(),
+            );
+            let _ = browser
+                .remove_event_listener_with_callback("drop", old_drop.as_ref().unchecked_ref());
+        }
+        self.file_dragging = false;
+    }
+
+    /// Recovers the worker connection when the browser restores this page from
+    /// BFCache (`pageshow` after `pagehide` shut down the old `Bridge`).
+    pub(super) fn install_pageshow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use futures::StreamExt as _;
+        use wasm_bindgen::JsCast as _;
+        if let Some((old_closure, _)) = self._pageshow.take()
+            && let Some(browser) = web_sys::window()
+        {
+            let _ = browser.remove_event_listener_with_callback(
+                "pageshow",
+                old_closure.as_ref().unchecked_ref(),
+            );
+        }
+        let Some(browser) = web_sys::window() else {
+            return;
+        };
+        let (tx, mut rx) = futures::channel::mpsc::unbounded::<()>();
+        let closure = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::Event)>::new(
+            move |_: web_sys::Event| {
+                let _ = tx.unbounded_send(());
+            },
+        );
+        if browser
+            .add_event_listener_with_callback("pageshow", closure.as_ref().unchecked_ref())
+            .is_err()
+        {
+            return;
+        }
+        let task = cx.spawn_in(window, async move |this, cx| {
+            while rx.next().await.is_some() {
+                if this
+                    .update_in(cx, |this, window, cx| {
+                        this.recover_after_pageshow(window, cx);
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        self._pageshow = Some((closure, task));
+    }
+
+    fn recover_after_pageshow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let needs_restart = self.bridge.as_ref().is_some_and(|b| b.is_shutdown());
+        if !needs_restart {
+            return;
+        }
+        let _ = self.teardown_session(window, cx);
+        self.bridge = None;
+        let is_guest_link = bridge::current_pathname().starts_with("/s/");
+        self.opening_state = if is_guest_link {
+            crate::shared::opening::OpeningState::for_notes()
+        } else {
+            crate::shared::opening::OpeningState::for_sign_in_check()
+        };
+        let started = if is_guest_link {
+            Bridge::start_direct()
+        } else {
+            Bridge::start()
+        };
+        match started {
+            Ok(bridge) => {
+                self.listen(&bridge, window, cx);
+                self.bridge = Some(bridge);
+                self.start(window, cx);
+            }
+            Err(error) => {
+                self.screen = Screen::Failed(tr_with("web.engine_failed", &[("error", &error)]));
+                cx.notify();
+            }
+        }
+    }
+
     pub(super) fn install_popstate(
         &mut self,
         workbench: Entity<Workbench<WebBackend<Bridge>>>,
@@ -330,5 +446,52 @@ pub(crate) fn notify_scratch_saved() {
             "refmd.sync.scratch",
             &crate::shared::text::now_millis().to_string(),
         );
+    }
+}
+
+pub(super) const FETCH_TIMEOUT_MS: i32 = 15_000;
+
+/// RAII `AbortController` + `setTimeout` guard that aborts a stalled browser
+/// `fetch` after `timeout_ms` and always clears its timer on drop.
+pub(super) struct FetchTimeout {
+    signal: web_sys::AbortSignal,
+    timeout_id: Option<i32>,
+    _closure: wasm_bindgen::closure::Closure<dyn FnMut()>,
+}
+
+impl FetchTimeout {
+    pub(super) fn new(
+        window: &web_sys::Window,
+        timeout_ms: i32,
+    ) -> Result<Self, wasm_bindgen::JsValue> {
+        use wasm_bindgen::JsCast as _;
+        let controller = web_sys::AbortController::new()?;
+        let signal = controller.signal();
+        let closure = wasm_bindgen::closure::Closure::<dyn FnMut()>::new(move || {
+            controller.abort();
+        });
+        let id = window.set_timeout_with_callback_and_timeout_and_arguments_0(
+            closure.as_ref().unchecked_ref(),
+            timeout_ms,
+        )?;
+        Ok(Self {
+            signal,
+            timeout_id: Some(id),
+            _closure: closure,
+        })
+    }
+
+    pub(super) fn signal(&self) -> &web_sys::AbortSignal {
+        &self.signal
+    }
+}
+
+impl Drop for FetchTimeout {
+    fn drop(&mut self) {
+        if let Some(id) = self.timeout_id.take()
+            && let Some(window) = web_sys::window()
+        {
+            window.clear_timeout_with_handle(id);
+        }
     }
 }

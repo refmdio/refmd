@@ -55,6 +55,7 @@ impl<B: Hooks> Render for Workbench<B> {
             self.open_document(first, window, cx);
         }
         self.apply_pending_route(window, cx);
+        self.flush_pending_item_open(window, cx);
         self.apply_pending_position(window, cx);
         self.sync_route(cx);
         if self.lists_loaded {
@@ -137,6 +138,7 @@ impl<B: Hooks> Render for Workbench<B> {
         let keyboard_open = inset_bottom > px(120.);
         let narrow = visible.size.width < window.rem_size() * 48.;
         self.shell.narrow = narrow;
+        self.sync_share_target(cx);
         let main = v_flex()
             .size_full()
             .min_w_0()

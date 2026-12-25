@@ -12,6 +12,16 @@ pub enum AppRoute {
 }
 
 impl AppRoute {
+    /// Target workspace referenced by this route, if any.
+    pub fn workspace(&self) -> Option<ItemId> {
+        match self {
+            AppRoute::Workspace(workspace) | AppRoute::Document { workspace, .. } => {
+                Some(*workspace)
+            }
+            AppRoute::Home | AppRoute::Settings(_) => None,
+        }
+    }
+
     /// Serializes this route to an absolute URL path.
     #[cfg(target_arch = "wasm32")]
     pub fn to_path(&self) -> String {

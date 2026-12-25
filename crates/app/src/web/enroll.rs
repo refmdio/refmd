@@ -66,6 +66,10 @@ impl EnrollView {
         cx.notify();
     }
 
+    pub fn set_reset_busy(&mut self, busy: bool, cx: &mut Context<Self>) {
+        self.state.set_reset_busy(busy, cx);
+    }
+
     fn ask_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let request = self.bridge.call(Call::RequestEnrollment);
         self._task = Some(cx.spawn_in(window, async move |this, cx| {

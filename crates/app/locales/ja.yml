@@ -370,6 +370,8 @@ preview.render_failed: "この %{language} ブロックを描画できません�
 app.sign_in_expired: "サインインの有効期限が切れました。続けるにはもう一度サインインしてください。"
 app.open_failed: "このデバイスでアカウントを開けませんでした: %{error}。"
 app.delete_failed: "このデバイスの一部のデータを削除できませんでした: %{error}。"
+app.opening_checking_sign_in: "サインインを確認しています"
+app.opening_workspaces: "ワークスペースを読み込んでいます"
 app.opening: "ノートを開いています"
 web.engine_failed: "エンジンを起動できませんでした: %{error}。"
 web.unexpected: "エンジンから予期しない応答がありました。"

@@ -37,13 +37,7 @@ struct AccountSetupParams<'a> {
 
 impl WebShell {
     fn render_starting(&self, cx: &App) -> AnyElement {
-        v_flex()
-            .size_full()
-            .items_center()
-            .justify_center()
-            .bg(cx.theme().background)
-            .child(Label::new(tr("app.opening")).text_color(cx.theme().muted_foreground))
-            .into_any_element()
+        crate::shared::opening::render_opening_screen(self.opening_state, cx)
     }
 
     fn render_handle_field(
@@ -348,13 +342,15 @@ impl WebShell {
     fn render_unlock_link(
         &self,
         password: &Entity<InputState>,
+        unlocking: bool,
         error: Option<&str>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let mut content = panel(&tr("share.unlock_title"), &tr("share.unlock_body"), cx).child(
             Input::new(password)
                 .id("share-unlock-password")
-                .aria_label(tr("share.password")),
+                .aria_label(tr("share.password"))
+                .disabled(unlocking),
         );
         if let Some(message) = error {
             content = content.child(
@@ -370,6 +366,8 @@ impl WebShell {
                     Button::new("share-unlock-submit")
                         .primary()
                         .label(tr("share.unlock_action"))
+                        .loading(unlocking)
+                        .disabled(unlocking)
                         .on_click(cx.listener(|this, _, window, cx| this.unlock_link(window, cx))),
                 ),
             )
@@ -495,8 +493,11 @@ impl Render for WebShell {
                 self.render_passkey(options.is_some() && !*busy, cx)
             }
             Screen::UnlockLink {
-                password, error, ..
-            } => self.render_unlock_link(password, error.as_deref(), cx),
+                password,
+                unlocking,
+                error,
+                ..
+            } => self.render_unlock_link(password, *unlocking, error.as_deref(), cx),
         };
         if !choose {
             if self.file_dragging && matches!(self.screen, Screen::Workbench(..)) {

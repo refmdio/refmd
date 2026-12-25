@@ -107,6 +107,18 @@ mod tests {
                 }),
             },
             WorkerMessage::CaughtUp,
+            WorkerMessage::OpeningProgress {
+                step: OpeningStep::CheckingSignIn,
+                percent: None,
+            },
+            WorkerMessage::OpeningProgress {
+                step: OpeningStep::LoadingWorkspaces,
+                percent: Some(45),
+            },
+            WorkerMessage::OpeningProgress {
+                step: OpeningStep::OpeningNotes,
+                percent: Some(100),
+            },
         ];
         for message in messages {
             let text = serde_json::to_string(&message).unwrap();
@@ -115,5 +127,13 @@ mod tests {
                 message
             );
         }
+        let omitted_percent = r#"{"kind":"opening_progress","step":"loading_workspaces"}"#;
+        assert_eq!(
+            serde_json::from_str::<WorkerMessage>(omitted_percent).unwrap(),
+            WorkerMessage::OpeningProgress {
+                step: OpeningStep::LoadingWorkspaces,
+                percent: None,
+            }
+        );
     }
 }

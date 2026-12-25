@@ -170,10 +170,13 @@ async fn post(path: &str, body: &Value) -> Result<Value, String> {
         })
         .and_then(|meta| meta.get_attribute("content"))
         .unwrap_or_default();
+    let timeout = super::browser::FetchTimeout::new(&window, super::browser::FETCH_TIMEOUT_MS)
+        .map_err(describe)?;
     let init = RequestInit::new();
     init.set_method("POST");
     init.set_credentials(RequestCredentials::SameOrigin);
     init.set_body(&JsValue::from_str(&body.to_string()));
+    init.set_signal(Some(timeout.signal()));
     let request = web_sys::Request::new_with_str_and_init(path, &init).map_err(describe)?;
     let headers = request.headers();
     headers

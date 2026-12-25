@@ -29,6 +29,7 @@ pub struct GitTransportClient {
     next_id: Cell<u64>,
     pending: Rc<RefCell<HashMap<u64, oneshot::Sender<Value>>>>,
     _on_message: Closure<dyn FnMut(MessageEvent)>,
+    _on_error: Closure<dyn FnMut(JsValue)>,
 }
 
 impl GitTransportClient {
@@ -41,7 +42,7 @@ impl GitTransportClient {
         })?;
 
         let pending: Rc<RefCell<HashMap<u64, oneshot::Sender<Value>>>> = Default::default();
-        let (loaded_tx, loaded_rx) = oneshot::channel::<()>();
+        let (loaded_tx, loaded_rx) = oneshot::channel::<Result<(), String>>();
         let loaded_tx = Rc::new(RefCell::new(Some(loaded_tx)));
 
         let pending_cb = pending.clone();
@@ -55,7 +56,7 @@ impl GitTransportClient {
                 == Some("loaded")
             {
                 if let Some(tx) = loaded_cb.borrow_mut().take() {
-                    let _ = tx.send(());
+                    let _ = tx.send(Ok(()));
                 }
                 return;
             }
@@ -75,16 +76,41 @@ impl GitTransportClient {
         });
         worker.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
 
-        loaded_rx
-            .await
-            .map_err(|_| PluginError::failed("git-transport worker did not start"))?;
+        let err_loaded = loaded_tx.clone();
+        let err_pending = pending.clone();
+        let on_error = Closure::<dyn FnMut(JsValue)>::new(move |event: JsValue| {
+            let detail = Reflect::get(&event, &JsValue::from_str("message"))
+                .ok()
+                .and_then(|v| v.as_string())
+                .unwrap_or_default();
+            let msg = if detail.is_empty() {
+                "git-transport worker failed to load".to_owned()
+            } else {
+                format!("git-transport worker failed: {detail}")
+            };
+            if let Some(tx) = err_loaded.borrow_mut().take() {
+                let _ = tx.send(Err(msg.clone()));
+            }
+            for (_, tx) in err_pending.borrow_mut().drain() {
+                let _ = tx.send(json!({ "ok": false, "code": "failed", "message": msg }));
+            }
+        });
+        worker.set_onerror(Some(on_error.as_ref().unchecked_ref()));
 
-        Ok(Rc::new(Self {
+        let client = Rc::new(Self {
             worker,
             next_id: Cell::new(1),
             pending,
             _on_message: on_message,
-        }))
+            _on_error: on_error,
+        });
+
+        loaded_rx
+            .await
+            .map_err(|_| PluginError::failed("git-transport worker did not start"))?
+            .map_err(PluginError::failed)?;
+
+        Ok(client)
     }
 
     async fn call_worker(&self, mut payload: Value) -> Result<Value, PluginError> {
@@ -225,6 +251,7 @@ impl GitTransportClient {
 impl Drop for GitTransportClient {
     fn drop(&mut self) {
         self.worker.set_onmessage(None);
+        self.worker.set_onerror(None);
         self.worker.terminate();
     }
 }

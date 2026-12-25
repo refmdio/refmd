@@ -139,6 +139,83 @@ defmodule Refmd.Perf.Drivers.Web do
   end
 
   @doc false
+  def measure_page_reload(state, doc_ref, iterations \\ 5) do
+    page = state.cdp_session.page
+    target_path = "/#{doc_ref["workspace"]}/#{doc_ref["large_doc"]}"
+
+    # Ensure the live Chromium page is settled on the 207-doc workspace with
+    # `large_doc` open at its deep-linked URL before measuring hot `Page.reload!`.
+    current_path = Page.evaluate!(page, "() => location.pathname")
+
+    if current_path != target_path do
+      Page.goto!(page, state.base_url <> target_path,
+        wait_until: :domcontentloaded,
+        timeout: 90_000
+      )
+
+      wait_for_perf_bridge!(page)
+    end
+
+    _ =
+      wait_for_status!(page, 90_000, fn s ->
+        wb = s["workbench"] || %{}
+
+        s["screen"] == "workbench" and
+          s["shell_online"] == true and
+          wb["online"] == true and
+          wb["documents_loaded"] == true and
+          wb["workspace"] == doc_ref["workspace"] and
+          wb["active_doc"] == doc_ref["large_doc"] and
+          (wb["doc_count"] || 0) >= doc_ref["doc_count"] and
+          (wb["rendered_bytes"] || 0) >= doc_ref["large_bytes"] and
+          wb["pending"] == false and
+          (wb["in_flight_rpcs"] || 0) == 0
+      end)
+
+    samples =
+      for _ <- 1..iterations do
+        t0 = System.monotonic_time(:nanosecond)
+        Page.reload!(page, wait_until: :domcontentloaded, timeout: 90_000)
+        wait_for_perf_bridge!(page)
+
+        st =
+          wait_for_status!(page, 90_000, fn s ->
+            wb = s["workbench"] || %{}
+
+            s["screen"] == "workbench" and
+              s["shell_online"] == true and
+              wb["online"] == true and
+              wb["documents_loaded"] == true and
+              wb["workspace"] == doc_ref["workspace"] and
+              wb["active_doc"] == doc_ref["large_doc"] and
+              (wb["doc_count"] || 0) >= doc_ref["doc_count"] and
+              (wb["rendered_bytes"] || 0) >= doc_ref["large_bytes"] and
+              wb["pending"] == false and
+              (wb["in_flight_rpcs"] || 0) == 0
+          end)
+
+        Page.evaluate!(page, "() => new Promise(r => requestAnimationFrame(r))")
+        elapsed = (System.monotonic_time(:nanosecond) - t0) / 1_000_000.0
+        assert_healthy!(state.cdp_session, st)
+        elapsed
+      end
+
+    meta = %{
+      opfs_persisted: true,
+      cache_disabled: false,
+      service_worker_bypassed: false,
+      network_profile: "loopback",
+      live_server: true,
+      docs: doc_ref["doc_count"],
+      bytes: doc_ref["large_bytes"],
+      attached_worker_count: BrowserCDP.attached_worker_count(state.cdp_session),
+      in_flight_rpcs: 0
+    }
+
+    {:ok, state, samples, meta}
+  end
+
+  @doc false
   def measure_throttled_reload_and_settings(state, doc_ref, reload_iters) do
     profile = %{
       latency_ms: 100,

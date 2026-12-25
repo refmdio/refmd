@@ -85,6 +85,7 @@ enum Screen {
     UnlockLink {
         url: String,
         password: Entity<InputState>,
+        unlocking: bool,
         error: Option<SharedString>,
         _subscription: Subscription,
     },
@@ -115,6 +116,7 @@ pub struct WebShell {
     /// per-account appearance storage and wipe it on sign-out.
     active_account: Option<String>,
     screen: Screen,
+    opening_state: crate::shared::opening::OpeningState,
     recovery_saved: bool,
     recovery_key_focus: FocusHandle,
     /// The latest connection state, which the workbench shows when it opens.
@@ -162,6 +164,7 @@ pub struct WebShell {
     /// The plugins' background tasks, which run while a workbench is open.
     _plugin_tasks: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
+    _pageshow: Option<PopstateHandler>,
     _popstate: Option<PopstateHandler>,
     _storage_sync: Option<PopstateHandler>,
     _file_drop: Option<FileDropHandler>,
@@ -222,6 +225,7 @@ impl WebShell {
             bridge: None,
             active_account: None,
             screen: Screen::Starting,
+            opening_state: crate::shared::opening::OpeningState::for_sign_in_check(),
             recovery_saved: false,
             recovery_key_focus,
             status: Status::Connecting,
@@ -246,6 +250,7 @@ impl WebShell {
             _tasks: Vec::new(),
             _plugin_tasks: None,
             _subscriptions: Vec::new(),
+            _pageshow: None,
             _popstate: None,
             _storage_sync: None,
             _file_drop: None,
@@ -263,6 +268,9 @@ impl WebShell {
             .ok();
         }));
         let is_guest_link = bridge::current_pathname().starts_with("/s/");
+        if is_guest_link {
+            shell.opening_state = crate::shared::opening::OpeningState::for_notes();
+        }
         let started = if is_guest_link {
             Bridge::start_direct()
         } else {
@@ -278,6 +286,7 @@ impl WebShell {
                 shell.screen = Screen::Failed(tr_with("web.engine_failed", &[("error", &error)]));
             }
         }
+        shell.install_pageshow(window, cx);
         shell
     }
 
@@ -316,6 +325,7 @@ impl WebShell {
     /// Shows the passkey sign-in, fetching the server's options so that the
     /// browser asks the authenticator within the user's click.
     fn prepare_passkey(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.opening_state = crate::shared::opening::OpeningState::for_notes();
         self.screen = Screen::Passkey {
             options: None,
             busy: false,
@@ -380,9 +390,11 @@ impl WebShell {
                 }
             });
             password.update(cx, |input, cx| input.focus(window, cx));
+            self.opening_state = crate::shared::opening::OpeningState::for_notes();
             self.screen = Screen::UnlockLink {
                 url,
                 password,
+                unlocking: false,
                 error: None,
                 _subscription: subscription,
             };
@@ -392,22 +404,26 @@ impl WebShell {
         let Some(bridge) = self.bridge() else {
             return;
         };
+        self.opening_state = crate::shared::opening::OpeningState::for_notes();
         self.screen = Screen::Starting;
         cx.notify();
         let request = bridge.call(Call::OpenLink { url });
         self._tasks.push(cx.spawn_in(window, async move |this, cx| {
             let result = request.await;
-            this.update_in(cx, |this, window, cx| match result {
-                Ok(Reply::Guest { guest }) => {
-                    this.show_guest_workbench(guest, window, cx);
-                }
-                Ok(_) => {
-                    this.screen = Screen::Failed(tr("web.unexpected"));
-                    cx.notify();
-                }
-                Err(error) => {
-                    this.screen = Screen::Failed(error.into());
-                    cx.notify();
+            this.update_in(cx, |this, window, cx| {
+                this.opening_state = crate::shared::opening::OpeningState::for_notes();
+                match result {
+                    Ok(Reply::Guest { guest }) => {
+                        this.show_guest_workbench(guest, window, cx);
+                    }
+                    Ok(_) => {
+                        this.screen = Screen::Failed(tr("web.unexpected"));
+                        cx.notify();
+                    }
+                    Err(error) => {
+                        this.screen = Screen::Failed(error.into());
+                        cx.notify();
+                    }
                 }
             })
             .ok();
@@ -416,9 +432,12 @@ impl WebShell {
 
     fn unlock_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (url, entered) = match &self.screen {
-            Screen::UnlockLink { url, password, .. } => {
-                (url.clone(), password.read(cx).value().to_string())
-            }
+            Screen::UnlockLink {
+                url,
+                password,
+                unlocking: false,
+                ..
+            } => (url.clone(), password.read(cx).value().to_string()),
             _ => return,
         };
         if entered.is_empty() {
@@ -427,6 +446,14 @@ impl WebShell {
         let Some(bridge) = self.bridge() else {
             return;
         };
+        if let Screen::UnlockLink {
+            unlocking, error, ..
+        } = &mut self.screen
+        {
+            *unlocking = true;
+            *error = None;
+            cx.notify();
+        }
         let request = bridge.call(Call::UnlockLink {
             url,
             password: entered,
@@ -438,7 +465,11 @@ impl WebShell {
                     this.open_link(plain, window, cx);
                 }
                 _ => {
-                    if let Screen::UnlockLink { error, .. } = &mut this.screen {
+                    if let Screen::UnlockLink {
+                        unlocking, error, ..
+                    } = &mut this.screen
+                    {
+                        *unlocking = false;
                         *error = Some(tr("share.unlock_wrong"));
                         cx.notify();
                     }
@@ -452,12 +483,18 @@ impl WebShell {
         let Some(bridge) = self.bridge() else {
             return;
         };
+        self.opening_state = if matches!(call, Call::Start) {
+            crate::shared::opening::OpeningState::for_sign_in_check()
+        } else {
+            crate::shared::opening::OpeningState::for_notes()
+        };
         self.screen = Screen::Starting;
         cx.notify();
         let request = bridge.call(call);
         self._tasks.push(cx.spawn_in(window, async move |this, cx| {
             let result = request.await;
             this.update_in(cx, |this, window, cx| {
+                this.opening_state = crate::shared::opening::OpeningState::for_notes();
                 this.screen = match result {
                     Ok(Reply::Started {
                         start:
@@ -570,15 +607,7 @@ impl WebShell {
         self._plugin_tasks = None;
         self.plugins = None;
         self.renderers = None;
-        if let Some((old_closure, _)) = self._storage_sync.take()
-            && let Some(browser) = web_sys::window()
-        {
-            use wasm_bindgen::JsCast as _;
-            let _ = browser.remove_event_listener_with_callback(
-                "storage",
-                old_closure.as_ref().unchecked_ref(),
-            );
-        }
+        self.teardown_browser_listeners();
         crate::web_backend::set_rendered_languages(Vec::new());
         crate::shared::workbench::clear_session_globals(window, cx);
         account
@@ -642,6 +671,9 @@ impl WebShell {
         let Some(bridge) = self.bridge() else {
             return;
         };
+        if let Screen::Enrolling(view) = &self.screen {
+            view.update(cx, |view, cx| view.set_reset_busy(true, cx));
+        }
         let default_workspace = tr("sign_in.default_workspace").to_string();
         let language = Some(crate::i18n::current().tag().to_owned());
         let call = if enrolled {
@@ -674,7 +706,12 @@ impl WebShell {
                         this.screen = Screen::RecoveryKey(recovery_key.into());
                     }
                     Ok(_) => this.screen = Screen::Failed(tr("web.unexpected")),
-                    Err(error) => window.push_notification(failure(&error), cx),
+                    Err(error) => {
+                        if let Screen::Enrolling(view) = &this.screen {
+                            view.update(cx, |view, cx| view.set_reset_busy(false, cx));
+                        }
+                        window.push_notification(failure(&error), cx);
+                    }
                 }
                 cx.notify();
             })
@@ -1139,6 +1176,14 @@ impl WebShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let WorkerMessage::OpeningProgress { step, percent } = &message {
+            if matches!(self.screen, Screen::Starting)
+                && self.opening_state.update((*step).into(), *percent)
+            {
+                cx.notify();
+            }
+            return;
+        }
         if let WorkerMessage::Status { status } = &message {
             self.status = status.clone();
             if matches!(status, Status::SignedOut)

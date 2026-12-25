@@ -20,7 +20,6 @@ pub mod workbench;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui_kit::component::label::Label;
 use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::*;
 use refmd_engine::platform_keys::PlatformKeyStorage;
@@ -487,13 +486,10 @@ impl Render for RefmdApp {
         };
         match &self.screen {
             Screen::Starting => with_titlebar(
-                v_flex()
-                    .size_full()
-                    .items_center()
-                    .justify_center()
-                    .bg(cx.theme().background)
-                    .child(Label::new(tr("app.opening")).text_color(cx.theme().muted_foreground))
-                    .into_any_element(),
+                crate::shared::opening::render_opening_screen(
+                    crate::shared::opening::OpeningState::for_notes(),
+                    cx,
+                ),
                 cx,
             ),
             Screen::SignIn(view) => with_titlebar(view.clone().into_any_element(), cx),

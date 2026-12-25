@@ -956,6 +956,18 @@ pub enum Reply {
     },
 }
 
+/// High-level user-facing startup step reported while opening notes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OpeningStep {
+    /// Confirming session / preparing access before local workspaces load.
+    CheckingSignIn,
+    /// Loading account & workspaces from local storage.
+    LoadingWorkspaces,
+    /// Finalizing and opening notes into the workbench.
+    OpeningNotes,
+}
+
 /// A message of the worker.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -965,6 +977,13 @@ pub enum WorkerMessage {
     Response {
         id: u32,
         result: Result<Reply, String>,
+    },
+    /// User-facing startup step and optional determinate percentage (`0..=100`)
+    /// while opening notes at startup.
+    OpeningProgress {
+        step: OpeningStep,
+        #[serde(default)]
+        percent: Option<u8>,
     },
     Status {
         status: Status,

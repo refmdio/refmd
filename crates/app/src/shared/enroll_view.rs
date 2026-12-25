@@ -108,6 +108,14 @@ impl EnrollState {
         cx.notify();
     }
 
+    /// Sets the busy state of the open account-reset form, if any.
+    #[cfg(target_arch = "wasm32")]
+    pub fn set_reset_busy(&self, busy: bool, cx: &mut App) {
+        if let Some(form) = &self.reset {
+            form.update(cx, |form, cx| form.set_busy(busy, cx));
+        }
+    }
+
     /// Renders the enrollment screen and handles focus + shared UI transitions.
     #[allow(clippy::too_many_arguments)]
     pub fn render<V: 'static>(

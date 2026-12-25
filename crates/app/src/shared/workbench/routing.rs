@@ -57,7 +57,7 @@ impl<B: Hooks> Workbench<B> {
 
     /// Sets a deep-linked initial route (from the browser URL) to open once
     /// the workspace list has loaded.
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(target_arch = "wasm32", test))]
     pub fn set_initial_route(
         &mut self,
         route: AppRoute,
@@ -116,7 +116,9 @@ impl<B: Hooks> Workbench<B> {
                 {
                     window.close_all_dialogs(cx);
                 }
-                if self.workspaces.iter().any(|w| w.workspace == workspace) {
+                if self.workspaces.iter().any(|w| w.workspace == workspace)
+                    && self.workspace != Some(workspace)
+                {
                     self.select_workspace_in(workspace, window, cx);
                 }
             }
@@ -174,7 +176,19 @@ impl<B: Hooks> Workbench<B> {
             }
             AppRoute::Workspace(workspace) => {
                 if self.workspaces.iter().any(|w| w.workspace == workspace) {
-                    self.select_workspace_in(workspace, window, cx);
+                    if self.workspace != Some(workspace) {
+                        self.select_workspace_in(workspace, window, cx);
+                    } else {
+                        self.workspace_chosen = true;
+                        if !self.documents_loaded
+                            && self
+                                .documents_load_in_flight
+                                .is_none_or(|(ws, _)| ws != workspace)
+                        {
+                            self.load_workspace_documents(workspace, cx);
+                        }
+                        self.materialize_workspace_layout(window, cx);
+                    }
                 }
             }
             AppRoute::Settings(page) => {
@@ -185,7 +199,7 @@ impl<B: Hooks> Workbench<B> {
     }
 
     pub(super) fn sync_route(&mut self, cx: &mut Context<Self>) {
-        if self.is_guest() || self.pending_route.is_some() {
+        if self.is_guest() || self.pending_route.is_some() || self.pending_item_open.is_some() {
             return;
         }
         let route = self.current_route(cx);
@@ -269,25 +283,66 @@ impl<B: Hooks> Workbench<B> {
             notify(window, tr("links.unavailable"), cx);
             return;
         }
-        self.select_workspace_in(workspace, window, cx);
-        let reply = self.backend.documents(workspace);
-        settle_in(self, window, cx, reply, move |this, result, window, cx| {
-            if this.workspace != Some(workspace) {
-                return;
+        if self.workspace == Some(workspace) && self.documents_loaded {
+            self.pending_item_open = None;
+            self.finish_open_item(workspace, resource, new_tab, window, cx);
+            return;
+        }
+        if self.workspace != Some(workspace) {
+            self.select_workspace_in(workspace, window, cx);
+        } else {
+            self.workspace_chosen = true;
+            if self
+                .documents_load_in_flight
+                .is_none_or(|(ws, _)| ws != workspace)
+            {
+                self.load_workspace_documents(workspace, cx);
             }
-            if let Ok(documents) = result {
-                this.documents = documents;
-            }
-            if this.documents.iter().any(|d| d.resource == resource) {
-                if new_tab {
-                    this.open_in_new_tab(resource, window, cx);
-                } else {
-                    this.open_document(resource, window, cx);
-                }
+        }
+        if self.workspace == Some(workspace) && self.documents_loaded {
+            self.pending_item_open = None;
+            self.finish_open_item(workspace, resource, new_tab, window, cx);
+        } else {
+            self.pending_item_open = Some((workspace, resource, new_tab));
+        }
+    }
+
+    pub(crate) fn flush_pending_item_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((workspace, resource, new_tab)) = self.pending_item_open else {
+            return;
+        };
+        if self.workspace != Some(workspace) {
+            self.pending_item_open = None;
+            return;
+        }
+        if !self.documents_loaded {
+            return;
+        }
+        self.pending_item_open = None;
+        self.finish_open_item(workspace, resource, new_tab, window, cx);
+        self.sync_route(cx);
+    }
+
+    fn finish_open_item(
+        &mut self,
+        workspace: ItemId,
+        resource: ItemId,
+        new_tab: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.workspace != Some(workspace) {
+            return;
+        }
+        if self.documents.iter().any(|d| d.resource == resource) {
+            if new_tab {
+                self.open_in_new_tab(resource, window, cx);
             } else {
-                notify(window, tr("links.unavailable"), cx);
+                self.open_document(resource, window, cx);
             }
-        });
+        } else {
+            notify(window, tr("links.unavailable"), cx);
+        }
     }
 
     pub(crate) fn open_hit(

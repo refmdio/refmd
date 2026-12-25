@@ -24,6 +24,7 @@ pub enum ResetEvent {
 pub struct ResetForm {
     display_name: Entity<InputState>,
     confirm: Entity<InputState>,
+    busy: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -36,14 +37,14 @@ impl ResetForm {
         let subscriptions = vec![
             cx.subscribe_in(&display_name, window, |this, _, event, _, cx| match event {
                 InputEvent::Change => cx.notify(),
-                InputEvent::PressEnter { .. } if this.confirmed(cx) => {
+                InputEvent::PressEnter { .. } if !this.busy && this.confirmed(cx) => {
                     cx.emit(ResetEvent::Confirm(this.display_name(cx)));
                 }
                 _ => {}
             }),
             cx.subscribe_in(&confirm, window, |this, _, event, _, cx| match event {
                 InputEvent::Change => cx.notify(),
-                InputEvent::PressEnter { .. } if this.confirmed(cx) => {
+                InputEvent::PressEnter { .. } if !this.busy && this.confirmed(cx) => {
                     cx.emit(ResetEvent::Confirm(this.display_name(cx)));
                 }
                 _ => {}
@@ -53,7 +54,17 @@ impl ResetForm {
         Self {
             display_name,
             confirm,
+            busy: false,
             _subscriptions: subscriptions,
+        }
+    }
+
+    /// Marks whether an account reset operation is currently in flight.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub fn set_busy(&mut self, busy: bool, cx: &mut Context<Self>) {
+        if self.busy != busy {
+            self.busy = busy;
+            cx.notify();
         }
     }
 
@@ -78,6 +89,7 @@ pub fn is_confirmation(typed: &str) -> bool {
 impl Render for ResetForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let confirmed = self.confirmed(cx);
+        let busy = self.busy;
         // What is lost, and what others see: a protected part (themes,
         // section 8), which a theme cannot hide or restyle.
         protected_surface(true, cx)
@@ -102,7 +114,8 @@ impl Render for ResetForm {
                             .child(
                                 Input::new(&self.display_name)
                                     .id("reset-display-name")
-                                    .aria_label(tr("account.your_name")),
+                                    .aria_label(tr("account.your_name"))
+                                    .disabled(busy),
                             ),
                     )
                     .child(
@@ -115,9 +128,15 @@ impl Render for ResetForm {
                                 ))
                                 .text_sm(),
                             )
-                            .child(Input::new(&self.confirm).id("reset-confirm").aria_label(
-                                tr_with("reset.type_word", &[("word", &tr("reset.word"))]),
-                            )),
+                            .child(
+                                Input::new(&self.confirm)
+                                    .id("reset-confirm")
+                                    .aria_label(tr_with(
+                                        "reset.type_word",
+                                        &[("word", &tr("reset.word"))],
+                                    ))
+                                    .disabled(busy),
+                            ),
                     )
                     .child(
                         h_flex()
@@ -127,6 +146,7 @@ impl Render for ResetForm {
                             .child(
                                 safe_button(Button::new("reset-cancel"), SafeButton::Secondary, cx)
                                     .label(tr("common.back"))
+                                    .disabled(busy)
                                     .on_click(
                                         cx.listener(|_, _, _, cx| cx.emit(ResetEvent::Cancel)),
                                     ),
@@ -134,9 +154,10 @@ impl Render for ResetForm {
                             .child(
                                 safe_button(Button::new("reset-start"), SafeButton::Danger, cx)
                                     .label(tr("reset.start"))
-                                    .disabled(!confirmed)
+                                    .loading(busy)
+                                    .disabled(busy || !confirmed)
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        if this.confirmed(cx) {
+                                        if !this.busy && this.confirmed(cx) {
                                             cx.emit(ResetEvent::Confirm(this.display_name(cx)));
                                         }
                                     })),
@@ -148,14 +169,66 @@ impl Render for ResetForm {
 
 #[cfg(test)]
 mod tests {
-    use super::is_confirmation;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AppContext as _, TestAppContext, WindowOptions};
+
+    use super::{ResetEvent, ResetForm, is_confirmation};
     use crate::i18n::tr;
 
-    #[test]
+    #[core::prelude::v1::test]
     fn the_word_is_typed_in_the_language_or_in_english() {
         assert!(is_confirmation(" Reset "));
         assert!(is_confirmation(&tr("reset.word")));
         assert!(!is_confirmation(""));
         assert!(!is_confirmation("reset now"));
+    }
+
+    #[gpui_kit::test]
+    fn busy_reset_form_prevents_duplicate_submission(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let count = Rc::new(Cell::new(0usize));
+        let (handle, form) =
+            crate::shared::open_test_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| ResetForm::new(window, cx))
+            })
+            .expect("open test window");
+        let seen = count.clone();
+        cx.update(|cx| {
+            cx.subscribe(&form, move |_, event, _| {
+                if matches!(event, ResetEvent::Confirm(_)) {
+                    seen.set(seen.get() + 1);
+                }
+            })
+            .detach();
+        });
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("reset-display-name", cx);
+            window.input("Alice", cx);
+            window.click("reset-confirm", cx);
+            window.input("reset", cx);
+            window.render_frame(cx);
+            form.update(cx, |f, cx| f.set_busy(true, cx));
+            window.render_frame(cx);
+            window.click("reset-start", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(count.get(), 0, "busy ResetForm must ignore clicks");
+
+        cx.update_window(handle, |_, window, cx| {
+            form.update(cx, |f, cx| f.set_busy(false, cx));
+            window.render_frame(cx);
+            window.click("reset-start", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(count.get(), 1, "unsetting busy must re-enable submission");
     }
 }

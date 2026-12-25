@@ -553,6 +553,13 @@ fn worker_reports_become_interface_events() {
     );
     assert_eq!(event(WorkerMessage::CaughtUp), None);
     assert_eq!(event(WorkerMessage::Ready), None);
+    assert_eq!(
+        event(WorkerMessage::OpeningProgress {
+            step: refmd_web_api::OpeningStep::LoadingWorkspaces,
+            percent: Some(50),
+        }),
+        None
+    );
 }
 
 #[test]

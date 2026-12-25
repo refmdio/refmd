@@ -148,80 +148,64 @@ impl<B: Hooks> Workbench<B> {
     /// appearance, language, open mode, keymap, personal plugin catalog, and
     /// Neovim configuration.
     pub(super) fn load_synced_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let reply = self.backend.setting("features");
-        crate::shared::backend::settle_in(self, window, cx, reply, |this, result, window, cx| {
-            let apply_synced_config =
-                |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-                    let cfg_reply = this.backend.setting("features_config");
-                    crate::shared::backend::settle_in(
-                        this,
-                        window,
-                        cx,
-                        cfg_reply,
-                        |this, result, _window, cx| {
-                            if let Ok(Some(ref json)) = result
-                                && let Ok(cfg) = serde_json::from_str::<
-                                    crate::shared::features::FeaturesConfig,
-                                >(json)
-                            {
-                                this.features.daily_notes_config = cfg.daily_notes_config;
-                                this.features.templates_config = cfg.templates_config;
-                                cx.notify();
-                            } else if matches!(result, Ok(None))
-                                && (this.features.daily_notes_config
-                                    != crate::shared::features::DailyNotesConfig::default()
-                                    || this.features.templates_config
-                                        != crate::shared::features::TemplatesConfig::default())
-                            {
-                                // One-time migration from legacy `"features"` JSON.
-                                this.save_features_config(cx);
-                            }
-                        },
-                    );
+        let features_reply = self.backend.setting("features");
+        let legacy_reply = self.backend.setting("core_plugins");
+        let cfg_reply = self.backend.setting("features_config");
+        let joined = Box::pin(async move {
+            Ok(futures::future::join3(features_reply, legacy_reply, cfg_reply).await)
+        });
+        crate::shared::backend::settle_in(
+            self,
+            window,
+            cx,
+            joined,
+            |this, joined_res, _window, cx| {
+                let Ok((features_res, legacy_res, cfg_res)) = joined_res else {
+                    return;
                 };
-            if let Ok(Some(json)) = result
-                && let Ok(parsed) = serde_json::from_str::<crate::shared::features::Features>(&json)
-            {
-                let synced_daily = this.features.daily_notes_config.clone();
-                let synced_templates = this.features.templates_config.clone();
-                this.features = parsed;
-                if this.features.daily_notes_config
-                    == crate::shared::features::DailyNotesConfig::default()
+                if let Ok(Some(json)) = features_res
+                    && let Ok(parsed) =
+                        serde_json::from_str::<crate::shared::features::Features>(&json)
                 {
-                    this.features.daily_notes_config = synced_daily;
-                }
-                if this.features.templates_config
-                    == crate::shared::features::TemplatesConfig::default()
+                    let synced_daily = this.features.daily_notes_config.clone();
+                    let synced_templates = this.features.templates_config.clone();
+                    this.features = parsed;
+                    if this.features.daily_notes_config
+                        == crate::shared::features::DailyNotesConfig::default()
+                    {
+                        this.features.daily_notes_config = synced_daily;
+                    }
+                    if this.features.templates_config
+                        == crate::shared::features::TemplatesConfig::default()
+                    {
+                        this.features.templates_config = synced_templates;
+                    }
+                } else if let Ok(Some(json)) = legacy_res
+                    && let Ok(parsed) =
+                        serde_json::from_str::<crate::shared::features::Features>(&json)
                 {
-                    this.features.templates_config = synced_templates;
+                    this.features = parsed;
                 }
                 this.features_loaded = true;
                 crate::shared::properties::set_enabled(this.features.properties, cx);
-                apply_synced_config(this, window, cx);
+                if let Ok(Some(ref json)) = cfg_res
+                    && let Ok(cfg) =
+                        serde_json::from_str::<crate::shared::features::FeaturesConfig>(json)
+                {
+                    this.features.daily_notes_config = cfg.daily_notes_config;
+                    this.features.templates_config = cfg.templates_config;
+                } else if matches!(cfg_res, Ok(None))
+                    && (this.features.daily_notes_config
+                        != crate::shared::features::DailyNotesConfig::default()
+                        || this.features.templates_config
+                            != crate::shared::features::TemplatesConfig::default())
+                {
+                    // One-time migration from legacy `"features"` JSON.
+                    this.save_features_config(cx);
+                }
                 cx.notify();
-                return;
-            }
-            // Fall back to legacy `"core_plugins"` key for existing accounts.
-            let legacy = this.backend.setting("core_plugins");
-            crate::shared::backend::settle_in(
-                this,
-                window,
-                cx,
-                legacy,
-                move |this, result, window, cx| {
-                    this.features_loaded = true;
-                    if let Ok(Some(json)) = result
-                        && let Ok(parsed) =
-                            serde_json::from_str::<crate::shared::features::Features>(&json)
-                    {
-                        this.features = parsed;
-                    }
-                    crate::shared::properties::set_enabled(this.features.properties, cx);
-                    apply_synced_config(this, window, cx);
-                    cx.notify();
-                },
-            );
-        });
+            },
+        );
         let bookmarks_reply = self.backend.setting("bookmarks");
         crate::shared::backend::settle_in(
             self,

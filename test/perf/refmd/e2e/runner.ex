@@ -173,10 +173,30 @@ defmodule Refmd.Perf.E2E.Runner do
         meta: boot_meta
       )
 
-      # 1b. Web real-network (50 Mbps / 100 ms RTT via Page + Dedicated Worker CDP throttling)
-      # Run immediately after loopback cold_boot against the EXACT SAME persisted ui.layout!
+      # 1b. Web hot browser `page.reload()` (`pagehide` instant teardown + deep-linked note)
+      # and real-network (50 Mbps / 100 ms RTT via Page + Dedicated Worker CDP throttling)
       state =
         if driver_mod == Web do
+          {:ok, state, page_reload_samples, page_reload_meta} =
+            Web.measure_page_reload(state, doc_ref, 5)
+
+          state = put_state.(state)
+
+          Schema.emit_samples(
+            suite: suite,
+            layer: "L3_e2e",
+            perspective: "e2e",
+            platform: plat,
+            scenario: nil,
+            comparable: false,
+            name: "e2e.web.page_reload",
+            label:
+              "Hot browser page.reload() -> pagehide teardown + workbench + large doc rendered",
+            samples: page_reload_samples,
+            out_path: out_path,
+            meta: page_reload_meta
+          )
+
           throttled_iters = if full?, do: 3, else: 2
 
           {:ok, state, throttled} =

@@ -49,6 +49,7 @@ pub struct WebNvim {
     shared: Rc<RefCell<Shared>>,
     stdin: Rc<RefCell<StdinBuffer>>,
     _on_message: Closure<dyn FnMut(MessageEvent)>,
+    _on_error: Closure<dyn FnMut(JsValue)>,
 }
 
 impl Drop for WebNvim {
@@ -57,6 +58,7 @@ impl Drop for WebNvim {
         let _ = Atomics::add(&self.ring_ctrl, 3, 1);
         let _ = Atomics::notify(&self.ring_ctrl, 3);
         self._worker.set_onmessage(None);
+        self._worker.set_onerror(None);
         self._worker.terminate();
     }
 }
@@ -186,6 +188,22 @@ impl WebNvim {
             }
         });
         worker.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
+        let err_state = shared.clone();
+        let on_error = Closure::<dyn FnMut(JsValue)>::new(move |event: JsValue| {
+            let detail = Reflect::get(&event, &JsValue::from_str("message"))
+                .ok()
+                .and_then(|v| v.as_string())
+                .unwrap_or_default();
+            let msg = if detail.is_empty() {
+                "Neovim worker failed to load".to_owned()
+            } else {
+                format!("Neovim worker failed: {detail}")
+            };
+            let mut st = err_state.borrow_mut();
+            st.events.push_back(NvimEvent::Error(msg));
+            st.wake();
+        });
+        worker.set_onerror(Some(on_error.as_ref().unchecked_ref()));
 
         let instance = Self {
             _worker: worker,
@@ -195,6 +213,7 @@ impl WebNvim {
             shared,
             stdin,
             _on_message: on_message,
+            _on_error: on_error,
         };
         instance.write_stdin(&protocol::encode_ui_attach(id1, 120, 40));
         instance.write_stdin(&protocol::encode_exec_lua(id2, BOOTSTRAP_LUA, Vec::new()));

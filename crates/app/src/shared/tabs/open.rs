@@ -198,6 +198,18 @@ impl<B: Hooks> Workbench<B> {
                     (title.clone(), String::new())
                 }
             });
+            let authoritative_title = (!scratch && self.workspace == Some(workspace))
+                .then(|| {
+                    self.documents
+                        .iter()
+                        .find(|d| d.resource == resource)
+                        .map(|d| d.title.clone())
+                })
+                .flatten();
+            let (doc_title, title_known) = match authoritative_title {
+                Some(found_title) => (found_title, true),
+                None => (title, false),
+            };
             let editor = cx.new(|cx| {
                 let mut editor = match scratch_snapshot {
                     Some((scratch_title, scratch_body)) => DocumentEditor::new_scratch(
@@ -208,7 +220,15 @@ impl<B: Hooks> Workbench<B> {
                         window,
                         cx,
                     ),
-                    None => DocumentEditor::new(backend, workspace, resource, &title, window, cx),
+                    None => DocumentEditor::new_with_title_state(
+                        backend,
+                        workspace,
+                        resource,
+                        &doc_title,
+                        title_known,
+                        window,
+                        cx,
+                    ),
                 };
                 editor.set_editable(editable, cx);
                 editor.set_menu_commands(commands);
@@ -381,8 +401,16 @@ impl<B: Hooks> Workbench<B> {
             rendered.update(cx, |r, cx| r.set_display_mode(display_mode, cx));
         } else {
             let backend = self.backend.clone();
+            let known_docs = (self.workspace == Some(key.1) && self.documents_loaded)
+                .then(|| self.documents.clone());
             let rendered = cx.new(|cx| {
-                let mut view = RenderedEditor::new(backend, editor.clone(), window, cx);
+                let mut view = RenderedEditor::new_with_docs(
+                    backend,
+                    editor.clone(),
+                    known_docs.as_deref(),
+                    window,
+                    cx,
+                );
                 view.set_display_mode(display_mode, cx);
                 view
             });

@@ -41,107 +41,99 @@ impl<B: Hooks> Workbench<B> {
             }
         });
         let scratch_reply = self.backend.setting(crate::shared::scratch::SETTING);
+        let ws_layouts_reply = self.backend.setting(layout::WORKSPACE_LAYOUTS_SETTING);
+        let layout_reply = self.backend.setting(layout::SETTING);
+        let startup_settings = Box::pin(async move {
+            Ok(futures::future::join3(scratch_reply, ws_layouts_reply, layout_reply).await)
+        });
         settle_in(
             self,
             window,
             cx,
-            scratch_reply,
-            |this, result, window, cx| {
+            startup_settings,
+            |this, joined, window, cx| {
+                let Ok((scratch_result, ws_layouts_result, layout_result)) = joined else {
+                    return;
+                };
                 let now_ms = crate::shared::text::now_millis();
-                if let Ok(Some(text)) = result {
+                if let Ok(Some(text)) = scratch_result {
                     let loaded = crate::shared::scratch::ScratchStore::from_json(&text, now_ms);
                     this.editing.scratch.merge_loaded(loaded);
                 }
                 this.editing.scratch_loaded = true;
-                let ws_layouts_reply = this.backend.setting(layout::WORKSPACE_LAYOUTS_SETTING);
-                settle_in(
-                    this,
-                    window,
-                    cx,
-                    ws_layouts_reply,
-                    |this, result, window, cx| {
-                        if let Ok(Some(ref text)) = result {
-                            this.editing.last_saved_workspace_layouts = Some(text.clone());
+
+                if let Ok(Some(ref text)) = ws_layouts_result {
+                    this.editing.last_saved_workspace_layouts = Some(text.clone());
+                }
+                if let Ok(Some(text)) = ws_layouts_result {
+                    for (ws, mut stored) in layout::workspace_layouts_from_json(&text) {
+                        stored.retain_workspace(ws);
+                        if !stored.is_empty() {
+                            this.editing.workspace_layouts.entry(ws).or_insert(stored);
                         }
-                        if let Ok(Some(text)) = result {
-                            for (ws, mut stored) in layout::workspace_layouts_from_json(&text) {
-                                stored.retain_workspace(ws);
-                                if !stored.is_empty() {
-                                    this.editing.workspace_layouts.entry(ws).or_insert(stored);
-                                }
-                            }
+                    }
+                }
+
+                if let Ok(Some(ref text)) = layout_result {
+                    this.editing.last_saved_layout = Some(text.clone());
+                }
+                if let Ok(Some(text)) = layout_result
+                    && let Some(mut stored) = Layout::from_json(&text)
+                    // Nothing was opened before it arrived.
+                    && this.editing.layout.is_empty()
+                {
+                    let target_ws = stored
+                        .active_tab()
+                        .and_then(Tab::document)
+                        .filter(|(ws, _)| !crate::shared::scratch::is_scratch_workspace(*ws))
+                        .map(|(ws, _)| ws)
+                        .or(this.workspace);
+                    let allowed = !this.workspace_chosen || target_ws == this.workspace;
+                    if allowed {
+                        let carried = stored.scratch_tabs();
+                        if let Some(ws) = target_ws {
+                            stored.retain_workspace(ws);
                         }
-                        let reply = this.backend.setting(layout::SETTING);
-                        settle_in(this, window, cx, reply, |this, result, window, cx| {
-                            if let Ok(Some(ref text)) = result {
-                                this.editing.last_saved_layout = Some(text.clone());
-                            }
-                            if let Ok(Some(text)) = result
-                            && let Some(mut stored) = Layout::from_json(&text)
-                            // Nothing was opened before it arrived.
-                            && this.editing.layout.is_empty()
+                        for tab in carried {
+                            if let Some((_, id)) = tab.document()
+                                && this.editing.scratch.contains(id)
                             {
-                                let target_ws = stored
-                                    .active_tab()
-                                    .and_then(Tab::document)
-                                    .filter(|(ws, _)| {
-                                        !crate::shared::scratch::is_scratch_workspace(*ws)
-                                    })
-                                    .map(|(ws, _)| ws)
-                                    .or(this.workspace);
-                                let allowed = !this.workspace_chosen || target_ws == this.workspace;
-                                if allowed {
-                                    let carried = stored.scratch_tabs();
-                                    if let Some(ws) = target_ws {
-                                        stored.retain_workspace(ws);
-                                    }
-                                    for tab in carried {
-                                        if let Some((_, id)) = tab.document()
-                                            && this.editing.scratch.contains(id)
-                                        {
-                                            stored.open(tab);
-                                        }
-                                    }
-                                    this.editing.layout = stored;
-                                    let tabs: Vec<(PaneId, Tab)> = this
-                                        .editing
-                                        .layout
-                                        .tabs()
-                                        .into_iter()
-                                        .map(|(pane, _, tab)| (pane, tab.clone()))
-                                        .collect();
-                                    for (pane, tab) in tabs {
-                                        this.ensure_tab(pane, &tab, window, cx);
-                                    }
-                                    this.sync_editor(window, cx);
-                                    // Tabs opened before their workspace's documents were listed
-                                    // learn their titles and types, such as a journal's, which
-                                    // shows in its plugin's view.
-                                    this.check_open_documents(window, cx);
-                                }
+                                stored.open(tab);
                             }
-                            this.editing.layout_loaded = true;
-                            let current_json = this.editing.layout.to_json();
-                            let layout_needs_persist = (this.editing.last_saved_layout.is_some()
-                                || !this.editing.layout.is_empty())
-                                && this.editing.last_saved_layout.as_deref()
-                                    != Some(current_json.as_str());
-                            let ws_needs_persist =
-                                this.editing.last_saved_workspace_layouts.is_some()
-                                    && this.editing.last_saved_workspace_layouts.as_deref()
-                                        != Some(
-                                            layout::workspace_layouts_to_json(
-                                                &this.editing.workspace_layouts,
-                                            )
-                                            .as_str(),
-                                        );
-                            if layout_needs_persist || ws_needs_persist {
-                                this.layout_changed(cx);
-                            }
-                            cx.notify();
-                        });
-                    },
-                );
+                        }
+                        this.editing.layout = stored;
+                        let tabs: Vec<(PaneId, Tab)> = this
+                            .editing
+                            .layout
+                            .tabs()
+                            .into_iter()
+                            .map(|(pane, _, tab)| (pane, tab.clone()))
+                            .collect();
+                        for (pane, tab) in tabs {
+                            this.ensure_tab(pane, &tab, window, cx);
+                        }
+                        this.sync_editor(window, cx);
+                        // Tabs opened before their workspace's documents were listed
+                        // learn their titles and types, such as a journal's, which
+                        // shows in its plugin's view.
+                        this.check_open_documents_for_layout(window, cx);
+                    }
+                }
+                this.editing.layout_loaded = true;
+                let current_json = this.editing.layout.to_json();
+                let layout_needs_persist = (this.editing.last_saved_layout.is_some()
+                    || !this.editing.layout.is_empty())
+                    && this.editing.last_saved_layout.as_deref() != Some(current_json.as_str());
+                let ws_needs_persist = this.editing.last_saved_workspace_layouts.is_some()
+                    && this.editing.last_saved_workspace_layouts.as_deref()
+                        != Some(
+                            layout::workspace_layouts_to_json(&this.editing.workspace_layouts)
+                                .as_str(),
+                        );
+                if layout_needs_persist || ws_needs_persist {
+                    this.layout_changed(cx);
+                }
+                cx.notify();
             },
         );
 

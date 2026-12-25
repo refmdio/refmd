@@ -14,7 +14,57 @@ use crate::i18n::tr;
 /// The width of the popover, in rem.
 const WIDTH: f32 = 26.;
 
+/// Thin dialog host wrapping the mobile Share [`AnyView`] so `Workbench` can
+/// observe dialog dismissal via `WeakEntity` release without holding a strong
+/// cycle through `self.panels.share`.
+pub(crate) struct ShareDialogHost {
+    content: AnyView,
+}
+
+impl Render for ShareDialogHost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.content.clone()
+    }
+}
+
 impl<B: Hooks> Workbench<B> {
+    /// Whether the mobile/narrow Share dialog is currently open.
+    pub(crate) fn share_dialog_open(&self) -> bool {
+        self.share_dialog_view
+            .as_ref()
+            .and_then(WeakEntity::upgrade)
+            .is_some()
+    }
+
+    /// Opens sharing `document` in a modal panel dialog (used on narrow/mobile
+    /// viewports where the desktop header popover trigger is not rendered),
+    /// tracking dialog release so `self.panels.share` refreshes while open and
+    /// drops immediately on dismissal.
+    pub(crate) fn open_share_dialog(
+        &mut self,
+        document: (ItemId, ItemId),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.shell.share_open = false;
+        self.shell.share_aside = false;
+        self.shell.sharing = None;
+        let Some(view) = B::sharing_view(self, document, cx) else {
+            return;
+        };
+        let host = cx.new(|_| ShareDialogHost { content: view });
+        self.share_dialog_view = Some(host.downgrade());
+        cx.observe_release(&host, |this, _, cx| {
+            this.share_dialog_view = None;
+            if !this.shell.share_open && !this.shell.share_aside {
+                this.panels.share = None;
+            }
+            cx.notify();
+        })
+        .detach();
+        crate::shared::theme_parts::open_panel_dialog(tr("sharing.page"), host.into(), window, cx);
+    }
+
     /// Opens sharing `document` in the popover under its share button, with
     /// its links as they are now.
     pub fn open_share(&mut self, document: (ItemId, ItemId), cx: &mut Context<Self>) {
@@ -28,7 +78,56 @@ impl<B: Hooks> Workbench<B> {
     pub fn close_share(&mut self, cx: &mut Context<Self>) {
         self.shell.share_open = false;
         self.shell.share_aside = false;
+        self.shell.sharing = None;
+        if !self.share_dialog_open() {
+            self.panels.share = None;
+        }
         cx.notify();
+    }
+
+    /// Target `(workspace, resource)` whose desktop `share_popover` trigger is
+    /// currently mounted, or `None` when no desktop popover trigger is shown.
+    pub(crate) fn current_share_popover_target(&self, cx: &App) -> Option<(ItemId, ItemId)> {
+        if self.nvim.config_editor.is_some() {
+            return None;
+        }
+        match self.place {
+            super::workbench::Place::Folder(folder) => {
+                let workspace = self.workspace?;
+                self.documents
+                    .iter()
+                    .any(|d| d.resource == folder)
+                    .then_some((workspace, folder))
+            }
+            super::workbench::Place::Graph => None,
+            super::workbench::Place::Nothing => {
+                if self.shell.narrow {
+                    return None;
+                }
+                self.editing
+                    .layout
+                    .active_tab()
+                    .and_then(super::layout::Tab::document)
+                    .or_else(|| {
+                        self.editor.as_ref().map(|editor| {
+                            let editor = editor.read(cx);
+                            (editor.workspace(), editor.resource())
+                        })
+                    })
+                    .filter(|(ws, _)| !super::scratch::is_scratch_workspace(*ws))
+            }
+        }
+    }
+
+    /// Closes the desktop Share popover whenever the displayed document/folder
+    /// changes or its trigger is no longer rendered.
+    pub(crate) fn sync_share_target(&mut self, cx: &mut Context<Self>) {
+        let Some((shared_target, _)) = self.shell.sharing else {
+            return;
+        };
+        if self.current_share_popover_target(cx) != Some(shared_target) {
+            self.close_share(cx);
+        }
     }
 
     /// Sets the share popover aside while a dialog is shown, such as the

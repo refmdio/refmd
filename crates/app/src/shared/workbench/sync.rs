@@ -129,13 +129,31 @@ impl<B: Hooks> Workbench<B> {
             if this.workspace == Some(workspace) && this.documents_load_gen == load_gen {
                 this.set_documents(result.unwrap_or_default());
                 this.documents_loaded = true;
-                if this.pending_open_docs_check {
+                let rendered_views: Vec<_> = this
+                    .editing
+                    .open
+                    .iter()
+                    .filter(|(key, _)| key.1 == workspace)
+                    .filter_map(|(_, open)| open.rendered.clone())
+                    .collect();
+                for rendered in rendered_views {
+                    rendered.read(cx).set_workspace_docs(&this.documents);
+                }
+                let has_pending_item = this
+                    .pending_item_open
+                    .is_some_and(|(ws, _, _)| ws == workspace);
+                if this.pending_open_docs_check || has_pending_item {
                     let entity = cx.entity();
                     let handle = this.window_handle;
+                    #[cfg(feature = "perf-harness")]
+                    let guard = crate::perf::track::begin_async();
                     cx.spawn(async move |_, cx| {
+                        #[cfg(feature = "perf-harness")]
+                        let _guard = guard;
                         let _ = handle.update(cx, |_, window, cx| {
                             entity.update(cx, |this, cx| {
                                 this.flush_pending_open_docs_check(window, cx);
+                                this.flush_pending_item_open(window, cx);
                             });
                         });
                     })
@@ -182,9 +200,21 @@ impl<B: Hooks> Workbench<B> {
                 view.update(cx, |view, cx| view.set_workspaces(workspaces, cx));
             }
             let previous = this.workspace;
+            let route_workspace = previous
+                .is_none()
+                .then(|| {
+                    this.pending_route
+                        .as_ref()
+                        .and_then(super::AppRoute::workspace)
+                        .filter(|ws| this.workspaces.iter().any(|w| w.workspace == *ws))
+                })
+                .flatten();
             let needs_default = previous
                 .is_none_or(|selected| !this.workspaces.iter().any(|w| w.workspace == selected));
-            let preferred = default_workspace(&this.workspaces);
+            let preferred = route_workspace.or_else(|| default_workspace(&this.workspaces));
+            if route_workspace.is_some() {
+                this.workspace_chosen = true;
+            }
             if needs_default || (!this.workspace_chosen && preferred != previous) {
                 if previous.is_some() {
                     let save_previous = !needs_default;
@@ -329,6 +359,7 @@ impl<B: Hooks> Workbench<B> {
         self.place = Place::Nothing;
         self.link_preview = None;
         self.pending_open = None;
+        self.pending_item_open = None;
         self.pending_plugin_attach = None;
         self.pending_plugin_wikilink = None;
         self.nvim.config_editor = None;
@@ -336,6 +367,7 @@ impl<B: Hooks> Workbench<B> {
         self.shell.sharing = None;
         self.shell.share_open = false;
         self.shell.share_aside = false;
+        self.share_dialog_view = None;
         self.panels.share = None;
         self.shell.details = None;
         self.shell.details_body = None;
@@ -538,6 +570,14 @@ mod tests {
         type Extra = ();
 
         fn extra(_: &mut gpui_kit::Window, _: &mut gpui_kit::Context<Workbench<Self>>) {}
+
+        fn sharing_view(
+            workbench: &mut Workbench<Self>,
+            document: (ItemId, ItemId),
+            cx: &mut gpui_kit::Context<Workbench<Self>>,
+        ) -> Option<gpui_kit::AnyView> {
+            Some(workbench.sharing_entity(document, cx).into())
+        }
     }
 
     #[gpui_kit::test]
@@ -1374,5 +1414,441 @@ mod tests {
             Some(&expected_early_json),
             "early-opened tabs before layout_loaded must be persisted once layout_loaded completes"
         );
+    }
+
+    struct AsyncStartupBackend {
+        workspaces_list: Vec<WorkspaceItem>,
+        doc_calls: RefCell<Vec<ItemId>>,
+        pending_workspaces: RefCell<VecDeque<oneshot::Sender<Vec<WorkspaceItem>>>>,
+        pending_docs: RefCell<VecDeque<(ItemId, oneshot::Sender<Vec<DocumentItem>>)>>,
+        pending_settings:
+            RefCell<std::collections::BTreeMap<String, VecDeque<oneshot::Sender<Option<String>>>>>,
+    }
+
+    impl AsyncStartupBackend {
+        fn new() -> Rc<Self> {
+            Rc::new(Self {
+                workspaces_list: vec![ws_item(WS_A, "Alpha", true), ws_item(WS_B, "Beta", false)],
+                doc_calls: RefCell::new(Vec::new()),
+                pending_workspaces: RefCell::new(VecDeque::new()),
+                pending_docs: RefCell::new(VecDeque::new()),
+                pending_settings: RefCell::new(std::collections::BTreeMap::new()),
+            })
+        }
+    }
+
+    impl Backend for AsyncStartupBackend {
+        fn label(&self) -> SharedString {
+            "async-startup.example".into()
+        }
+
+        fn features(&self) -> Features {
+            Features::default()
+        }
+
+        fn workspaces(&self) -> Reply<Vec<WorkspaceItem>> {
+            let (tx, rx) = oneshot::channel();
+            self.pending_workspaces.borrow_mut().push_back(tx);
+            Box::pin(async move { rx.await.map_err(|_| "dropped".to_owned()) })
+        }
+
+        fn documents(&self, workspace: ItemId) -> Reply<Vec<DocumentItem>> {
+            self.doc_calls.borrow_mut().push(workspace);
+            let (tx, rx) = oneshot::channel();
+            self.pending_docs.borrow_mut().push_back((workspace, tx));
+            Box::pin(async move { rx.await.map_err(|_| "dropped".to_owned()) })
+        }
+
+        fn document_text(&self, _: ItemId, resource: ItemId) -> Reply<String> {
+            Box::pin(futures::future::ready(Ok(format!(
+                "# Body of {}",
+                resource.encode()
+            ))))
+        }
+
+        fn search(&self, _: String) -> Reply<Vec<SearchItem>> {
+            Box::pin(futures::future::ready(Ok(Vec::new())))
+        }
+
+        fn setting(&self, name: &str) -> Reply<Option<String>> {
+            let (tx, rx) = oneshot::channel();
+            self.pending_settings
+                .borrow_mut()
+                .entry(name.to_owned())
+                .or_default()
+                .push_back(tx);
+            Box::pin(async move { rx.await.map_err(|_| "dropped".to_owned()) })
+        }
+
+        fn create_workspace(&self, _: String) -> Reply<ItemId> {
+            Box::pin(futures::future::ready(Ok(WS_A)))
+        }
+
+        fn create_document(
+            &self,
+            _: ItemId,
+            _: String,
+            _: String,
+            _: Option<ItemId>,
+        ) -> Reply<ItemId> {
+            Box::pin(futures::future::ready(Ok(ItemId([9; 16]))))
+        }
+
+        fn set_text(&self, _: ItemId, _: ItemId, _: String) -> Reply<()> {
+            Box::pin(futures::future::ready(Ok(())))
+        }
+
+        fn rename(&self, _: ItemId, _: ItemId, _: String) -> Reply<()> {
+            Box::pin(futures::future::ready(Ok(())))
+        }
+
+        fn take_events(&self) -> Option<LocalBoxStream<'static, BackendEvent>> {
+            None
+        }
+    }
+
+    impl crate::shared::manage::Manage for AsyncStartupBackend {}
+    impl crate::shared::comments::Comments for AsyncStartupBackend {}
+    impl Hooks for AsyncStartupBackend {
+        type Extra = ();
+        fn extra(_: &mut gpui_kit::Window, _: &mut gpui_kit::Context<Workbench<Self>>) {}
+    }
+
+    #[gpui_kit::test]
+    fn start_editing_dispatches_settings_in_parallel_and_restores_deterministically(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+            crate::bind_keys(cx);
+        });
+        let backend = AsyncStartupBackend::new();
+        let (_handle, workbench) = crate::shared::open_test_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    Default::default(),
+                    size(px(1200.), px(720.)),
+                ))),
+                ..Default::default()
+            },
+            cx,
+            {
+                let backend = backend.clone();
+                move |window, cx| cx.new(|cx| Workbench::new(backend, window, cx))
+            },
+        )
+        .expect("open test window");
+        cx.run_until_parked();
+
+        // All three startup editing settings PLUS synced feature settings and
+        // Neovim settings MUST already be in flight simultaneously before ANY
+        // one of them resolves (no sequential round-trip waterfalls!).
+        {
+            let pending = backend.pending_settings.borrow();
+            for key in [
+                crate::shared::scratch::SETTING,
+                crate::shared::layout::WORKSPACE_LAYOUTS_SETTING,
+                crate::shared::layout::SETTING,
+                "features",
+                "core_plugins",
+                "features_config",
+                "nvim_init_lua",
+                "nvim_plugins",
+                "nvim_relative_line_numbers",
+                "nvim_mode",
+            ] {
+                assert!(
+                    pending.contains_key(key),
+                    "startup setting {key:?} must be dispatched in parallel up front"
+                );
+            }
+        }
+
+        // Prepare stored scratch note + WS_B remembered layout + WS_A active layout
+        // carrying the scratch tab.
+        let now_ms = crate::shared::text::now_millis();
+        let scratch_id = crate::shared::scratch::next_scratch_id(now_ms);
+        let mut scratch_note = crate::shared::scratch::ScratchNote::new(scratch_id, now_ms);
+        scratch_note.title = "Quick Scratch".to_owned();
+        scratch_note.body = "Scratch body".to_owned();
+        let mut scratch_store = crate::shared::scratch::ScratchStore::default();
+        scratch_store.insert(scratch_note);
+        let scratch_json = scratch_store.to_json();
+
+        let doc_a = doc_item(1, "Alpha Note");
+        let doc_b = doc_item(2, "Beta Note");
+        let mut layout_b = crate::shared::layout::Layout::default();
+        layout_b.open(crate::shared::layout::Tab::new(
+            WS_B,
+            doc_b.resource,
+            &doc_b.title,
+        ));
+        let mut ws_map = std::collections::BTreeMap::new();
+        ws_map.insert(WS_B, layout_b);
+        let ws_layouts_json = crate::shared::layout::workspace_layouts_to_json(&ws_map);
+
+        let mut active_layout = crate::shared::layout::Layout::default();
+        active_layout.open(crate::shared::layout::Tab::new(
+            WS_A,
+            doc_a.resource,
+            &doc_a.title,
+        ));
+        active_layout.open(crate::shared::layout::Tab::new(
+            crate::shared::scratch::SCRATCH_WORKSPACE,
+            scratch_id,
+            "Quick Scratch",
+        ));
+        let active_layout_json = active_layout.to_json();
+
+        // Settle workspaces + WS_A documents first.
+        while let Some(ws_tx) = backend.pending_workspaces.borrow_mut().pop_front() {
+            let _ = ws_tx.send(backend.workspaces_list.clone());
+        }
+        cx.run_until_parked();
+        let (doc_ws, doc_tx) = backend.pending_docs.borrow_mut().pop_front().unwrap();
+        assert_eq!(doc_ws, WS_A);
+        let _ = doc_tx.send(vec![doc_a.clone()]);
+        cx.run_until_parked();
+
+        // Resolve the 3 parallel settings in REVERSE order (`layout` FIRST,
+        // `workspace_layouts` SECOND, `scratch` LAST) to prove deterministic
+        // merge order (`scratch` -> `workspace_layouts` -> `layout`).
+        let pop_setting = |key: &str| -> oneshot::Sender<Option<String>> {
+            backend
+                .pending_settings
+                .borrow_mut()
+                .get_mut(key)
+                .and_then(VecDeque::pop_front)
+                .unwrap_or_else(|| panic!("missing pending setting {key}"))
+        };
+        let _ = pop_setting(crate::shared::layout::SETTING).send(Some(active_layout_json.clone()));
+        cx.run_until_parked();
+        let _ = pop_setting(crate::shared::layout::WORKSPACE_LAYOUTS_SETTING)
+            .send(Some(ws_layouts_json.clone()));
+        cx.run_until_parked();
+        let _ = pop_setting(crate::shared::scratch::SETTING).send(Some(scratch_json));
+        cx.run_until_parked();
+
+        cx.read(|cx| {
+            let wb = workbench.read(cx);
+            assert!(
+                wb.editing.scratch.contains(scratch_id),
+                "scratch note must be merged before layout filters scratch tabs"
+            );
+            assert!(
+                wb.saved_workspace_layout(WS_B).is_some(),
+                "remembered workspace layout for WS_B must be restored"
+            );
+            let open_resources: Vec<ItemId> = wb
+                .layout()
+                .tabs()
+                .into_iter()
+                .filter_map(|(_, _, t)| t.document().map(|(_, r)| r))
+                .collect();
+            assert_eq!(
+                open_resources,
+                vec![doc_a.resource, scratch_id],
+                "both WS_A tab and carried scratch tab must be restored deterministically"
+            );
+            assert_eq!(
+                wb.editing.last_saved_layout.as_deref(),
+                Some(active_layout_json.as_str())
+            );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn deep_linked_document_route_loads_target_workspace_once_without_waterfall(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+            crate::bind_keys(cx);
+        });
+        let backend = AsyncStartupBackend::new();
+        let target_doc = doc_item(42, "Deep Linked Beta Doc");
+
+        let (handle, workbench) = crate::shared::open_test_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    Default::default(),
+                    size(px(1200.), px(720.)),
+                ))),
+                ..Default::default()
+            },
+            cx,
+            {
+                let backend = backend.clone();
+                move |window, cx| {
+                    cx.new(|cx| {
+                        let mut wb = Workbench::new(backend, window, cx);
+                        wb.set_initial_route(
+                            super::super::AppRoute::Document {
+                                workspace: WS_B,
+                                resource: target_doc.resource,
+                            },
+                            window,
+                            cx,
+                        );
+                        wb
+                    })
+                }
+            },
+        )
+        .expect("open test window");
+        cx.run_until_parked();
+
+        // 1. Settle `workspaces()`: `refresh_lists_inner` must pick `WS_B` directly
+        // (NEVER loading `WS_A`'s documents!).
+        while let Some(ws_tx) = backend.pending_workspaces.borrow_mut().pop_front() {
+            let _ = ws_tx.send(backend.workspaces_list.clone());
+        }
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+            .unwrap();
+        cx.run_until_parked();
+
+        assert_eq!(
+            *backend.doc_calls.borrow(),
+            vec![WS_B],
+            "deep-linked route to WS_B must skip WS_A and issue only ONE documents(WS_B) RPC while loading"
+        );
+
+        // 2. Deliver `documents(WS_B)` and render: `target_doc` opens immediately
+        // with its authoritative title from `this.documents` (ZERO extra `documents()` RPCs
+        // from `open_item_with_mode` or `DocumentEditor::sync_title`!).
+        let (doc_ws, doc_tx) = backend.pending_docs.borrow_mut().pop_front().unwrap();
+        assert_eq!(doc_ws, WS_B);
+        let _ = doc_tx.send(vec![target_doc.clone()]);
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+            .unwrap();
+        cx.run_until_parked();
+
+        assert_eq!(
+            *backend.doc_calls.borrow(),
+            vec![WS_B],
+            "opening deep-linked document after documents(WS_B) arrives must fire ZERO duplicate documents() RPCs"
+        );
+        let opened = cx.read(|cx| {
+            let wb = workbench.read(cx);
+            (
+                wb.selected_workspace(),
+                wb.editor().map(|e| {
+                    (
+                        e.read(cx).resource(),
+                        e.read(cx).title_input().read(cx).value().to_string(),
+                    )
+                }),
+            )
+        });
+        assert_eq!(
+            opened,
+            (
+                Some(WS_B),
+                Some((target_doc.resource, "Deep Linked Beta Doc".to_owned()))
+            )
+        );
+    }
+
+    #[gpui_kit::test]
+    fn closed_share_popover_clears_panel_and_skips_background_refresh_rpcs(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+            crate::bind_keys(cx);
+        });
+        let backend = ControlledBackend::new();
+        let (handle, workbench) = crate::shared::open_test_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    Default::default(),
+                    size(px(1200.), px(720.)),
+                ))),
+                ..Default::default()
+            },
+            cx,
+            {
+                let backend = backend.clone();
+                move |window, cx| cx.new(|cx| Workbench::new(backend, window, cx))
+            },
+        )
+        .expect("open test window");
+        cx.run_until_parked();
+
+        let doc = ItemId([1; 16]);
+        cx.update_window(handle, |_, window, cx| {
+            workbench.update(cx, |wb, cx| {
+                wb.open_document(doc, window, cx);
+                wb.open_share((WS_A, doc), cx);
+                assert!(wb.shell.share_open);
+                assert!(wb.share_panel().is_some());
+                wb.close_share(cx);
+                assert!(!wb.shell.share_open);
+                assert!(
+                    wb.share_panel().is_none(),
+                    "closing share popover must drop cached SharingPanel so document edits fire zero share RPCs"
+                );
+
+                // Closing the active tab or switching to Graph view also closes
+                // the Share popover immediately even without Popover on_open_change.
+                wb.open_share((WS_A, doc), cx);
+                assert!(wb.shell.share_open);
+                assert!(wb.share_panel().is_some());
+                wb.open_graph_view(crate::shared::graph::GraphScope::Workspace, window, cx);
+                assert!(
+                    !wb.shell.share_open && wb.share_panel().is_none(),
+                    "switching to Graph view must close Share popover and clear SharingPanel"
+                );
+
+                wb.open_document(doc, window, cx);
+                wb.open_share((WS_A, doc), cx);
+                assert!(wb.shell.share_open && wb.share_panel().is_some());
+                let focused = wb.editing.layout.focused;
+                wb.close_tab(focused, 0, window, cx);
+                assert!(
+                    !wb.shell.share_open && wb.share_panel().is_none(),
+                    "closing the active tab must close Share popover and clear SharingPanel"
+                );
+
+                // On narrow/mobile viewports, `share_target` opens a tracked
+                // dialog instead of stranding `shell.share_open = true`, and
+                // closing the dialog releases `SharingPanel`.
+                wb.open_document(doc, window, cx);
+                wb.shell.narrow = true;
+                wb.share_target(window, cx);
+                assert!(
+                    !wb.shell.share_open,
+                    "narrow share_target must not strand desktop share_open=true"
+                );
+                assert!(
+                    wb.share_dialog_open() && wb.share_panel().is_some(),
+                    "mobile Share dialog must track open state and retain SharingPanel while open"
+                );
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+
+        cx.update_window(handle, |_, window, cx| {
+            use gpui_kit::component::WindowExt as _;
+            window.close_all_dialogs(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+
+        cx.read(|cx| {
+            let wb = workbench.read(cx);
+            assert!(
+                !wb.share_dialog_open() && wb.share_panel().is_none(),
+                "closing mobile Share dialog must clear share_dialog_view and drop SharingPanel"
+            );
+        });
     }
 }

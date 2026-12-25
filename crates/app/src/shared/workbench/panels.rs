@@ -181,14 +181,19 @@ impl<B: Hooks> Workbench<B> {
         self.panels.share.as_ref()
     }
 
-    /// Opens sharing for the active document or selected folder in its popover.
-    pub fn share_target(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    /// Opens sharing for the active document or selected folder: in a tracked
+    /// panel dialog on narrow viewports, or in its header popover on desktop.
+    pub fn share_target(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(workspace), Some(target)) =
             (self.workspace, crate::shared::moving::target(self, cx))
         else {
             return;
         };
-        self.open_share((workspace, target), cx);
+        if self.shell.narrow {
+            self.open_share_dialog((workspace, target), window, cx);
+        } else {
+            self.open_share((workspace, target), cx);
+        }
     }
 
     /// The account panel, created once and refreshed on open.
@@ -391,6 +396,7 @@ impl<B: Hooks> Workbench<B> {
         self.panels
             .folder_name
             .update(cx, |input, cx| input.set_value(title, window, cx));
+        self.sync_share_target(cx);
         cx.notify();
     }
 
@@ -459,6 +465,7 @@ impl<B: Hooks> Workbench<B> {
             }
         };
         self.place = Place::Graph;
+        self.sync_share_target(cx);
         cx.notify();
         let reply = B::workspace_graph(self, workspace);
         settle_in(self, window, cx, reply, move |this, result, _, cx| {
@@ -919,26 +926,41 @@ impl<B: Hooks> Workbench<B> {
         else {
             return;
         };
+        let settings_open = self
+            .settings_view
+            .as_ref()
+            .and_then(WeakEntity::upgrade)
+            .is_some();
+        let workspace_dialog_open = self
+            .workspace_dialog_view
+            .as_ref()
+            .and_then(WeakEntity::upgrade)
+            .is_some();
+        let share_open =
+            self.shell.share_open || self.shell.share_aside || self.share_dialog_open();
         if *account && let Some(panel) = &self.panels.account {
             panel.update(cx, |panel, cx| {
-                if panel.has_loaded() {
+                if settings_open && panel.has_loaded() {
                     panel.refresh(cx);
                 } else {
                     panel.mark_needs_refresh();
                 }
             });
         }
-        if let Some(members) = &self.panels.members
+        if workspace_dialog_open
+            && let Some(members) = &self.panels.members
             && workspaces.contains(&members.read(cx).workspace())
         {
             members.update(cx, |panel, cx| panel.refresh(cx));
         }
-        if let Some(trash) = &self.panels.trash
+        if workspace_dialog_open
+            && let Some(trash) = &self.panels.trash
             && workspaces.contains(&trash.read(cx).workspace())
         {
             trash.update(cx, |view, cx| view.refresh(cx));
         }
-        if let Some(share) = &self.panels.share
+        if share_open
+            && let Some(share) = &self.panels.share
             && (!workspaces.is_empty() || !documents.is_empty() || *account)
         {
             share.update(cx, |panel, cx| panel.refresh(cx));

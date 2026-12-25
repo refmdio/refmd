@@ -11,7 +11,7 @@ use std::sync::Arc;
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -793,7 +793,19 @@ pub fn render_enroll_screen(
                 cx,
             ))
             .into_any_element(),
-        EnrollProgress::Enrolled => Label::new(added_label).into_any_element(),
+        EnrollProgress::Enrolled => v_flex()
+            .w_56()
+            .max_w_full()
+            .items_center()
+            .gap_3()
+            .child(Label::new(added_label.clone()))
+            .child(
+                gpui_kit::component::progress::Progress::new("enroll-opening-progress")
+                    .small()
+                    .loading(true)
+                    .accessibility_label(added_label),
+            )
+            .into_any_element(),
         EnrollProgress::Declined => v_flex()
             .gap_2()
             .child(Label::new(tr("enrollment.declined")).text_color(muted))

@@ -483,15 +483,12 @@ impl<B: Hooks> Workbench<B> {
             return None;
         }
         let view = open_paged_dialog(name, None, pages, page, window, cx);
-        #[cfg(feature = "perf-harness")]
-        {
-            self.workspace_dialog_view = Some(view.downgrade());
-            cx.observe_release(&view, |this, _, cx| {
-                this.workspace_dialog_view = None;
-                cx.notify();
-            })
-            .detach();
-        }
+        self.workspace_dialog_view = Some(view.downgrade());
+        cx.observe_release(&view, |this, _, cx| {
+            this.workspace_dialog_view = None;
+            cx.notify();
+        })
+        .detach();
         Some(view)
     }
 }

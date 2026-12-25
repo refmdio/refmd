@@ -410,14 +410,7 @@ impl<B: Hooks> Workbench<B> {
                 menu = menu.item(PopupMenuItem::new(tr("tree.share")).on_click(
                     move |_, window, cx| {
                         wb.update(cx, |this, cx| {
-                            if let Some(view) = B::sharing_view(this, document, cx) {
-                                crate::shared::theme_parts::open_panel_dialog(
-                                    tr("sharing.page"),
-                                    view,
-                                    window,
-                                    cx,
-                                );
-                            }
+                            this.open_share_dialog(document, window, cx);
                         })
                         .ok();
                     },

@@ -285,6 +285,7 @@ fn render_import_status<B: Hooks + Transfer>(
             } else {
                 0.0
             };
+            let progress_label = heading.clone();
             let mut card = gpui_kit::component::v_flex()
                 .w_full()
                 .p_3()
@@ -309,7 +310,19 @@ fn render_import_status<B: Hooks + Transfer>(
                         }),
                 );
             if progress.total > 0 {
-                card = card.child(Progress::new("import-progress").value(percent));
+                card = card.child(
+                    Progress::new("import-progress")
+                        .small()
+                        .value(percent)
+                        .accessibility_label(progress_label),
+                );
+            } else {
+                card = card.child(
+                    Progress::new("import-progress")
+                        .small()
+                        .loading(true)
+                        .accessibility_label(progress_label),
+                );
             }
             if let Some(file) = &progress.current_file
                 && !file.is_empty()

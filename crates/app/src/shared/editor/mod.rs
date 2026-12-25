@@ -167,11 +167,27 @@ impl<B: Backend> DocumentEditor<B> {
         self.paste_handler = Some(handler);
     }
 
+    #[cfg(test)]
     pub fn new(
         backend: Rc<B>,
         workspace: ItemId,
         resource: ItemId,
         title: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::new_with_title_state(backend, workspace, resource, title, false, window, cx)
+    }
+
+    /// Creates an editor for `resource`. When `title_known` is `true` (because
+    /// the caller already read `title` from the loaded workspace document list),
+    /// skips firing a redundant `backend.documents(workspace)` RPC for title sync.
+    pub fn new_with_title_state(
+        backend: Rc<B>,
+        workspace: ItemId,
+        resource: ItemId,
+        title: &str,
+        title_known: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -211,8 +227,11 @@ impl<B: Backend> DocumentEditor<B> {
             cx,
         );
         // The title the editor opened with may be older than the document's,
-        // as for a tab restored when the window opens.
-        editor.sync_title(window, cx);
+        // as for a tab restored when the window opens before `this.documents`
+        // has loaded.
+        if !title_known {
+            editor.sync_title(window, cx);
+        }
         editor
     }
 

@@ -41,73 +41,48 @@ impl<B: Hooks> Default for NvimWorkbenchState<B> {
 impl<B: Hooks> Workbench<B> {
     pub(super) fn load_nvim_setting(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let init_reply = self.backend.setting("nvim_init_lua");
-        crate::shared::backend::settle_in(
-            self,
-            window,
-            cx,
-            init_reply,
-            |this, result, window, cx| {
-                let mut config_changed = false;
-                if let Ok(Some(code)) = result
-                    && this.nvim.init_lua != code
-                {
-                    this.nvim.init_lua = code;
-                    config_changed = true;
+        let plugins_reply = self.backend.setting("nvim_plugins");
+        let rel_reply = self.backend.setting("nvim_relative_line_numbers");
+        let mode_reply = self.backend.setting("nvim_mode");
+        let joined = Box::pin(async move {
+            Ok(futures::future::join4(init_reply, plugins_reply, rel_reply, mode_reply).await)
+        });
+        settle_in(self, window, cx, joined, |this, joined_res, window, cx| {
+            let Ok((init_res, plugins_res, rel_res, mode_res)) = joined_res else {
+                return;
+            };
+            let mut config_changed = false;
+            if let Ok(Some(code)) = init_res
+                && this.nvim.init_lua != code
+            {
+                this.nvim.init_lua = code;
+                config_changed = true;
+            }
+            if let Ok(Some(json)) = plugins_res
+                && let Ok(plugins) =
+                    serde_json::from_str::<Vec<crate::shared::nvim::NvimPlugin>>(&json)
+                && this.nvim.plugins != plugins
+            {
+                this.nvim.plugins = plugins;
+                config_changed = true;
+            }
+            if let Ok(Some(val)) = rel_res {
+                let enabled = val == "true";
+                if this.nvim.relative_line_numbers != enabled {
+                    this.apply_nvim_relative_line_numbers(enabled, cx);
                 }
-                let plugins_reply = this.backend.setting("nvim_plugins");
-                crate::shared::backend::settle_in(
-                    this,
-                    window,
-                    cx,
-                    plugins_reply,
-                    move |this, result, window, cx| {
-                        let mut config_changed = config_changed;
-                        if let Ok(Some(json)) = result
-                            && let Ok(plugins) =
-                                serde_json::from_str::<Vec<crate::shared::nvim::NvimPlugin>>(&json)
-                            && this.nvim.plugins != plugins
-                        {
-                            this.nvim.plugins = plugins;
-                            config_changed = true;
-                        }
-                        let rel_reply = this.backend.setting("nvim_relative_line_numbers");
-                        crate::shared::backend::settle_in(
-                            this,
-                            window,
-                            cx,
-                            rel_reply,
-                            move |this, result, window, cx| {
-                                if let Ok(Some(val)) = result {
-                                    let enabled = val == "true";
-                                    if this.nvim.relative_line_numbers != enabled {
-                                        this.apply_nvim_relative_line_numbers(enabled, cx);
-                                    }
-                                }
-                                let mode_reply = this.backend.setting("nvim_mode");
-                                crate::shared::backend::settle_in(
-                                    this,
-                                    window,
-                                    cx,
-                                    mode_reply,
-                                    move |this, result, window, cx| {
-                                        if let Ok(Some(val)) = result {
-                                            let enabled = val == "true";
-                                            if this.nvim.enabled != enabled {
-                                                this.apply_nvim_mode(enabled, window, cx);
-                                            } else if enabled && config_changed {
-                                                this.restart_nvim(window, cx);
-                                            }
-                                        } else if this.nvim.enabled && config_changed {
-                                            this.restart_nvim(window, cx);
-                                        }
-                                    },
-                                );
-                            },
-                        );
-                    },
-                );
-            },
-        );
+            }
+            if let Ok(Some(val)) = mode_res {
+                let enabled = val == "true";
+                if this.nvim.enabled != enabled {
+                    this.apply_nvim_mode(enabled, window, cx);
+                } else if enabled && config_changed {
+                    this.restart_nvim(window, cx);
+                }
+            } else if this.nvim.enabled && config_changed {
+                this.restart_nvim(window, cx);
+            }
+        });
     }
 
     /// Current Neovim user configuration (`init.lua` + Pure Lua plugins).

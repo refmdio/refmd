@@ -468,9 +468,20 @@ impl<B: Hooks> RenderedEditor<B> {
             .map(|active| active.start + self.input.read(cx).cursor().min(active.len()))
     }
 
+    #[cfg(test)]
     pub fn new(
         backend: Rc<B>,
         editor: Entity<DocumentEditor<B>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::new_with_docs(backend, editor, None, window, cx)
+    }
+
+    pub fn new_with_docs(
+        backend: Rc<B>,
+        editor: Entity<DocumentEditor<B>>,
+        known_docs: Option<&[super::model::DocumentItem]>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -620,7 +631,11 @@ impl<B: Hooks> RenderedEditor<B> {
             _subscriptions: subscriptions,
         };
         editor_view.refresh_attachments(window, cx);
-        editor_view.refresh_workspace_docs(window, cx);
+        if let Some(docs) = known_docs {
+            editor_view.set_workspace_docs(docs);
+        } else {
+            editor_view.refresh_workspace_docs(window, cx);
+        }
         if editor_view.text.trim().is_empty() && !editor_view.display_mode.is_source() {
             let end = editor_view.text.len();
             editor_view.active = Some(0..end);
@@ -667,6 +682,21 @@ impl<B: Hooks> RenderedEditor<B> {
     #[cfg(test)]
     pub fn props_input_value(&self, cx: &App) -> String {
         self.props_input.read(cx).value().to_string()
+    }
+
+    /// Populates the wikilink hover cache directly from an already-loaded
+    /// workspace document list without firing a redundant `documents()` RPC.
+    pub(crate) fn set_workspace_docs(&self, docs: &[super::model::DocumentItem]) {
+        let mut map = self.workspace_docs.borrow_mut();
+        map.clear();
+        for doc in docs {
+            if !doc.is_folder() && doc.trashed.is_none() {
+                let key = doc.title.trim().to_lowercase();
+                if !key.is_empty() {
+                    map.entry(key).or_insert(doc.resource);
+                }
+            }
+        }
     }
 
     /// Loads the current workspace's non-trashed document titles so hovering
