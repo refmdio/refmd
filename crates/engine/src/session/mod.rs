@@ -45,16 +45,26 @@ const DPOP_ORIGIN: &str = "oauth.dpop-origin";
 /// token is written to it as soon as the server returns it, before it or the
 /// access token that came with it is used. A client that quits or is killed
 /// while connected then resumes with the token the server expects.
+enum LatestRefreshToken {
+    Present(Zeroizing<String>),
+    Cleared,
+    Unset,
+}
+
 pub(crate) struct RefreshToken {
-    latest: Mutex<Option<Zeroizing<String>>>,
+    latest: Mutex<LatestRefreshToken>,
     /// The engine whose store keeps the token, once the session opens.
     store: Mutex<Option<Arc<Mutex<Engine>>>>,
 }
 
 impl RefreshToken {
     fn new(token: Option<&str>) -> Arc<Self> {
+        let initial = match token {
+            Some(token) => LatestRefreshToken::Present(Zeroizing::new(token.to_owned())),
+            None => LatestRefreshToken::Unset,
+        };
         Arc::new(Self {
-            latest: Mutex::new(token.map(|token| Zeroizing::new(token.to_owned()))),
+            latest: Mutex::new(initial),
             store: Mutex::new(None),
         })
     }
@@ -72,28 +82,47 @@ impl RefreshToken {
     /// caller uses it.
     fn rotated(&self, token: &str) {
         if let Ok(mut latest) = self.latest.lock() {
-            *latest = Some(Zeroizing::new(token.to_owned()));
+            *latest = LatestRefreshToken::Present(Zeroizing::new(token.to_owned()));
         }
         self.persist();
     }
 
-    /// Writes the latest token to the store, durably, in one statement.
-    /// Returns whether it is stored; when it is not, it stays in memory and
-    /// the next call stores it.
+    /// Clears a terminally rejected refresh token in memory and durably deletes
+    /// `oauth.refresh-token` from the encrypted SQLite `secrets` table, while
+    /// keeping all local documents, database keys, profiles, and outboxes intact.
+    pub(crate) fn clear(&self) {
+        if let Ok(mut latest) = self.latest.lock() {
+            *latest = LatestRefreshToken::Cleared;
+        }
+        self.persist();
+    }
+
+    /// Writes (or deletes, if cleared) the latest token in the store, durably,
+    /// in one statement. Returns whether the store operation succeeded; when it
+    /// does not, the state stays in memory and the next call applies it.
     pub(crate) fn persist(&self) -> bool {
-        let token = self.latest.lock().ok().and_then(|token| {
-            token
-                .as_ref()
-                .map(|token| Zeroizing::new(token.as_bytes().to_vec()))
+        enum Action {
+            Store(Zeroizing<Vec<u8>>),
+            Delete,
+        }
+        let action = self.latest.lock().ok().and_then(|latest| match &*latest {
+            LatestRefreshToken::Present(token) => {
+                Some(Action::Store(Zeroizing::new(token.as_bytes().to_vec())))
+            }
+            LatestRefreshToken::Cleared => Some(Action::Delete),
+            LatestRefreshToken::Unset => None,
         });
         let engine = self.store.lock().ok().and_then(|store| store.clone());
-        let (Some(token), Some(engine)) = (token, engine) else {
+        let (Some(action), Some(engine)) = (action, engine) else {
             return false;
         };
         let Ok(engine) = engine.lock() else {
             return false;
         };
-        store_durably(engine.store().connection(), &token).is_ok()
+        match action {
+            Action::Store(token) => store_durably(engine.store().connection(), &token).is_ok(),
+            Action::Delete => delete_durably(engine.store().connection()).is_ok(),
+        }
     }
 }
 
@@ -105,6 +134,22 @@ fn store_durably(connection: &rusqlite::Connection, token: &[u8]) -> rusqlite::R
         connection.execute_batch("PRAGMA synchronous = FULL")?;
     }
     let result = crate::secrets::put(connection, REFRESH_TOKEN, token);
+    if previous < 2 {
+        connection.execute_batch(&format!("PRAGMA synchronous = {previous}"))?;
+    }
+    result
+}
+
+/// Deletes `oauth.refresh-token` with `PRAGMA synchronous = FULL` so a process
+/// restart never replays a terminally revoked refresh token.
+fn delete_durably(connection: &rusqlite::Connection) -> rusqlite::Result<()> {
+    let previous: i64 = connection.query_row("PRAGMA synchronous", [], |row| row.get(0))?;
+    if previous < 2 {
+        connection.execute_batch("PRAGMA synchronous = FULL")?;
+    }
+    let result = connection
+        .execute("DELETE FROM secrets WHERE name = ?1", [REFRESH_TOKEN])
+        .map(|_| ());
     if previous < 2 {
         connection.execute_batch(&format!("PRAGMA synchronous = {previous}"))?;
     }
@@ -322,7 +367,10 @@ impl SignedIn {
             server.clone(),
             options.client,
             tokens,
-            move |token| latest.rotated(token),
+            move |token| match token {
+                Some(token) => latest.rotated(token),
+                None => latest.clear(),
+            },
         ));
         let token = credentials.socket_token().await?;
         let info = api::server_info(&server).await.ok();
@@ -593,7 +641,10 @@ pub fn resume(options: SessionOptions, profile: &Profile) -> Result<Session, Ses
         server.clone(),
         options.client,
         Tokens::from_stored(&refresh_token, dpop_key, dpop_origin),
-        move |token| latest.rotated(token),
+        move |token| match token {
+            Some(token) => latest.rotated(token),
+            None => latest.clear(),
+        },
     ));
     Session::start(
         options,

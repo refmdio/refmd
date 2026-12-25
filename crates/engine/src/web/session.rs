@@ -397,22 +397,53 @@ async fn connection(
         return Err(SyncError::OtherDevice);
     }
     let pending_first = Rc::new(std::cell::RefCell::new(Some(first.token.to_string())));
+    let signed_out = Rc::new(std::cell::Cell::new(false));
+    let (signed_out_tx, mut signed_out_rx) = mpsc::unbounded::<()>();
+    let loader_signed_out = signed_out.clone();
     let tokens: TokenLoader = Rc::new(move || {
         let first = pending_first.borrow_mut().take();
+        let signed_out = loader_signed_out.clone();
+        let signed_out_tx = signed_out_tx.clone();
         Box::pin(async move {
+            if signed_out.get() {
+                return Err(TokenError::SignedOut.to_string());
+            }
             match first {
                 Some(token) => Ok(token),
-                None => http::socket_token()
-                    .await
-                    .map(|token| token.token.to_string())
-                    .map_err(|error| error.to_string()),
+                None => match http::socket_token().await {
+                    Ok(token) => Ok(token.token.to_string()),
+                    Err(TokenError::SignedOut) => {
+                        signed_out.set(true);
+                        let _ = signed_out_tx.unbounded_send(());
+                        Err(TokenError::SignedOut.to_string())
+                    }
+                    Err(error) => Err(error.to_string()),
+                },
             }
         })
     });
     let url = http::socket_url().map_err(SyncError::Connection)?;
-    let client = Client::connect(&url, tokens, context.engine.clone()).await?;
-    let result = joined_loop(context, signals, &client, bound != Some(context.account)).await;
+    let client = match Client::connect(&url, tokens, context.engine.clone()).await {
+        Ok(client) => client,
+        Err(error) => {
+            if signed_out.get() {
+                return Err(SyncError::SignedOut);
+            }
+            return Err(error.into());
+        }
+    };
+    if signed_out.get() {
+        let _ = client.shutdown().await;
+        return Err(SyncError::SignedOut);
+    }
+    let result = futures::select! {
+        result = joined_loop(context, signals, &client, bound != Some(context.account)).fuse() => result,
+        _ = signed_out_rx.next() => Err(SyncError::SignedOut),
+    };
     let _ = client.shutdown().await;
+    if signed_out.get() {
+        return Err(SyncError::SignedOut);
+    }
     result
 }
 

@@ -169,7 +169,9 @@ impl Engine {
             let mut changes = Changes::default();
             let mut last = None;
             if let Scope::Workspace(workspace) = scope {
-                engine.deferred.snapshots = engine.plan_deferral(workspace, objects)?;
+                let (v1, v2) = engine.plan_deferral(workspace, objects)?;
+                engine.deferred.snapshots = v1;
+                engine.deferred.snapshots_v2 = v2;
             }
             for stored in objects {
                 engine.batch_clock = engine.batch_clock.max(stored.stored);
@@ -222,6 +224,7 @@ impl Engine {
             // Update batches set aside for a snapshot that was not accepted.
             engine.read_all_set_aside()?;
             engine.deferred.snapshots.clear();
+            engine.deferred.snapshots_v2.clear();
             if let Some(last) = last.filter(|_| advance) {
                 engine.store.connection().execute(
                     "INSERT INTO cursors (scope_kind, scope_id, position) VALUES (?1, ?2, ?3)
@@ -513,6 +516,11 @@ impl Engine {
                     changes,
                 )?;
                 self.snapshot_candidates.insert((workspace, resource));
+                // A SnapshotV2 later in the batch may cover it.
+                if self.defer_update_v2(workspace, position, &batch) {
+                    changes.documents.insert((workspace, resource));
+                    return Ok(Unread::No);
+                }
                 match self.receive_update_batch(workspace, &batch)? {
                     Read::Imported => {
                         changes.documents.insert((workspace, resource));

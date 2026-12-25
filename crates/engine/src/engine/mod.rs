@@ -152,6 +152,9 @@ pub struct Engine {
     /// Documents that received update batches, which may be due for a
     /// snapshot, and the time of the batch that brought them.
     snapshot_candidates: BTreeSet<(Id, Id)>,
+    /// `KIND_PLUGIN_DATA` documents that healed pre-cut offline divergence and
+    /// need a healing shallow `SnapshotV2` emitted once the outbox clears.
+    pub(crate) healing_snapshots: BTreeSet<(Id, Id)>,
     /// Changes of submissions the server acknowledged, reported with the
     /// next batch taken in (`acknowledge`).
     acknowledged: Changes,
@@ -178,6 +181,7 @@ impl Engine {
             batch_documents: None,
             deferred: Default::default(),
             snapshot_candidates: BTreeSet::new(),
+            healing_snapshots: BTreeSet::new(),
             batch_clock: 0,
             acknowledged: Changes::default(),
             names: Default::default(),
@@ -252,6 +256,8 @@ impl Engine {
             .retain(|(in_workspace, _), _| *in_workspace != workspace);
         self.snapshot_candidates
             .retain(|(in_workspace, _)| *in_workspace != workspace);
+        self.healing_snapshots
+            .retain(|(in_workspace, _)| *in_workspace != workspace);
     }
 
     /// Evicts a purged document from any active batch write-back buffer and
@@ -261,6 +267,7 @@ impl Engine {
             batch.remove(&(workspace, resource));
         }
         self.snapshot_candidates.remove(&(workspace, resource));
+        self.healing_snapshots.remove(&(workspace, resource));
     }
 
     /// Runs `body` in one transaction in which update batches that change the
@@ -282,7 +289,8 @@ impl Engine {
             {
                 crate::document::save(self.store.connection(), workspace, resource, &mut document)?;
             }
-            let candidates = std::mem::take(&mut self.snapshot_candidates);
+            let mut candidates = std::mem::take(&mut self.snapshot_candidates);
+            candidates.extend(self.healing_snapshots.iter().copied());
             self.write_due_snapshots(candidates, self.batch_clock)?;
             self.store.connection().execute_batch("COMMIT")?;
             Ok(value)

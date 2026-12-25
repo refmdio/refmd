@@ -352,6 +352,11 @@ impl Engine {
         mut document: crate::document::Document,
         changed: bool,
     ) -> Result<(), Error> {
+        if document.needs_healing_snapshot {
+            document.needs_healing_snapshot = false;
+            self.healing_snapshots.insert((workspace, resource));
+            self.snapshot_candidates.insert((workspace, resource));
+        }
         match &mut self.batch_documents {
             Some(documents) => {
                 documents.insert((workspace, resource), document);

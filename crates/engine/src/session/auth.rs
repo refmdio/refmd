@@ -281,9 +281,28 @@ impl Tokens {
     }
 }
 
+fn is_terminal_oauth_token_error(error: &str) -> bool {
+    matches!(
+        error,
+        "invalid_grant"
+            | "invalid_client"
+            | "unauthorized_client"
+            | "unsupported_grant_type"
+            | "invalid_scope"
+    )
+}
+
 fn parse_token_fields(response: &http::Response) -> Result<TokenState, AuthError> {
     if response.status == 400 || response.status == 401 {
-        return Err(AuthError::SignedOut);
+        let terminal = response
+            .json()
+            .and_then(|json| json["error"].as_str().map(is_terminal_oauth_token_error))
+            .unwrap_or(false);
+        return if terminal {
+            Err(AuthError::SignedOut)
+        } else {
+            Err(AuthError::Server(response.status))
+        };
     }
     if response.status != 200 {
         return Err(AuthError::Server(response.status));
@@ -643,6 +662,8 @@ impl TokenState {
     }
 }
 
+type RefreshCallback = Box<dyn Fn(Option<&str>) + Send + Sync>;
+
 /// The signed-in credentials of a client, which renew themselves, bind every
 /// API request with a DPoP proof, and report each new refresh token so that it
 /// can be stored.
@@ -653,7 +674,7 @@ pub struct Credentials {
     dpop_origin: String,
     dpop_nonce: tokio::sync::Mutex<Option<String>>,
     tokens: tokio::sync::Mutex<TokenState>,
-    on_refresh: Box<dyn Fn(&str) + Send + Sync>,
+    on_refresh: RefreshCallback,
 }
 
 impl Credentials {
@@ -661,7 +682,7 @@ impl Credentials {
         server: Server,
         client: &'static str,
         tokens: Tokens,
-        on_refresh: impl Fn(&str) + Send + Sync + 'static,
+        on_refresh: impl Fn(Option<&str>) + Send + Sync + 'static,
     ) -> Self {
         let dpop_origin = if tokens.dpop_origin.is_empty() {
             server.origin()
@@ -832,9 +853,18 @@ impl Credentials {
         if let Some(next_nonce) = nonce {
             *self.dpop_nonce.lock().await = Some(next_nonce);
         }
-        let renewed = parse_token_fields(&response)?;
+        let renewed = match parse_token_fields(&response) {
+            Ok(renewed) => renewed,
+            Err(AuthError::SignedOut) => {
+                tokens.refresh = None;
+                tokens.access.clear();
+                (self.on_refresh)(None);
+                return Err(AuthError::SignedOut);
+            }
+            Err(error) => return Err(error),
+        };
         if let Some(next) = renewed.refresh.as_deref() {
-            (self.on_refresh)(next);
+            (self.on_refresh)(Some(next));
         }
         let keep = renewed.refresh.or(Some(refresh_token));
         *tokens = TokenState {
@@ -1042,7 +1072,11 @@ mod tests {
                 DpopKey::generate(DpopAlg::MlDsa87).unwrap(),
                 issuer,
             ),
-            move |token| seen.lock().unwrap().push(token.to_owned()),
+            move |token| {
+                if let Some(token) = token {
+                    seen.lock().unwrap().push(token.to_owned());
+                }
+            },
         );
         let socket = credentials.socket_token().await.unwrap();
         assert_eq!(socket.token.as_str(), "socket-1");
@@ -1090,5 +1124,133 @@ mod tests {
             .unwrap();
         assert_eq!(tokens.refresh_token(), Some("refresh-2"));
         assert_eq!(browser.await.unwrap(), 200);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn classifies_terminal_vs_transient_oauth_token_errors() {
+        for (status, headers, body, expect_signed_out, expect_cleared) in [
+            (
+                "400 Bad Request",
+                "",
+                r#"{"error":"invalid_grant"}"#,
+                true,
+                true,
+            ),
+            (
+                "401 Unauthorized",
+                "",
+                r#"{"error":"invalid_client"}"#,
+                true,
+                true,
+            ),
+            (
+                "400 Bad Request",
+                "",
+                r#"{"error":"unauthorized_client"}"#,
+                true,
+                true,
+            ),
+            (
+                "400 Bad Request",
+                "",
+                r#"{"error":"unsupported_grant_type"}"#,
+                true,
+                true,
+            ),
+            (
+                "400 Bad Request",
+                "",
+                r#"{"error":"invalid_scope"}"#,
+                true,
+                true,
+            ),
+            (
+                "400 Bad Request",
+                "",
+                r#"{"error":"invalid_dpop_proof"}"#,
+                false,
+                false,
+            ),
+            (
+                "400 Bad Request",
+                "",
+                r#"{"error":"invalid_request"}"#,
+                false,
+                false,
+            ),
+            (
+                "400 Bad Request",
+                "",
+                "<html><body>400 Bad Request</body></html>",
+                false,
+                false,
+            ),
+            (
+                "400 Bad Request",
+                "DPoP-Nonce: fresh-nonce\r\n",
+                r#"{"error":"use_dpop_nonce"}"#,
+                false,
+                false,
+            ),
+            (
+                "503 Service Unavailable",
+                "",
+                r#"{"error":"temporarily_unavailable"}"#,
+                false,
+                false,
+            ),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let server_hits = hits.clone();
+            tokio::spawn(async move {
+                while let Ok((mut socket, _)) = listener.accept().await {
+                    let mut buf = vec![0; 16 * 1024];
+                    let _ = socket.read(&mut buf).await;
+                    server_hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let response = format!(
+                        "HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = socket.write_all(response.as_bytes()).await;
+                }
+            });
+
+            let server = Server::parse(&format!("http://127.0.0.1:{port}")).unwrap();
+            let callbacks =
+                std::sync::Arc::new(std::sync::Mutex::new(Vec::<Option<String>>::new()));
+            let seen = callbacks.clone();
+            let credentials = Credentials::new(
+                server,
+                DESKTOP_CLIENT,
+                Tokens::from_refresh_token("refresh-initial"),
+                move |token| seen.lock().unwrap().push(token.map(str::to_owned)),
+            );
+
+            let err = credentials.socket_token().await.unwrap_err();
+            if expect_signed_out {
+                assert!(
+                    matches!(err, AuthError::SignedOut),
+                    "expected SignedOut for {body}, got {err:?}"
+                );
+            } else {
+                assert!(
+                    matches!(err, AuthError::Server(_)),
+                    "expected transient Server(_) for {body}, got {err:?}"
+                );
+            }
+            if expect_cleared {
+                assert_eq!(*callbacks.lock().unwrap(), vec![None]);
+                // In-memory refresh token is cleared: a second call fails immediately
+                // with 0 further HTTP requests.
+                let before = hits.load(std::sync::atomic::Ordering::SeqCst);
+                let second = credentials.socket_token().await.unwrap_err();
+                assert!(matches!(second, AuthError::SignedOut));
+                assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), before);
+            } else {
+                assert!(callbacks.lock().unwrap().is_empty());
+            }
+        }
     }
 }

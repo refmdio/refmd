@@ -51,99 +51,137 @@ impl Engine {
             );
             (u8::from(!is_keys), *pos)
         });
+        let content_for_deferral: Vec<refmd_protocol::sync::StoredObject> = objects
+            .iter()
+            .filter(|(_, obj)| {
+                !matches!(
+                    obj.object_type,
+                    refmd_protocol::sync::ObjectType::ResourceKeys
+                        | refmd_protocol::sync::ObjectType::ResourceKeysV2
+                )
+            })
+            .map(|(pos, obj)| refmd_protocol::sync::StoredObject {
+                position: *pos as u64,
+                stored: 0,
+                object: obj.clone(),
+            })
+            .collect();
         self.in_batch(|engine| {
-            for (position, object) in objects {
-                let unread = match object.parse() {
-                    Ok(AnyObject::ResourceKeys(keys)) => {
-                        if engine
-                            .workspace_key(workspace, keys.batch.tbs.epoch)?
-                            .is_none()
-                        {
-                            continue;
-                        }
-                        for resource in engine.receive_legacy_resource_keys(workspace, &keys)? {
-                            changes.documents.insert((workspace, resource));
-                        }
-                        crate::engine::Unread::No
-                    }
-                    Ok(AnyObject::ResourceKeysV2(keys)) => {
-                        if engine
-                            .load_workspace_key(workspace, keys.batch.tbs.workspace_key_id)?
-                            .is_none()
-                        {
-                            continue;
-                        }
-                        for resource in engine.receive_resource_keys(workspace, &keys)? {
-                            changes.documents.insert((workspace, resource));
-                        }
-                        crate::engine::Unread::No
-                    }
-                    Ok(AnyObject::Snapshot(snapshot)) => {
-                        match engine.receive_legacy_snapshot(workspace, &snapshot) {
-                            Ok(crate::engine::Read::NeedsKey) => continue,
-                            Ok(crate::engine::Read::Imported) => {
-                                changes
-                                    .documents
-                                    .insert((workspace, snapshot.tbs.header.resource));
-                                crate::engine::Unread::No
+            let saved_deferred = std::mem::take(&mut engine.deferred);
+            let result = (|| -> Result<(), Error> {
+                let (v1_plan, v2_plan) = engine.plan_deferral(workspace, &content_for_deferral)?;
+                engine.deferred.snapshots = v1_plan;
+                engine.deferred.snapshots_v2 = v2_plan;
+                for (position, object) in objects {
+                    let unread = match object.parse() {
+                        Ok(AnyObject::ResourceKeys(keys)) => {
+                            if engine
+                                .workspace_key(workspace, keys.batch.tbs.epoch)?
+                                .is_none()
+                            {
+                                continue;
                             }
-                            Ok(crate::engine::Read::Unchanged) => crate::engine::Unread::No,
-                            Err(Error::Store(error)) => return Err(Error::Store(error)),
-                            Err(_) => crate::engine::Unread::Unreadable,
-                        }
-                    }
-                    Ok(AnyObject::SnapshotV2(snapshot)) => {
-                        match engine.receive_snapshot(workspace, &snapshot) {
-                            Ok(crate::engine::Read::NeedsKey) => continue,
-                            Ok(crate::engine::Read::Imported) => {
-                                changes
-                                    .documents
-                                    .insert((workspace, snapshot.tbs.header.resource));
-                                crate::engine::Unread::No
+                            for resource in engine.receive_legacy_resource_keys(workspace, &keys)? {
+                                changes.documents.insert((workspace, resource));
                             }
-                            Ok(crate::engine::Read::Unchanged) => crate::engine::Unread::No,
-                            Err(Error::Store(error)) => return Err(Error::Store(error)),
-                            Err(_) => crate::engine::Unread::Unreadable,
+                            crate::engine::Unread::No
                         }
-                    }
-                    Ok(AnyObject::UpdateBatch(batch)) => {
-                        match engine.receive_legacy_update_batch(workspace, &batch) {
-                            Ok(crate::engine::Read::NeedsKey) => continue,
-                            Ok(crate::engine::Read::Imported) => {
-                                changes
-                                    .documents
-                                    .insert((workspace, batch.tbs.header.resource));
-                                crate::engine::Unread::No
+                        Ok(AnyObject::ResourceKeysV2(keys)) => {
+                            if engine
+                                .load_workspace_key(workspace, keys.batch.tbs.workspace_key_id)?
+                                .is_none()
+                            {
+                                continue;
                             }
-                            Ok(crate::engine::Read::Unchanged) => crate::engine::Unread::No,
-                            Err(Error::Store(error)) => return Err(Error::Store(error)),
-                            Err(_) => crate::engine::Unread::Unreadable,
+                            for resource in engine.receive_resource_keys(workspace, &keys)? {
+                                changes.documents.insert((workspace, resource));
+                            }
+                            crate::engine::Unread::No
                         }
-                    }
-                    Ok(AnyObject::UpdateBatchV2(batch)) => {
-                        match engine.receive_update_batch(workspace, &batch) {
-                            Ok(crate::engine::Read::NeedsKey) => continue,
-                            Ok(crate::engine::Read::Imported) => {
+                        Ok(AnyObject::Snapshot(snapshot)) => {
+                            match engine.receive_legacy_snapshot(workspace, &snapshot) {
+                                Ok(crate::engine::Read::NeedsKey) => continue,
+                                Ok(crate::engine::Read::Imported) => {
+                                    changes
+                                        .documents
+                                        .insert((workspace, snapshot.tbs.header.resource));
+                                    crate::engine::Unread::No
+                                }
+                                Ok(crate::engine::Read::Unchanged) => crate::engine::Unread::No,
+                                Err(Error::Store(error)) => return Err(Error::Store(error)),
+                                Err(_) => crate::engine::Unread::Unreadable,
+                            }
+                        }
+                        Ok(AnyObject::SnapshotV2(snapshot)) => {
+                            match engine.receive_snapshot(workspace, &snapshot) {
+                                Ok(crate::engine::Read::NeedsKey) => continue,
+                                Ok(crate::engine::Read::Imported) => {
+                                    changes
+                                        .documents
+                                        .insert((workspace, snapshot.tbs.header.resource));
+                                    crate::engine::Unread::No
+                                }
+                                Ok(crate::engine::Read::Unchanged) => crate::engine::Unread::No,
+                                Err(Error::Store(error)) => return Err(Error::Store(error)),
+                                Err(_) => crate::engine::Unread::Unreadable,
+                            }
+                        }
+                        Ok(AnyObject::UpdateBatch(batch)) => {
+                            if engine.defer_update(workspace, position as u64, &batch) {
                                 changes
                                     .documents
                                     .insert((workspace, batch.tbs.header.resource));
                                 crate::engine::Unread::No
+                            } else {
+                                match engine.receive_legacy_update_batch(workspace, &batch) {
+                                    Ok(crate::engine::Read::NeedsKey) => continue,
+                                    Ok(crate::engine::Read::Imported) => {
+                                        changes
+                                            .documents
+                                            .insert((workspace, batch.tbs.header.resource));
+                                        crate::engine::Unread::No
+                                    }
+                                    Ok(crate::engine::Read::Unchanged) => crate::engine::Unread::No,
+                                    Err(Error::Store(error)) => return Err(Error::Store(error)),
+                                    Err(_) => crate::engine::Unread::Unreadable,
+                                }
                             }
-                            Ok(crate::engine::Read::Unchanged) => crate::engine::Unread::No,
-                            Err(Error::Store(error)) => return Err(Error::Store(error)),
-                            Err(_) => crate::engine::Unread::Unreadable,
                         }
-                    }
-                    _ => crate::engine::Unread::No,
-                };
-                engine.store().connection().execute(
-                    "UPDATE objects SET unread = ?1,
-                       reason = CASE WHEN ?1 = 2 THEN 'unreadable' ELSE reason END
-                     WHERE scope_kind = 1 AND scope_id = ?2 AND position = ?3",
-                    params![unread as i64, workspace.0.to_vec(), position],
-                )?;
-            }
-            Ok(())
+                        Ok(AnyObject::UpdateBatchV2(batch)) => {
+                            if engine.defer_update_v2(workspace, position as u64, &batch) {
+                                changes
+                                    .documents
+                                    .insert((workspace, batch.tbs.header.resource));
+                                crate::engine::Unread::No
+                            } else {
+                                match engine.receive_update_batch(workspace, &batch) {
+                                    Ok(crate::engine::Read::NeedsKey) => continue,
+                                    Ok(crate::engine::Read::Imported) => {
+                                        changes
+                                            .documents
+                                            .insert((workspace, batch.tbs.header.resource));
+                                        crate::engine::Unread::No
+                                    }
+                                    Ok(crate::engine::Read::Unchanged) => crate::engine::Unread::No,
+                                    Err(Error::Store(error)) => return Err(Error::Store(error)),
+                                    Err(_) => crate::engine::Unread::Unreadable,
+                                }
+                            }
+                        }
+                        _ => crate::engine::Unread::No,
+                    };
+                    engine.store().connection().execute(
+                        "UPDATE objects SET unread = ?1,
+                           reason = CASE WHEN ?1 = 2 THEN 'unreadable' ELSE reason END
+                         WHERE scope_kind = 1 AND scope_id = ?2 AND position = ?3",
+                        params![unread as i64, workspace.0.to_vec(), position],
+                    )?;
+                }
+                engine.read_all_set_aside()?;
+                Ok(())
+            })();
+            engine.deferred = saved_deferred;
+            result
         })
     }
 

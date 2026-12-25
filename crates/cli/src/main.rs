@@ -979,6 +979,9 @@ fn watch_workspace(
     loop {
         std::thread::sleep(interval);
         if let Err(err) = online.sync() {
+            if err.kind == ErrorKind::SignedOut {
+                return Err(err);
+            }
             eprintln!("refmd: sync warning: {err}");
             continue;
         }

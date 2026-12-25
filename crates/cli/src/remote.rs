@@ -68,6 +68,23 @@ impl Remote for Offline {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TerminalStatus {
+    SignedOut,
+    Revoked,
+}
+
+impl TerminalStatus {
+    fn into_error(self) -> CliError {
+        match self {
+            Self::SignedOut => CliError::signed_out("the sign-in has expired; run `refmd login`"),
+            Self::Revoked => CliError::signed_out(
+                "this device was removed from the account; run `refmd logout --force` and `refmd login`",
+            ),
+        }
+    }
+}
+
 /// A signed-in session, synchronizing in the background.
 pub struct Online {
     session: Session,
@@ -75,6 +92,7 @@ pub struct Online {
     /// The session has caught up since its connection (re)started.
     caught_up: bool,
     last_error: Option<String>,
+    terminal: Option<TerminalStatus>,
     timeout: Duration,
 }
 
@@ -88,6 +106,7 @@ impl Online {
             events,
             caught_up: false,
             last_error: None,
+            terminal: None,
             timeout,
         })
     }
@@ -109,6 +128,9 @@ impl Online {
     ) -> Result<(), CliError> {
         let deadline = Instant::now() + timeout;
         loop {
+            if let Some(terminal) = self.terminal {
+                return Err(terminal.into_error());
+            }
             if self.session.is_full_device() || self.session.is_restricted_device() {
                 return Ok(());
             }
@@ -129,14 +151,14 @@ impl Online {
                     }
                 }
                 Ok(Some(SessionEvent::Status(SyncStatus::SignedOut))) => {
-                    return Err(CliError::signed_out(
-                        "the sign-in has expired; run `refmd login`",
-                    ));
+                    let terminal = TerminalStatus::SignedOut;
+                    self.terminal = Some(terminal);
+                    return Err(terminal.into_error());
                 }
                 Ok(Some(SessionEvent::Status(SyncStatus::Revoked))) => {
-                    return Err(CliError::signed_out(
-                        "this device was removed from the account; run `refmd logout --force` and `refmd login`",
-                    ));
+                    let terminal = TerminalStatus::Revoked;
+                    self.terminal = Some(terminal);
+                    return Err(terminal.into_error());
                 }
                 Ok(Some(SessionEvent::Status(SyncStatus::Offline(reason)))) => {
                     self.last_error = Some(reason);
@@ -150,6 +172,9 @@ impl Online {
 
     /// Processes the session's events for up to `wait`.
     pub fn pump(&mut self, wait: Duration) -> Result<(), CliError> {
+        if let Some(terminal) = self.terminal {
+            return Err(terminal.into_error());
+        }
         let deadline = Instant::now() + wait;
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
@@ -163,14 +188,14 @@ impl Online {
                     self.last_error = Some(reason);
                 }
                 Ok(Some(SessionEvent::Status(SyncStatus::SignedOut))) => {
-                    return Err(CliError::signed_out(
-                        "the sign-in has expired; run `refmd login`",
-                    ));
+                    let terminal = TerminalStatus::SignedOut;
+                    self.terminal = Some(terminal);
+                    return Err(terminal.into_error());
                 }
                 Ok(Some(SessionEvent::Status(SyncStatus::Revoked))) => {
-                    return Err(CliError::signed_out(
-                        "this device was removed from the account; run `refmd logout --force` and `refmd login`",
-                    ));
+                    let terminal = TerminalStatus::Revoked;
+                    self.terminal = Some(terminal);
+                    return Err(terminal.into_error());
                 }
                 Ok(Some(_)) => {}
                 Ok(None) => return Err(CliError::failure("the session stopped")),
@@ -212,6 +237,14 @@ impl Remote for Online {
                     self.caught_up = false;
                     self.last_error = Some(reason);
                 }
+                SessionEvent::Status(SyncStatus::SignedOut) => {
+                    self.caught_up = false;
+                    self.terminal = Some(TerminalStatus::SignedOut);
+                }
+                SessionEvent::Status(SyncStatus::Revoked) => {
+                    self.caught_up = false;
+                    self.terminal = Some(TerminalStatus::Revoked);
+                }
                 SessionEvent::CaughtUp => self.caught_up = true,
                 _ => {}
             }
@@ -219,6 +252,9 @@ impl Remote for Online {
     }
 
     fn sync(&mut self) -> Result<Vec<String>, CliError> {
+        if let Some(terminal) = self.terminal {
+            return Err(terminal.into_error());
+        }
         self.session.changed();
         let deadline = Instant::now() + self.timeout;
         let mut warnings = Vec::new();
@@ -276,14 +312,16 @@ impl Remote for Online {
                         self.last_error = Some(reason);
                     }
                     SyncStatus::SignedOut => {
-                        return Err(CliError::signed_out(
-                            "the sign-in has expired; run `refmd login`",
-                        ));
+                        let terminal = TerminalStatus::SignedOut;
+                        self.caught_up = false;
+                        self.terminal = Some(terminal);
+                        return Err(terminal.into_error());
                     }
                     SyncStatus::Revoked => {
-                        return Err(CliError::signed_out(
-                            "this device was removed from the account; run `refmd logout --force` and `refmd login`",
-                        ));
+                        let terminal = TerminalStatus::Revoked;
+                        self.caught_up = false;
+                        self.terminal = Some(terminal);
+                        return Err(terminal.into_error());
                     }
                 },
                 // Every joined scope has caught up and the outbox was sent;
@@ -307,5 +345,122 @@ impl Remote for Online {
                 Err(_) => {}
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write as _;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use refmd_engine::keystore::MemoryKeyStorage;
+    use refmd_engine::session::{Paths, Profile, Server, SessionOptions, auth, resume};
+    use refmd_engine::store::{DatabaseKey, Store};
+
+    use super::{Online, Remote};
+    use crate::error::ErrorKind;
+
+    #[test]
+    fn refresh_latches_signed_out_so_subsequent_sync_and_pump_fail_fast() {
+        let dir = tempfile::tempdir().unwrap();
+        let keys = Arc::new(MemoryKeyStorage::default());
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let token_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let srv_hits = token_hits.clone();
+        std::thread::spawn(move || {
+            for socket in listener.incoming() {
+                let Ok(mut socket) = socket else { return };
+                use std::io::Read as _;
+                let mut buf = [0u8; 4096];
+                let n = socket.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let (status, body) = if req.starts_with("POST /oauth/token") {
+                    srv_hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    ("400 Bad Request", r#"{"error":"invalid_grant"}"#)
+                } else {
+                    ("200 OK", r#"{"retention":{}}"#)
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(resp.as_bytes());
+            }
+        });
+
+        let server = Server::parse(&format!("http://127.0.0.1:{port}")).unwrap();
+        let paths = Paths::at(dir.path());
+        let opts = SessionOptions {
+            paths: paths.clone(),
+            keys: keys.clone(),
+            client: auth::CLI_CLIENT,
+        };
+
+        // Seed an encrypted account store with a refresh token + DPoP key.
+        let mut mem_engine = refmd_engine::Engine::open(
+            Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap(),
+        )
+        .unwrap();
+        let created = mem_engine.create_account(1).unwrap();
+        let account = created.account;
+        let db_path = paths.database(&server, &account);
+        std::fs::create_dir_all(db_path.parent().unwrap()).unwrap();
+        let db_key =
+            refmd_engine::keystore::load_or_create(&*keys, &Paths::key_name(&server, &account))
+                .unwrap();
+        mem_engine.store().export(&db_path, &db_key).unwrap();
+        drop(mem_engine);
+        {
+            let store = Store::open(&db_path, &db_key).unwrap();
+            let dpop = refmd_engine::session::dpop::DpopKey::generate(
+                refmd_engine::session::dpop::DpopAlg::MlDsa87,
+            )
+            .unwrap();
+            store
+                .connection()
+                .execute(
+                    "INSERT INTO secrets (name, value) VALUES ('oauth.refresh-token', ?1), ('oauth.dpop-key', ?2)",
+                    (&b"revoked-token"[..], dpop.encode_secret().as_slice()),
+                )
+                .unwrap();
+        }
+        let profile = Profile {
+            server: server.origin(),
+            account,
+        };
+        paths.remember(&profile).unwrap();
+
+        // Give `Online` a long 5s timeout so an unlatched `sync()` would hang for 5s.
+        let session = resume(opts, &profile).unwrap();
+        let mut online = Online::new(session, Duration::from_secs(5)).unwrap();
+
+        // Wait briefly for the background session to emit `SyncStatus::SignedOut`,
+        // then call `refresh()` (as `refmd mcp` does before every request).
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while token_hits.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        online.refresh();
+
+        // Both `sync()` and `pump()` must now fail fast (< 100ms, NOT 5s!) with
+        // `ErrorKind::SignedOut` and 0 additional `/oauth/token` hits!
+        let hits_before = token_hits.load(std::sync::atomic::Ordering::SeqCst);
+        let started = Instant::now();
+        let err1 = online.sync().unwrap_err();
+        assert_eq!(err1.kind, ErrorKind::SignedOut);
+        let err2 = online.pump(Duration::from_secs(5)).unwrap_err();
+        assert_eq!(err2.kind, ErrorKind::SignedOut);
+        assert!(
+            started.elapsed() < Duration::from_millis(250),
+            "latched SignedOut must fail fast without waiting for timeout"
+        );
+        assert_eq!(
+            token_hits.load(std::sync::atomic::Ordering::SeqCst),
+            hits_before
+        );
     }
 }

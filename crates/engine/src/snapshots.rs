@@ -7,7 +7,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use refmd_protocol::acceptance::covers;
 use refmd_protocol::authorization::Permission;
 use refmd_protocol::content::{Coverage, Snapshot, UpdateBatch};
-use refmd_protocol::federation::{ContentHeaderV2, SnapshotV2, open_snapshot_v2, seal_snapshot_v2};
+use refmd_protocol::federation::{
+    ContentHeaderV2, SnapshotV2, UpdateBatchV2, open_snapshot_v2, seal_snapshot_v2,
+};
 use refmd_protocol::keys::crdt_peer;
 use refmd_protocol::sync::{AnyObject, Object, ObjectType, Submission};
 use refmd_protocol::wire::label::aead;
@@ -30,36 +32,63 @@ const BYTES: u64 = 256 * 1024;
 /// yet or at least this many of them would be skipped.
 const DEFER_AT_LEAST: usize = 20;
 
+/// Whether a v2 snapshot covers a v2 content header.
+fn covers_v2(snapshot: &SnapshotV2, header: &ContentHeaderV2) -> bool {
+    header.workspace == snapshot.tbs.header.workspace
+        && header.resource == snapshot.tbs.header.resource
+        && snapshot.tbs.covers.iter().any(|coverage| {
+            coverage.sender_certificate == header.signer.certificate
+                && header.sequence <= coverage.last_sequence
+        })
+}
+
 /// The update batches of one resource set aside while a batch of objects is
 /// taken in, for a snapshot later in it.
 #[derive(Default)]
 pub(crate) struct Deferred {
-    /// The position of the last snapshot of each resource in the batch.
+    /// The position of the last legacy v1 snapshot of each resource in the batch.
     pub snapshots: BTreeMap<(Id, Id), u64>,
-    /// The update batches set aside, with their positions.
+    /// The legacy v1 update batches set aside, with their positions.
     pub batches: BTreeMap<(Id, Id), Vec<(u64, UpdateBatch)>>,
+    /// The position of the last v2 snapshot of each resource in the batch.
+    pub snapshots_v2: BTreeMap<(Id, Id), u64>,
+    /// The v2 update batches set aside, with their positions.
+    pub batches_v2: BTreeMap<(Id, Id), Vec<(u64, UpdateBatchV2)>>,
 }
 
 impl Engine {
     /// Decides, before a batch of objects of `workspace` is evaluated, for
     /// which resources the update batches that a later snapshot covers are
-    /// set aside.
+    /// set aside (for both legacy v1 and v2 content objects).
+    #[allow(clippy::type_complexity)]
     pub(crate) fn plan_deferral(
         &self,
         workspace: Id,
         objects: &[refmd_protocol::sync::StoredObject],
-    ) -> Result<BTreeMap<(Id, Id), u64>, Error> {
+    ) -> Result<(BTreeMap<(Id, Id), u64>, BTreeMap<(Id, Id), u64>), Error> {
         const SNAPSHOT: u16 = ObjectType::Snapshot.value();
         const UPDATE_BATCH: u16 = ObjectType::UpdateBatch.value();
+        const SNAPSHOT_V2: u16 = ObjectType::SnapshotV2.value();
+        const UPDATE_BATCH_V2: u16 = ObjectType::UpdateBatchV2.value();
+
         let mut last_snapshot: BTreeMap<Id, (u64, Snapshot)> = BTreeMap::new();
+        let mut last_snapshot_v2: BTreeMap<Id, (u64, SnapshotV2)> = BTreeMap::new();
         for stored in objects {
-            if stored.object.object_type.value() != SNAPSHOT {
-                continue;
-            }
-            if let Ok(AnyObject::Snapshot(snapshot)) = stored.object.parse() {
-                last_snapshot.insert(snapshot.tbs.header.resource, (stored.position, snapshot));
+            let kind = stored.object.object_type.value();
+            if kind == SNAPSHOT {
+                if let Ok(AnyObject::Snapshot(snapshot)) = stored.object.parse()
+                    && snapshot.tbs.header.workspace == workspace
+                {
+                    last_snapshot.insert(snapshot.tbs.header.resource, (stored.position, snapshot));
+                }
+            } else if kind == SNAPSHOT_V2
+                && let Ok(AnyObject::SnapshotV2(snapshot)) = stored.object.parse()
+                && snapshot.tbs.header.workspace == workspace
+            {
+                last_snapshot_v2.insert(snapshot.tbs.header.resource, (stored.position, snapshot));
             }
         }
+
         let mut plan = BTreeMap::new();
         for (resource, (position, snapshot)) in last_snapshot {
             let covered = objects
@@ -82,11 +111,35 @@ impl Engine {
                 plan.insert((workspace, resource), position);
             }
         }
-        Ok(plan)
+
+        let mut plan_v2 = BTreeMap::new();
+        for (resource, (position, snapshot)) in last_snapshot_v2 {
+            let covered = objects
+                .iter()
+                .filter(|stored| {
+                    stored.position < position
+                        && stored.object.object_type.value() == UPDATE_BATCH_V2
+                })
+                .filter(|stored| match stored.object.parse() {
+                    Ok(AnyObject::UpdateBatchV2(batch)) => {
+                        batch.tbs.header.resource == resource
+                            && covers_v2(&snapshot, &batch.tbs.header)
+                    }
+                    _ => false,
+                })
+                .count();
+            if covered > 0
+                && (covered >= DEFER_AT_LEAST
+                    || !document::is_stored(self.store().connection(), workspace, resource)?)
+            {
+                plan_v2.insert((workspace, resource), position);
+            }
+        }
+        Ok((plan, plan_v2))
     }
 
-    /// Sets an accepted update batch aside if a later snapshot of the batch
-    /// being taken in may cover it. Returns whether it did.
+    /// Sets an accepted legacy v1 update batch aside if a later snapshot of
+    /// the batch being taken in may cover it. Returns whether it did.
     pub(crate) fn defer_update(
         &mut self,
         workspace: Id,
@@ -107,13 +160,52 @@ impl Engine {
         }
     }
 
+    /// Sets an accepted v2 update batch aside if a later `SnapshotV2` of the
+    /// batch being taken in may cover it. Returns whether it did.
+    pub(crate) fn defer_update_v2(
+        &mut self,
+        workspace: Id,
+        position: u64,
+        batch: &UpdateBatchV2,
+    ) -> bool {
+        let key = (workspace, batch.tbs.header.resource);
+        match self.deferred.snapshots_v2.get(&key) {
+            Some(snapshot) if position < *snapshot => {
+                self.deferred
+                    .batches_v2
+                    .entry(key)
+                    .or_default()
+                    .push((position, batch.clone()));
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Takes in an accepted snapshot of another sender: its state is merged
-    /// into the document.
+    /// into the document, and any v2 update batches set aside for it are read
+    /// unless this snapshot was successfully decrypted and imported and covers
+    /// them.
     pub(crate) fn receive_snapshot(
         &mut self,
         workspace: Id,
         snapshot: &SnapshotV2,
     ) -> Result<Read, Error> {
+        let header = &snapshot.tbs.header;
+        let target = (workspace, header.resource);
+        let result = self.import_snapshot_v2(workspace, snapshot);
+        let set_aside = self.deferred.batches_v2.remove(&target).unwrap_or_default();
+        let imported = matches!(result, Ok(Read::Imported) | Ok(Read::Unchanged));
+        for (position, batch) in set_aside {
+            if imported && covers_v2(snapshot, &batch.tbs.header) {
+                continue;
+            }
+            self.read_set_aside_v2(workspace, position, &batch)?;
+        }
+        result
+    }
+
+    fn import_snapshot_v2(&mut self, workspace: Id, snapshot: &SnapshotV2) -> Result<Read, Error> {
         let header = &snapshot.tbs.header;
         let Some(own_certificate) = self.own_certificate()? else {
             return Ok(Read::NeedsKey);
@@ -133,6 +225,14 @@ impl Engine {
             return Ok(Read::NeedsKey);
         };
         let plaintext = open_snapshot_v2(snapshot, &signing_key, &key)?;
+        let meta = loro::LoroDoc::decode_import_blob_meta(&plaintext, true)
+            .map_err(|_| Error::Internal("snapshot"))?;
+        if !matches!(
+            meta.mode,
+            loro::EncodedBlobMode::Snapshot | loro::EncodedBlobMode::ShallowSnapshot
+        ) {
+            return Err(Error::Internal("snapshot"));
+        }
         let mut doc = self.take_document(workspace, header.resource, &own_certificate)?;
         let imported = doc.import_state(&plaintext);
         self.put_document(
@@ -240,6 +340,30 @@ impl Engine {
         Ok(())
     }
 
+    /// Reads a v2 update batch that was set aside, and records the result.
+    fn read_set_aside_v2(
+        &mut self,
+        workspace: Id,
+        position: u64,
+        batch: &UpdateBatchV2,
+    ) -> Result<(), Error> {
+        let unread = match self.receive_update_batch(workspace, batch) {
+            Ok(Read::NeedsKey) => Unread::NeedsKey,
+            Ok(_) => Unread::No,
+            Err(Error::Store(error)) => return Err(Error::Store(error)),
+            Err(_) => Unread::Unreadable,
+        };
+        if unread != Unread::No {
+            self.store().connection().execute(
+                "UPDATE objects SET unread = ?1,
+                   reason = CASE WHEN ?1 = 2 THEN 'unreadable' ELSE reason END
+                 WHERE scope_kind = 1 AND scope_id = ?2 AND position = ?3",
+                params![unread as i64, workspace.0.to_vec(), position as i64],
+            )?;
+        }
+        Ok(())
+    }
+
     /// Reads the update batches still set aside at the end of a batch of
     /// objects, whose snapshot was not accepted.
     pub(crate) fn read_all_set_aside(&mut self) -> Result<(), Error> {
@@ -247,6 +371,12 @@ impl Engine {
         for ((workspace, _), batches) in set_aside {
             for (position, batch) in batches {
                 self.read_set_aside(workspace, position, &batch)?;
+            }
+        }
+        let set_aside_v2 = std::mem::take(&mut self.deferred.batches_v2);
+        for ((workspace, _), batches) in set_aside_v2 {
+            for (position, batch) in batches {
+                self.read_set_aside_v2(workspace, position, &batch)?;
             }
         }
         Ok(())
@@ -282,6 +412,7 @@ impl Engine {
             .permissions(workspace)
             .is_some_and(|permissions| permissions.contains(Permission::Edit))
         {
+            self.healing_snapshots.remove(&(workspace, resource));
             return Ok(false);
         }
         // Changes of this device still to be sent would be in the state but
@@ -291,6 +422,7 @@ impl Engine {
         }
         let connection = self.store().connection();
         if !document::is_stored(connection, workspace, resource)? {
+            self.healing_snapshots.remove(&(workspace, resource));
             return Ok(false);
         }
         let key = params![
@@ -313,17 +445,20 @@ impl Engine {
             key,
             |row| Ok((row.get::<_, i64>(0)? as u64, row.get::<_, i64>(1)? as u64)),
         )?;
+        let healing = self.healing_snapshots.contains(&(workspace, resource));
         let spread = crdt_peer(resource, &own_certificate) % SPREAD;
-        if batches < BATCHES + spread && bytes < BYTES {
+        if !healing && batches < BATCHES + spread && bytes < BYTES {
             return Ok(false);
         }
         let Some(covers) = self.coverage(workspace, resource, &own_certificate)? else {
             return Ok(false);
         };
         let Some(view) = self.workspace(&workspace) else {
+            self.healing_snapshots.remove(&(workspace, resource));
             return Ok(false);
         };
         if !view.is_v2() {
+            self.healing_snapshots.remove(&(workspace, resource));
             return Ok(false);
         }
         let Some(rk_id) = view.active_resource_key_ids(&resource).into_iter().next() else {
@@ -348,6 +483,7 @@ impl Engine {
             .saturating_add(covers.len().saturating_mul(64))
             .saturating_add(32 * 1024);
         if estimated_wire_bytes > refmd_protocol::wire::codec::MAX_STRUCTURE_SIZE {
+            self.healing_snapshots.remove(&(workspace, resource));
             return Ok(false);
         }
         self.store_mut()
@@ -379,6 +515,7 @@ impl Engine {
                 )?;
                 Ok(())
             })?;
+        self.healing_snapshots.remove(&(workspace, resource));
         Ok(true)
     }
 

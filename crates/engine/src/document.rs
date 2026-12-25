@@ -29,6 +29,13 @@ pub struct Document {
     sent: VersionVector,
     /// What the local store holds of the document, once it holds it.
     stored: Option<Stored>,
+    /// Set when reconciling pre-cut offline divergence so the engine emits a
+    /// healing shallow `SnapshotV2` once the outbox clears.
+    pub(crate) needs_healing_snapshot: bool,
+    /// Set when `import_state` replaces `doc` with a `ShallowSnapshot`, so
+    /// `document::save` rewrites `document_states` and clears `document_updates`
+    /// instead of appending a delta across a moved shallow cut.
+    adopted_shallow: bool,
 }
 
 /// The stored form of a document (storage, section 4.3): a snapshot of its
@@ -57,6 +64,13 @@ struct Meta {
 /// state is rewritten as one snapshot.
 const COMPACT_UPDATES: u32 = 128;
 const COMPACT_BYTES: usize = 256 * 1024;
+
+/// How many recent changes/operations a `KIND_PLUGIN_DATA` shallow snapshot
+/// retains so concurrent online peers can merge incremental `UpdateBatchV2`s
+/// without hitting the shallow cut, and the maximum serialized snapshot size
+/// before falling back to a tip-only shallow cut.
+const PLUGIN_DATA_TAIL_CHANGES: usize = 8;
+const PLUGIN_DATA_MAX_SNAPSHOT_BYTES: usize = 1024 * 1024;
 
 /// The container names of a document's collaborative state.
 const META: &str = "meta";
@@ -97,6 +111,46 @@ pub fn sanitize_attachment_name(name: &str) -> String {
 
 pub use refmd_model::splice;
 
+fn doc_from_snapshot(state: &[u8], peer: u64) -> Result<LoroDoc, Error> {
+    let doc = LoroDoc::from_snapshot(state).map_err(|_| Error::Internal("document state"))?;
+    doc.set_peer_id(peer)
+        .map_err(|_| Error::Internal("peer id"))?;
+    doc.set_record_timestamp(true);
+    doc.set_change_merge_interval(120);
+    Ok(doc)
+}
+
+/// Reads the explicitly stored `meta["type"]` string of `doc`, without
+/// defaulting unset metadata to `KIND_MARKDOWN`.
+fn explicit_kind(doc: &LoroDoc) -> Option<String> {
+    match doc.get_map(META).get("type") {
+        Some(loro::ValueOrContainer::Value(LoroValue::String(kind))) => Some(kind.to_string()),
+        _ => None,
+    }
+}
+
+fn status_has_foreign(status: &loro::ImportStatus, peer: u64) -> bool {
+    status.success.iter().any(|(other, _)| *other != peer)
+        || status
+            .pending
+            .as_ref()
+            .is_some_and(|pending| pending.iter().any(|(other, _)| *other != peer))
+}
+
+/// Verifies on an empty `LoroDoc` (with no pre-existing `pending_changes` that
+/// could unpark into `status.success`) that `update` itself contains only
+/// operations of `peer`.
+fn check_update_sole_peer(update: &[u8], peer: u64) -> Result<(), Error> {
+    let probe = LoroDoc::new();
+    let status = probe
+        .import(update)
+        .map_err(|_| Error::Internal("import"))?;
+    if status_has_foreign(&status, peer) {
+        return Err(Error::Internal("update with operations of another peer"));
+    }
+    Ok(())
+}
+
 impl Document {
     pub(crate) fn new(peer: u64) -> Result<Self, Error> {
         let doc = LoroDoc::new();
@@ -111,6 +165,8 @@ impl Document {
             peer,
             sent: VersionVector::default(),
             stored: None,
+            needs_healing_snapshot: false,
+            adopted_shallow: false,
         })
     }
 
@@ -130,6 +186,8 @@ impl Document {
             peer,
             sent,
             stored: None,
+            needs_healing_snapshot: false,
+            adopted_shallow: false,
         };
         document.stored = Some(Stored {
             version: document.doc.oplog_vv(),
@@ -139,6 +197,16 @@ impl Document {
             meta: document.meta(),
         });
         Ok(document)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_shallow(&self) -> bool {
+        self.doc.is_shallow()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_pending_updates(&self) -> bool {
+        self.doc.export_pending_updates().ok().flatten().is_some()
     }
 
     fn meta(&self) -> Meta {
@@ -485,34 +553,52 @@ impl Document {
     }
 
     pub(crate) fn snapshot(&self) -> Result<Vec<u8>, Error> {
+        if self.kind() == KIND_PLUGIN_DATA {
+            let tip = self.doc.oplog_frontiers();
+            let ids: Vec<loro::ID> = tip.iter().collect();
+            let shallow_vv = self.doc.shallow_since_vv();
+            let mut remaining = PLUGIN_DATA_TAIL_CHANGES;
+            let mut target: Option<loro::ID> = None;
+            if !ids.is_empty() {
+                let _ = self.doc.travel_change_ancestors(&ids, &mut |change| {
+                    let floor = shallow_vv.get(&change.id.peer).copied().unwrap_or(0);
+                    let first = change.id.counter.max(floor);
+                    let last = change.id.counter + change.len as i32 - 1;
+                    if last >= first {
+                        let avail = (last - first + 1) as usize;
+                        if avail >= remaining {
+                            let counter = last - (remaining - 1) as i32;
+                            target = Some(loro::ID::new(change.id.peer, counter));
+                            return std::ops::ControlFlow::Break(());
+                        }
+                        target = Some(loro::ID::new(change.id.peer, first));
+                        remaining -= avail;
+                    }
+                    std::ops::ControlFlow::Continue(())
+                });
+            }
+            let f_target = match target {
+                Some(id) => loro::Frontiers::from_id(id),
+                None => tip.clone(),
+            };
+            let mut bytes = self
+                .doc
+                .export(ExportMode::shallow_snapshot(&f_target))
+                .map_err(|_| Error::Internal("snapshot"))?;
+            if bytes.len() > PLUGIN_DATA_MAX_SNAPSHOT_BYTES {
+                bytes = self
+                    .doc
+                    .export(ExportMode::shallow_snapshot(&tip))
+                    .map_err(|_| Error::Internal("snapshot"))?;
+            }
+            return Ok(bytes);
+        }
         self.doc
             .export(ExportMode::Snapshot)
             .map_err(|_| Error::Internal("snapshot"))
     }
 
-    /// Imports an update after checking that it contains only operations of
-    /// `peer` (key hierarchy, section 6.3).
-    pub(crate) fn import_from(&mut self, update: &[u8], peer: u64) -> Result<bool, Error> {
-        let Ok(meta) = LoroDoc::decode_import_blob_meta(update, true) else {
-            return Ok(false);
-        };
-        if !matches!(meta.mode, loro::EncodedBlobMode::Updates)
-            || meta.partial_end_vv.iter().any(|(other, _)| *other != peer)
-        {
-            return Ok(false);
-        }
-        let status = self
-            .doc
-            .import(update)
-            .map_err(|_| Error::Internal("import"))?;
-        let foreign = status.success.iter().any(|(other, _)| *other != peer)
-            || status
-                .pending
-                .as_ref()
-                .is_some_and(|pending| pending.iter().any(|(other, _)| *other != peer));
-        if foreign {
-            return Err(Error::Internal("update with operations of another peer"));
-        }
+    fn refresh_sent_after_import(&mut self) {
         // Other peers' operations are never sent by this device.
         let own = self.sent.get(&self.peer).copied();
         self.sent = self.doc.oplog_vv();
@@ -524,6 +610,226 @@ impl Document {
                 self.sent.remove(&self.peer);
             }
         }
+    }
+
+    fn apply_plugin_entries(
+        &self,
+        entries: &std::collections::BTreeMap<String, String>,
+    ) -> Result<(), Error> {
+        let current = self.all_plugin_data();
+        let map = self.doc.get_map(PLUGINS);
+        for key in current.keys() {
+            if !entries.contains_key(key) {
+                map.delete(key)
+                    .map_err(|_| Error::Internal("plugin data"))?;
+            }
+        }
+        for (key, value) in entries {
+            if current.get(key) != Some(value) {
+                map.insert(key, value.as_str())
+                    .map_err(|_| Error::Internal("plugin data"))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn configure_doc(&self, doc: &LoroDoc) -> Result<(), Error> {
+        doc.set_peer_id(self.peer)
+            .map_err(|_| Error::Internal("peer id"))?;
+        doc.set_record_timestamp(true);
+        doc.set_change_merge_interval(120);
+        Ok(())
+    }
+
+    /// Forks `self.doc` while preserving its local configuration and any
+    /// out-of-order updates currently parked in `pending_changes` (`LoroDoc::fork`
+    /// alone omits `pending_changes`). Never calls `fork_at`, so it works on
+    /// both shallow and full-history documents.
+    pub(crate) fn clone_doc(&self) -> Result<LoroDoc, Error> {
+        let candidate = self.doc.fork();
+        self.configure_doc(&candidate)?;
+        if let Some(pending) = self
+            .doc
+            .export_pending_updates()
+            .map_err(|_| Error::Internal("pending updates"))?
+        {
+            candidate
+                .import(&pending)
+                .map_err(|_| Error::Internal("pending updates"))?;
+        }
+        Ok(candidate)
+    }
+
+    /// Forks `self.doc` without any parked `pending_changes`. Uses `fork()` on
+    /// shallow documents (where `fork_at` is unsupported) and `fork_at` when
+    /// `frontiers` is supplied on a full-history document.
+    fn fork_without_pending(&self, frontiers: Option<&loro::Frontiers>) -> Result<LoroDoc, Error> {
+        let restored = if self.doc.is_shallow() {
+            self.doc.fork()
+        } else if let Some(frontiers) = frontiers {
+            if frontiers.is_empty() {
+                LoroDoc::new()
+            } else {
+                self.doc
+                    .fork_at(frontiers)
+                    .map_err(|_| Error::Internal("rollback"))?
+            }
+        } else {
+            self.doc.fork()
+        };
+        self.configure_doc(&restored)?;
+        Ok(restored)
+    }
+
+    /// Rolls a non-shallow `self.doc` back to `frontiers` and restores any
+    /// pre-existing `pending_changes`. Shallow code paths never mutate
+    /// `self.doc` in-place before validation because `LoroDoc::fork_at` is not
+    /// supported on shallow documents.
+    fn rollback_to(
+        &mut self,
+        frontiers: &loro::Frontiers,
+        prev_pending: Option<&[u8]>,
+    ) -> Result<(), Error> {
+        debug_assert!(!self.doc.is_shallow());
+        let restored = self.fork_without_pending(Some(frontiers))?;
+        self.doc = restored;
+        if let Some(pending) = prev_pending {
+            self.doc
+                .import(pending)
+                .map_err(|_| Error::Internal("pending updates"))?;
+        }
+        Ok(())
+    }
+
+    /// Imports an update after checking that it contains only operations of
+    /// `peer` (key hierarchy, section 6.3) and never mutates the resource's
+    /// `KIND_PLUGIN_DATA` vs non-`KIND_PLUGIN_DATA` classification.
+    pub(crate) fn import_from(&mut self, update: &[u8], peer: u64) -> Result<bool, Error> {
+        let Ok(meta) = LoroDoc::decode_import_blob_meta(update, true) else {
+            return Ok(false);
+        };
+        if !matches!(meta.mode, loro::EncodedBlobMode::Updates)
+            || meta.partial_end_vv.iter().any(|(other, _)| *other != peer)
+        {
+            return Ok(false);
+        }
+        let before_vv = self.doc.oplog_vv();
+        let local_explicit = explicit_kind(&self.doc);
+        let uninitialized =
+            before_vv.is_empty() && !self.doc.is_shallow() && local_explicit.is_none();
+        let was_plugin_data =
+            self.doc.is_shallow() || local_explicit.as_deref() == Some(KIND_PLUGIN_DATA);
+        let prev_pending = self
+            .doc
+            .export_pending_updates()
+            .map_err(|_| Error::Internal("pending updates"))?;
+        if prev_pending.is_some() {
+            check_update_sole_peer(update, peer)?;
+        }
+
+        if was_plugin_data {
+            let candidate = self.clone_doc()?;
+            let status = match candidate.import(update) {
+                Ok(status) => status,
+                Err(loro::LoroError::ImportUpdatesThatDependsOnOutdatedVersion) => {
+                    if prev_pending.is_some() {
+                        let clean = self.fork_without_pending(None)?;
+                        return match clean.import(update) {
+                            Ok(clean_status) => {
+                                if status_has_foreign(&clean_status, peer) {
+                                    return Err(Error::Internal(
+                                        "update with operations of another peer",
+                                    ));
+                                }
+                                if explicit_kind(&clean).as_deref() != Some(KIND_PLUGIN_DATA) {
+                                    return Err(Error::Internal("plugin-data kind cannot change"));
+                                }
+                                self.doc = clean;
+                                self.refresh_sent_after_import();
+                                Ok(true)
+                            }
+                            Err(loro::LoroError::ImportUpdatesThatDependsOnOutdatedVersion) => {
+                                Ok(false)
+                            }
+                            Err(_) => Err(Error::Internal("import")),
+                        };
+                    }
+                    return Ok(false);
+                }
+                Err(_) => return Err(Error::Internal("import")),
+            };
+            if prev_pending.is_none() && status_has_foreign(&status, peer) {
+                return Err(Error::Internal("update with operations of another peer"));
+            }
+            if explicit_kind(&candidate).as_deref() != Some(KIND_PLUGIN_DATA) {
+                if prev_pending.is_some() {
+                    let clean = self.fork_without_pending(None)?;
+                    if let Ok(clean_status) = clean.import(update)
+                        && !status_has_foreign(&clean_status, peer)
+                        && !clean_status.success.is_empty()
+                        && clean_status.pending.is_none()
+                        && explicit_kind(&clean).as_deref() == Some(KIND_PLUGIN_DATA)
+                    {
+                        self.doc = clean;
+                        self.refresh_sent_after_import();
+                        return Ok(true);
+                    }
+                }
+                return Err(Error::Internal("plugin-data kind cannot change"));
+            }
+            self.doc = candidate;
+            self.refresh_sent_after_import();
+            return Ok(true);
+        }
+
+        let prev_frontiers = self.doc.oplog_frontiers();
+        let status = match self.doc.import(update) {
+            Ok(status) => status,
+            Err(loro::LoroError::ImportUpdatesThatDependsOnOutdatedVersion) => {
+                return Ok(false);
+            }
+            Err(_) => return Err(Error::Internal("import")),
+        };
+        if prev_pending.is_none() && status_has_foreign(&status, peer) {
+            self.rollback_to(&prev_frontiers, None)?;
+            return Err(Error::Internal("update with operations of another peer"));
+        }
+        if !uninitialized && explicit_kind(&self.doc).as_deref() == Some(KIND_PLUGIN_DATA) {
+            if prev_pending.is_some() {
+                let clean = self.fork_without_pending(Some(&prev_frontiers))?;
+                if let Ok(clean_status) = clean.import(update)
+                    && !status_has_foreign(&clean_status, peer)
+                    && !clean_status.success.is_empty()
+                    && clean_status.pending.is_none()
+                    && explicit_kind(&clean).as_deref() != Some(KIND_PLUGIN_DATA)
+                {
+                    self.doc = clean;
+                    self.refresh_sent_after_import();
+                    return Ok(true);
+                }
+            }
+            self.rollback_to(&prev_frontiers, prev_pending.as_deref())?;
+            return Err(Error::Internal(
+                "non-plugin-data document cannot become plugin-data",
+            ));
+        }
+        if uninitialized && prev_pending.is_some() && !status.success.is_empty() {
+            let clean = LoroDoc::new();
+            self.configure_doc(&clean)?;
+            if let Ok(clean_status) = clean.import(update)
+                && !status_has_foreign(&clean_status, peer)
+                && !clean_status.success.is_empty()
+                && clean_status.pending.is_none()
+            {
+                let clean_is_plugin = explicit_kind(&clean).as_deref() == Some(KIND_PLUGIN_DATA);
+                let merged_is_plugin =
+                    explicit_kind(&self.doc).as_deref() == Some(KIND_PLUGIN_DATA);
+                if clean_is_plugin != merged_is_plugin {
+                    self.doc = clean;
+                }
+            }
+        }
+        self.refresh_sent_after_import();
         Ok(true)
     }
 }
@@ -532,28 +838,276 @@ impl Document {
     /// Imports the state of a snapshot (key hierarchy, section 6.2). Its
     /// operations may be of any peer: the snapshot's signer, who holds
     /// `edit`, vouches for them.
+    ///
+    /// Shallow snapshots are strictly restricted to `KIND_PLUGIN_DATA`
+    /// resources so no editor peer can ever strip version history from user
+    /// Markdown, folder, or custom plugin documents.
     pub(crate) fn import_state(&mut self, state: &[u8]) -> Result<bool, Error> {
         let Ok(meta) = LoroDoc::decode_import_blob_meta(state, true) else {
             return Ok(false);
         };
-        if !matches!(meta.mode, loro::EncodedBlobMode::Snapshot) {
+        if !matches!(
+            meta.mode,
+            loro::EncodedBlobMode::Snapshot | loro::EncodedBlobMode::ShallowSnapshot
+        ) {
             return Ok(false);
         }
         let before = self.doc.oplog_vv();
-        self.doc
-            .import(state)
-            .map_err(|_| Error::Internal("import"))?;
-        let own = self.sent.get(&self.peer).copied();
-        self.sent = self.doc.oplog_vv();
-        match own {
-            Some(counter) => {
-                self.sent.insert(self.peer, counter);
-            }
-            None => {
-                self.sent.remove(&self.peer);
+        let was_shallow = self.doc.is_shallow();
+        let local_explicit_kind = explicit_kind(&self.doc);
+        let uninitialized = before.is_empty() && !was_shallow && local_explicit_kind.is_none();
+        let was_plugin_data =
+            was_shallow || local_explicit_kind.as_deref() == Some(KIND_PLUGIN_DATA);
+
+        let snap_doc = doc_from_snapshot(state, self.peer)?;
+        let snap_kind = explicit_kind(&snap_doc);
+        let snap_is_plugin_data = snap_kind.as_deref() == Some(KIND_PLUGIN_DATA);
+        let snap_is_shallow =
+            matches!(meta.mode, loro::EncodedBlobMode::ShallowSnapshot) || snap_doc.is_shallow();
+
+        if snap_is_shallow || was_shallow {
+            let local_allows_plugin_data =
+                local_explicit_kind.as_deref() == Some(KIND_PLUGIN_DATA) || uninitialized;
+            if !snap_is_plugin_data || !local_allows_plugin_data {
+                return Err(Error::Internal(
+                    "shallow snapshot on non-plugin-data document",
+                ));
             }
         }
-        Ok(self.doc.oplog_vv() != before)
+
+        if !uninitialized && was_plugin_data != snap_is_plugin_data {
+            return Err(Error::Internal("snapshot kind mismatch"));
+        }
+
+        if matches!(meta.mode, loro::EncodedBlobMode::Snapshot) {
+            let prev_pending = self
+                .doc
+                .export_pending_updates()
+                .map_err(|_| Error::Internal("pending updates"))?;
+            if was_shallow {
+                let candidate = self.clone_doc()?;
+                match candidate.import(state) {
+                    Ok(_) => {
+                        if explicit_kind(&candidate).as_deref() != Some(KIND_PLUGIN_DATA) {
+                            if prev_pending.is_some() {
+                                let clean = self.fork_without_pending(None)?;
+                                if clean.import(state).is_ok()
+                                    && explicit_kind(&clean).as_deref() == Some(KIND_PLUGIN_DATA)
+                                {
+                                    self.doc = clean;
+                                    self.refresh_sent_after_import();
+                                    return Ok(self.doc.oplog_vv() != before);
+                                }
+                            }
+                            return Err(Error::Internal("snapshot kind mismatch"));
+                        }
+                        self.doc = candidate;
+                        self.refresh_sent_after_import();
+                        return Ok(self.doc.oplog_vv() != before);
+                    }
+                    Err(loro::LoroError::ImportUpdatesThatDependsOnOutdatedVersion) => {}
+                    Err(_) => return Err(Error::Internal("import")),
+                }
+            } else {
+                let prev_frontiers = self.doc.oplog_frontiers();
+                match self.doc.import(state) {
+                    Ok(_) => {
+                        let expected_plugin_data = if uninitialized {
+                            snap_is_plugin_data
+                        } else {
+                            was_plugin_data
+                        };
+                        let after_is_plugin_data =
+                            explicit_kind(&self.doc).as_deref() == Some(KIND_PLUGIN_DATA);
+                        if after_is_plugin_data != expected_plugin_data {
+                            if prev_pending.is_some() {
+                                let clean = self.fork_without_pending(Some(&prev_frontiers))?;
+                                if clean.import(state).is_ok()
+                                    && (explicit_kind(&clean).as_deref() == Some(KIND_PLUGIN_DATA))
+                                        == expected_plugin_data
+                                {
+                                    self.doc = clean;
+                                    self.refresh_sent_after_import();
+                                    return Ok(self.doc.oplog_vv() != before);
+                                }
+                            }
+                            self.rollback_to(&prev_frontiers, prev_pending.as_deref())?;
+                            return Err(Error::Internal("snapshot kind mismatch"));
+                        }
+                        self.refresh_sent_after_import();
+                        return Ok(self.doc.oplog_vv() != before);
+                    }
+                    Err(loro::LoroError::ImportUpdatesThatDependsOnOutdatedVersion) => {
+                        if !was_plugin_data {
+                            return Err(Error::Internal("import"));
+                        }
+                    }
+                    Err(_) => return Err(Error::Internal("import")),
+                }
+            }
+        }
+
+        // Invariant above guarantees both `snap_doc` and `self` are `KIND_PLUGIN_DATA`.
+        debug_assert_eq!(snap_kind.as_deref(), Some(KIND_PLUGIN_DATA));
+        let snap_vv = snap_doc.oplog_vv();
+        let had_pending = self.doc.export_pending_updates().ok().flatten().is_some();
+
+        // Fast-forward, or non-shallow `KIND_PLUGIN_DATA` doc upgrading to an
+        // equivalent shallow snapshot (shedding pre-cut history, advancing the
+        // shallow root, or wiping stale pending ops).
+        if snap_vv.includes_vv(&before) {
+            let shallow_advanced = snap_doc.shallow_since_vv() != self.doc.shallow_since_vv();
+            if matches!(meta.mode, loro::EncodedBlobMode::ShallowSnapshot)
+                && (snap_vv != before || !was_shallow || had_pending || shallow_advanced)
+            {
+                self.doc = snap_doc;
+                self.sent = self.doc.oplog_vv();
+                self.adopted_shallow = true;
+                return Ok(snap_vv != before || !was_shallow || had_pending || shallow_advanced);
+            }
+            if snap_vv != before {
+                self.doc = snap_doc;
+                self.sent = self.doc.oplog_vv();
+                self.adopted_shallow |= self.doc.is_shallow();
+                return Ok(true);
+            }
+            return Ok(false);
+        }
+
+        // Local doc holds operations not present in `snap_vv`. When all extra
+        // operations can be exported and apply cleanly onto `snap_doc` without
+        // parking pending deps, they are post-cut concurrent edits; otherwise
+        // they depend on pre-cut history and require counter-advancing healing.
+        let can_export_extra =
+            !was_shallow || snap_vv.includes_vv(&self.doc.shallow_since_vv().to_vv());
+        if can_export_extra
+            && matches!(meta.mode, loro::EncodedBlobMode::ShallowSnapshot)
+            && let Ok(extra) = self.doc.export(ExportMode::updates(&snap_vv))
+        {
+            match snap_doc.import(&extra) {
+                Ok(status) if status.pending.is_none() => {
+                    if explicit_kind(&snap_doc).as_deref() != Some(KIND_PLUGIN_DATA) {
+                        return Err(Error::Internal("plugin-data kind cannot change"));
+                    }
+                    let local_own = before.get(&self.peer).copied().unwrap_or(0);
+                    let sent_own = self.sent.get(&self.peer).copied().unwrap_or(0);
+                    self.doc = snap_doc;
+                    self.sent = self.doc.oplog_vv();
+                    if sent_own < local_own {
+                        if sent_own > 0 {
+                            self.sent.insert(self.peer, sent_own);
+                        } else {
+                            self.sent.remove(&self.peer);
+                        }
+                    }
+                    self.adopted_shallow = true;
+                    return Ok(self.doc.oplog_vv() != before || !was_shallow || had_pending);
+                }
+                Ok(_) | Err(loro::LoroError::ImportUpdatesThatDependsOnOutdatedVersion) => {
+                    return self.heal_pre_cut_divergence(state, &before);
+                }
+                Err(_) => return Err(Error::Internal("import")),
+            }
+        }
+
+        let prev_pending = self
+            .doc
+            .export_pending_updates()
+            .map_err(|_| Error::Internal("pending updates"))?;
+        let candidate = self.clone_doc()?;
+        match candidate.import(state) {
+            Ok(_) => {
+                if explicit_kind(&candidate).as_deref() != Some(KIND_PLUGIN_DATA) {
+                    if prev_pending.is_some() {
+                        let clean = self.fork_without_pending(None)?;
+                        if clean.import(state).is_ok()
+                            && explicit_kind(&clean).as_deref() == Some(KIND_PLUGIN_DATA)
+                        {
+                            self.doc = clean;
+                            self.refresh_sent_after_import();
+                            return Ok(self.doc.oplog_vv() != before);
+                        }
+                    }
+                    return Err(Error::Internal("plugin-data kind cannot change"));
+                }
+                self.doc = candidate;
+                self.refresh_sent_after_import();
+                Ok(self.doc.oplog_vv() != before)
+            }
+            Err(loro::LoroError::ImportUpdatesThatDependsOnOutdatedVersion) => {
+                if before.includes_vv(&snap_vv) {
+                    return Ok(false);
+                }
+                self.heal_pre_cut_divergence(state, &before)
+            }
+            Err(_) => Err(Error::Internal("import")),
+        }
+    }
+
+    /// Reconciles an offline pre-cut branch with a newer shallow snapshot by
+    /// adopting the snapshot, advancing `self.peer` past any tainted pre-cut
+    /// counters `[snap_own .. local_own)`, sealing those counters into a tip
+    /// shallow root, re-applying any unsent local plugin entries, and flagging
+    /// the document so `write_snapshot_if_due` emits a healing `SnapshotV2`.
+    fn heal_pre_cut_divergence(
+        &mut self,
+        state: &[u8],
+        local_vv: &VersionVector,
+    ) -> Result<bool, Error> {
+        let local_own = local_vv.get(&self.peer).copied().unwrap_or(0);
+        let sent_own = self.sent.get(&self.peer).copied().unwrap_or(0);
+        let unsent_entries = (sent_own < local_own).then(|| self.all_plugin_data());
+
+        let snap_doc = doc_from_snapshot(state, self.peer)?;
+        let snap_own = snap_doc.oplog_vv().get(&self.peer).copied().unwrap_or(0);
+        self.doc = snap_doc;
+
+        if local_own > snap_own {
+            // Advance one counter past `local_own` (`target_own = local_own + 1`)
+            // and seal shallow at the tip so every tainted pre-cut counter
+            // `[snap_own .. local_own)` is absorbed below the shallow root and
+            // `snap_vv` strictly dominates even peers that already applied those
+            // pre-cut ops before seeing the shallow cut.
+            let target_own = local_own + 1;
+            let k = target_own - snap_own;
+            let meta_map = self.doc.get_map(META);
+            let mut next_val = match meta_map.get("_compact_seq") {
+                Some(loro::ValueOrContainer::Value(LoroValue::I64(n))) => n.wrapping_add(1),
+                _ => i64::from(snap_own) + 1,
+            };
+            for step in 0..k {
+                if step + 1 == k && k > 1 {
+                    meta_map
+                        .delete("_compact_seq")
+                        .map_err(|_| Error::Internal("metadata"))?;
+                } else {
+                    meta_map
+                        .insert("_compact_seq", next_val)
+                        .map_err(|_| Error::Internal("metadata"))?;
+                    next_val = next_val.wrapping_add(1);
+                }
+                self.doc.commit();
+            }
+            debug_assert_eq!(
+                self.doc.oplog_vv().get(&self.peer).copied().unwrap_or(0),
+                target_own
+            );
+            let tip = self.doc.oplog_frontiers();
+            let sealed = self
+                .doc
+                .export(ExportMode::shallow_snapshot(&tip))
+                .map_err(|_| Error::Internal("snapshot"))?;
+            self.doc = doc_from_snapshot(&sealed, self.peer)?;
+            self.needs_healing_snapshot = true;
+        }
+
+        self.sent = self.doc.oplog_vv();
+        if let Some(entries) = unsent_entries {
+            self.apply_plugin_entries(&entries)?;
+            self.doc.commit();
+        }
+        self.adopted_shallow = true;
+        Ok(true)
     }
 }
 
@@ -646,6 +1200,11 @@ pub(crate) fn import_snapshot_unsaved(
     // snapshot.
     let state =
         refmd_protocol::wire::ops::replay_verified(|| open_snapshot(snapshot, signing_key, key))?;
+    let meta =
+        LoroDoc::decode_import_blob_meta(&state, true).map_err(|_| Error::Internal("snapshot"))?;
+    if !matches!(meta.mode, loro::EncodedBlobMode::Snapshot) {
+        return Err(Error::Internal("snapshot"));
+    }
     document.import_state(&state)
 }
 
@@ -741,7 +1300,13 @@ pub(crate) fn save(
         let compact = match &document.stored {
             None => true,
             Some(stored) => {
-                stored.updates + 1 >= COMPACT_UPDATES || stored.update_bytes >= COMPACT_BYTES
+                document.adopted_shallow
+                    || (is_plugin_data && !document.doc.is_shallow())
+                    || !stored
+                        .version
+                        .includes_vv(&document.doc.shallow_since_vv().to_vv())
+                    || stored.updates + 1 >= COMPACT_UPDATES
+                    || stored.update_bytes >= COMPACT_BYTES
             }
         };
         if compact {
@@ -812,17 +1377,59 @@ fn write_snapshot(
     resource: Id,
     document: &mut Document,
 ) -> Result<(), Error> {
+    let pre_vv = document.doc.oplog_vv();
+    let is_plugin_data = document.kind() == KIND_PLUGIN_DATA;
+    let prev_pending = if is_plugin_data && !document.adopted_shallow {
+        document.doc.export_pending_updates().ok().flatten()
+    } else {
+        None
+    };
+    let sent_own = document.sent.get(&document.peer).copied().unwrap_or(0);
+    let pre_own = pre_vv.get(&document.peer).copied().unwrap_or(0);
+    let unsent_entries = (is_plugin_data && document.sent != pre_vv && sent_own < pre_own)
+        .then(|| document.all_plugin_data());
+    let mut bytes = document.snapshot()?;
+    if is_plugin_data {
+        let fresh = doc_from_snapshot(&bytes, document.peer)?;
+        let fresh_shallow_own = fresh
+            .shallow_since_vv()
+            .get(&document.peer)
+            .copied()
+            .unwrap_or(0);
+        document.doc = fresh;
+        document.sent = document.doc.oplog_vv();
+        if let Some(entries) = unsent_entries {
+            if sent_own >= fresh_shallow_own {
+                if sent_own > 0 {
+                    document.sent.insert(document.peer, sent_own);
+                } else {
+                    document.sent.remove(&document.peer);
+                }
+            } else {
+                document.apply_plugin_entries(&entries)?;
+                document.doc.commit();
+                if document.doc.oplog_vv() != pre_vv {
+                    bytes = document.snapshot()?;
+                }
+            }
+        }
+        if let Some(pending) = prev_pending {
+            let candidate = document.doc.fork();
+            document.configure_doc(&candidate)?;
+            if candidate.import(&pending).is_ok()
+                && explicit_kind(&candidate).as_deref() == Some(KIND_PLUGIN_DATA)
+            {
+                document.doc = candidate;
+            }
+        }
+    }
     let key = params![workspace.0.to_vec(), resource.0.to_vec()];
     connection
         .prepare_cached(
             "INSERT INTO document_states (workspace, resource, state) VALUES (?1, ?2, ?3)
              ON CONFLICT (workspace, resource) DO UPDATE SET state = excluded.state",
         )?
-        .execute(params![
-            workspace.0.to_vec(),
-            resource.0.to_vec(),
-            document.snapshot()?
-        ])?;
+        .execute(params![workspace.0.to_vec(), resource.0.to_vec(), bytes])?;
     connection
         .prepare_cached("DELETE FROM document_updates WHERE workspace = ?1 AND resource = ?2")?
         .execute(key)?;
@@ -840,6 +1447,7 @@ fn write_snapshot(
             trashed: None,
         },
     };
+    document.adopted_shallow = false;
     document.stored = Some(Stored {
         version: document.doc.oplog_vv(),
         updates: 0,

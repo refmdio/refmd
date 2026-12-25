@@ -1,6 +1,7 @@
 //! The synchronization loop of a session (docs/sync.md, sections 4 to 6).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -101,7 +102,9 @@ pub(super) async fn run(context: Context) {
     loop {
         context.status(SyncStatus::Connecting);
         let result = connection(&context).await;
-        context.persist_refresh_token();
+        if !matches!(result, Err(SessionError::Auth(AuthError::SignedOut))) {
+            context.persist_refresh_token();
+        }
         match result {
             Ok(Exit::Stopped) => return,
             Ok(Exit::Reconnect) => {
@@ -157,31 +160,63 @@ async fn connection(context: &Context) -> Result<Exit, SessionError> {
     }
     let credentials = context.credentials.clone();
     let pending_first = Arc::new(Mutex::new(Some(first.token.to_string())));
+    let signed_out = Arc::new(AtomicBool::new(false));
+    let signed_out_notify = Arc::new(Notify::new());
+    let loader_signed_out = signed_out.clone();
+    let loader_notify = signed_out_notify.clone();
     let tokens: TokenLoader = Arc::new(move || {
         let credentials = credentials.clone();
         let first = pending_first.lock().ok().and_then(|mut first| first.take());
+        let signed_out = loader_signed_out.clone();
+        let notify = loader_notify.clone();
         async move {
+            if signed_out.load(Ordering::Acquire) {
+                return Err(AuthError::SignedOut.to_string());
+            }
             match first {
                 Some(token) => Ok(token),
-                None => credentials
-                    .socket_token()
-                    .await
-                    .map(|token| token.token.to_string())
-                    .map_err(|error| error.to_string()),
+                None => match credentials.socket_token().await {
+                    Ok(token) => Ok(token.token.to_string()),
+                    Err(AuthError::SignedOut) => {
+                        signed_out.store(true, Ordering::Release);
+                        notify.notify_waiters();
+                        notify.notify_one();
+                        Err(AuthError::SignedOut.to_string())
+                    }
+                    Err(error) => Err(error.to_string()),
+                },
             }
         }
         .boxed()
     });
-    let client = Client::connect_with(
+    let client = match Client::connect_with(
         &context.server.socket_url(),
         tokens,
         Some(super::http::server_tls()),
         context.engine.clone(),
     )
     .await
-    .map_err(|error| SessionError::Connection(error.to_string()))?;
-    let result = joined_loop(context, &client, bound != Some(context.account)).await;
+    {
+        Ok(client) => client,
+        Err(error) => {
+            if signed_out.load(Ordering::Acquire) {
+                return Err(SessionError::Auth(AuthError::SignedOut));
+            }
+            return Err(SessionError::Connection(error.to_string()));
+        }
+    };
+    if signed_out.load(Ordering::Acquire) {
+        let _ = client.shutdown().await;
+        return Err(SessionError::Auth(AuthError::SignedOut));
+    }
+    let result = tokio::select! {
+        result = joined_loop(context, &client, bound != Some(context.account)) => result,
+        _ = signed_out_notify.notified() => Err(SessionError::Auth(AuthError::SignedOut)),
+    };
     let _ = client.shutdown().await;
+    if signed_out.load(Ordering::Acquire) {
+        return Err(SessionError::Auth(AuthError::SignedOut));
+    }
     result
 }
 
