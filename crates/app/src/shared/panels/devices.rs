@@ -135,6 +135,7 @@ pub struct AccountPanel<B: Manage> {
     deletion_confirm: Entity<InputState>,
     deletion_status: Option<(SharedString, bool)>,
     deletion_busy: bool,
+    needs_refresh: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -229,7 +230,7 @@ impl<B: Manage> AccountPanel<B> {
                 }
             }),
         ];
-        let mut panel = Self {
+        Self {
             backend,
             devices: Vec::new(),
             device_search,
@@ -295,10 +296,23 @@ impl<B: Manage> AccountPanel<B> {
             deletion_confirm,
             deletion_status: None,
             deletion_busy: false,
+            needs_refresh: true,
             _subscriptions: subscriptions,
-        };
-        panel.refresh(cx);
-        panel
+        }
+    }
+
+    pub fn mark_needs_refresh(&mut self) {
+        self.needs_refresh = true;
+    }
+
+    pub fn has_loaded(&self) -> bool {
+        !self.needs_refresh
+    }
+
+    pub fn ensure_refreshed(&mut self, cx: &mut Context<Self>) {
+        if self.needs_refresh {
+            self.refresh(cx);
+        }
     }
 
     #[cfg(test)]
@@ -394,6 +408,7 @@ impl<B: Manage> AccountPanel<B> {
 
     /// Reads the devices and the workspaces again.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.needs_refresh = false;
         let reply = self.backend.display_name();
         settle(self, cx, reply, |this, result, cx| {
             if let Ok(Some(name)) = result {
@@ -882,6 +897,7 @@ impl<B: Manage> AccountPanel<B> {
 
 impl<B: Manage> Render for AccountPanel<B> {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.ensure_refreshed(cx);
         if let Some(name) = self.loaded_name.take()
             && self.name.read(cx).value().is_empty()
         {

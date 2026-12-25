@@ -110,10 +110,56 @@ impl<B: Hooks> Workbench<B> {
         }));
     }
 
+    /// Starts loading `workspace`'s document list immediately and tracks its
+    /// generation so concurrent layout materialization and workspace-list
+    /// refreshes can share the single in-flight fetch without duplicate RPCs.
+    pub(crate) fn load_workspace_documents(
+        &mut self,
+        workspace: ItemId,
+        cx: &mut Context<Self>,
+    ) -> u64 {
+        self.documents_load_gen = self.documents_load_gen.wrapping_add(1);
+        let load_gen = self.documents_load_gen;
+        self.documents_load_in_flight = Some((workspace, load_gen));
+        let reply = self.backend.documents(workspace);
+        settle(self, cx, reply, move |this, result, cx| {
+            if this.documents_load_in_flight == Some((workspace, load_gen)) {
+                this.documents_load_in_flight = None;
+            }
+            if this.workspace == Some(workspace) && this.documents_load_gen == load_gen {
+                this.set_documents(result.unwrap_or_default());
+                this.documents_loaded = true;
+                if this.pending_open_docs_check {
+                    let entity = cx.entity();
+                    let handle = this.window_handle;
+                    cx.spawn(async move |_, cx| {
+                        let _ = handle.update(cx, |_, window, cx| {
+                            entity.update(cx, |this, cx| {
+                                this.flush_pending_open_docs_check(window, cx);
+                            });
+                        });
+                    })
+                    .detach();
+                }
+                cx.notify();
+            }
+        });
+        load_gen
+    }
+
     /// Reads the workspace and document lists again.
     pub fn refresh_lists(&mut self, cx: &mut Context<Self>) {
+        self.refresh_lists_inner(None, true, cx);
+    }
+
+    fn refresh_lists_inner(
+        &mut self,
+        prefetched_docs: Option<(ItemId, u64)>,
+        reload_known_plugins: bool,
+        cx: &mut Context<Self>,
+    ) {
         let reply = self.backend.workspaces();
-        settle(self, cx, reply, |this, result, cx| {
+        settle(self, cx, reply, move |this, result, cx| {
             let Ok(workspaces) = result else {
                 return;
             };
@@ -158,25 +204,34 @@ impl<B: Hooks> Workbench<B> {
                     this.apply_active_workspace_plugins(cx);
                 }
             }
-            // Load E2EE-synced shared plugins for all known workspaces so active
-            // workspace switching and new-workspace recommendations stay fresh.
+            // Load E2EE-synced shared plugins for known workspaces (skipping
+            // already-cached workspaces during a local workspace switch).
             let ws_ids: Vec<ItemId> = this.workspaces.iter().map(|w| w.workspace).collect();
             for ws_id in ws_ids {
-                this.load_workspace_plugins(ws_id, cx);
+                if reload_known_plugins || !this.workspace_plugins.contains_key(&ws_id) {
+                    this.load_workspace_plugins(ws_id, cx);
+                }
             }
             match this.workspace {
                 Some(workspace) => {
-                    let reply = this.backend.documents(workspace);
-                    settle(this, cx, reply, move |this, result, cx| {
-                        if this.workspace == Some(workspace) {
-                            this.documents = result.unwrap_or_default();
-                            this.documents_loaded = true;
-                            cx.notify();
-                        }
-                    });
+                    let already_covered = if let Some((prefetched_ws, load_gen)) = prefetched_docs
+                        && this.workspace == previous
+                    {
+                        prefetched_ws != workspace
+                            || (this.documents_load_gen >= load_gen
+                                && (this
+                                    .documents_load_in_flight
+                                    .is_some_and(|(ws, _)| ws == workspace)
+                                    || this.documents_loaded))
+                    } else {
+                        false
+                    };
+                    if !already_covered {
+                        this.load_workspace_documents(workspace, cx);
+                    }
                 }
                 None => {
-                    this.documents.clear();
+                    this.clear_documents();
                     this.documents_loaded = true;
                 }
             }
@@ -188,10 +243,12 @@ impl<B: Hooks> Workbench<B> {
     pub(crate) fn update_results(&mut self, cx: &mut Context<Self>) {
         let query = self.search.read(cx).value().trim().to_owned();
         if query.is_empty() {
-            self.results.clear();
-            self.unindexed = 0;
-            self.research = None;
-            cx.notify();
+            if !self.results.is_empty() || self.unindexed != 0 || self.research.is_some() {
+                self.results.clear();
+                self.unindexed = 0;
+                self.research = None;
+                cx.notify();
+            }
             return;
         }
         let reply = self.backend.search(query);
@@ -245,8 +302,10 @@ impl<B: Hooks> Workbench<B> {
         self.switch_workspace_layout(previous, next, save_previous, cx);
         self.workspace = next;
         self.layout_changed(cx);
-        self.documents.clear();
+        self.clear_documents();
         self.documents_loaded = false;
+        self.documents_load_in_flight = None;
+        self.pending_open_docs_check = false;
         self.folder = None;
         self.place = Place::Nothing;
         self.link_preview = None;
@@ -260,6 +319,7 @@ impl<B: Hooks> Workbench<B> {
         self.shell.share_aside = false;
         self.panels.share = None;
         self.shell.details = None;
+        self.shell.details_body = None;
         self.shell.comments = None;
         self.shell.renaming = None;
         self.shell.drop = None;
@@ -293,7 +353,8 @@ impl<B: Hooks> Workbench<B> {
         if self.workspace != Some(workspace) {
             self.transition_workspace(Some(workspace), true, cx);
         }
-        self.refresh_lists(cx);
+        let load_gen = self.load_workspace_documents(workspace, cx);
+        self.refresh_lists_inner(Some((workspace, load_gen)), false, cx);
     }
 
     /// Switches to `workspace` and immediately materializes its remembered tab
@@ -316,5 +377,275 @@ impl<B: Hooks> Workbench<B> {
         if let Some(editor) = &self.editor {
             editor.update(cx, |editor, cx| editor.save_now(cx));
         }
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use std::cell::{Cell, RefCell};
+    use std::collections::VecDeque;
+    use std::rc::Rc;
+
+    use futures::channel::oneshot;
+    use futures::stream::LocalBoxStream;
+    use gpui_kit::{
+        AppContext as _, Bounds, SharedString, TestAppContext, WindowBounds, WindowOptions, px,
+        size,
+    };
+
+    use super::{Hooks, Workbench};
+    use crate::shared::{
+        Backend, BackendEvent, DocumentItem, Features, ItemId, Reply, SearchItem, WorkspaceItem,
+    };
+
+    const WS_A: ItemId = ItemId([0xA1; 16]);
+    const WS_B: ItemId = ItemId([0xB2; 16]);
+
+    fn ws_item(id: ItemId, name: &str, personal: bool) -> WorkspaceItem {
+        WorkspaceItem {
+            workspace: id,
+            name: Some(name.into()),
+            pending: false,
+            can_edit: true,
+            personal,
+            permissions: refmd_model::Permission::bits_of(&refmd_model::Permission::ALL),
+            owned_by_other: false,
+            owner_name: None,
+        }
+    }
+
+    fn doc_item(id: u8, title: &str) -> DocumentItem {
+        DocumentItem {
+            resource: ItemId([id; 16]),
+            title: title.to_owned(),
+            kind: refmd_model::KIND_MARKDOWN.to_owned(),
+            parent: None,
+            trashed: None,
+        }
+    }
+
+    struct ControlledBackend {
+        hold_requests: Cell<bool>,
+        workspaces_list: Vec<WorkspaceItem>,
+        doc_calls: RefCell<Vec<ItemId>>,
+        pending_workspaces: RefCell<VecDeque<oneshot::Sender<Vec<WorkspaceItem>>>>,
+        pending_docs: RefCell<VecDeque<(ItemId, oneshot::Sender<Vec<DocumentItem>>)>>,
+    }
+
+    impl ControlledBackend {
+        fn new() -> Rc<Self> {
+            Rc::new(Self {
+                hold_requests: Cell::new(false),
+                workspaces_list: vec![ws_item(WS_A, "Alpha", true), ws_item(WS_B, "Beta", false)],
+                doc_calls: RefCell::new(Vec::new()),
+                pending_workspaces: RefCell::new(VecDeque::new()),
+                pending_docs: RefCell::new(VecDeque::new()),
+            })
+        }
+    }
+
+    impl Backend for ControlledBackend {
+        fn label(&self) -> SharedString {
+            "controlled.example".into()
+        }
+
+        fn features(&self) -> Features {
+            Features::default()
+        }
+
+        fn workspaces(&self) -> Reply<Vec<WorkspaceItem>> {
+            if !self.hold_requests.get() {
+                return Box::pin(futures::future::ready(Ok(self.workspaces_list.clone())));
+            }
+            let (tx, rx) = oneshot::channel();
+            self.pending_workspaces.borrow_mut().push_back(tx);
+            Box::pin(async move { rx.await.map_err(|_| "dropped".to_owned()) })
+        }
+
+        fn documents(&self, workspace: ItemId) -> Reply<Vec<DocumentItem>> {
+            self.doc_calls.borrow_mut().push(workspace);
+            if !self.hold_requests.get() {
+                let initial = if workspace == WS_A {
+                    vec![doc_item(1, "Boot Alpha")]
+                } else {
+                    vec![doc_item(2, "Boot Beta")]
+                };
+                return Box::pin(futures::future::ready(Ok(initial)));
+            }
+            let (tx, rx) = oneshot::channel();
+            self.pending_docs.borrow_mut().push_back((workspace, tx));
+            Box::pin(async move { rx.await.map_err(|_| "dropped".to_owned()) })
+        }
+
+        fn document_text(&self, _: ItemId, _: ItemId) -> Reply<String> {
+            Box::pin(futures::future::ready(Ok(String::new())))
+        }
+
+        fn search(&self, _: String) -> Reply<Vec<SearchItem>> {
+            Box::pin(futures::future::ready(Ok(Vec::new())))
+        }
+
+        fn create_workspace(&self, _: String) -> Reply<ItemId> {
+            Box::pin(futures::future::ready(Ok(WS_A)))
+        }
+
+        fn create_document(
+            &self,
+            _: ItemId,
+            _: String,
+            _: String,
+            _: Option<ItemId>,
+        ) -> Reply<ItemId> {
+            Box::pin(futures::future::ready(Ok(ItemId([9; 16]))))
+        }
+
+        fn set_text(&self, _: ItemId, _: ItemId, _: String) -> Reply<()> {
+            Box::pin(futures::future::ready(Ok(())))
+        }
+
+        fn rename(&self, _: ItemId, _: ItemId, _: String) -> Reply<()> {
+            Box::pin(futures::future::ready(Ok(())))
+        }
+
+        fn take_events(&self) -> Option<LocalBoxStream<'static, BackendEvent>> {
+            None
+        }
+    }
+
+    impl crate::shared::manage::Manage for ControlledBackend {}
+    impl crate::shared::comments::Comments for ControlledBackend {}
+
+    impl Hooks for ControlledBackend {
+        type Extra = ();
+
+        fn extra(_: &mut gpui_kit::Window, _: &mut gpui_kit::Context<Workbench<Self>>) {}
+    }
+
+    #[gpui_kit::test]
+    fn rapid_workspace_bounce_ignores_stale_reply_and_avoids_duplicate_fetches(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+            crate::bind_keys(cx);
+        });
+        let backend = ControlledBackend::new();
+        let (_handle, workbench) = crate::shared::open_test_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    Default::default(),
+                    size(px(1200.), px(800.)),
+                ))),
+                ..Default::default()
+            },
+            cx,
+            {
+                let backend = backend.clone();
+                move |window, cx| cx.new(|cx| Workbench::new(backend, window, cx))
+            },
+        )
+        .expect("open test window");
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| workbench.read(cx).selected_workspace()),
+            Some(WS_A)
+        );
+
+        // Hold async RPCs so we can interleave rapid B -> A -> B -> A bounces.
+        backend.doc_calls.borrow_mut().clear();
+        backend.hold_requests.set(true);
+
+        cx.update(|cx| {
+            workbench.update(cx, |wb, cx| {
+                wb.select_workspace(WS_B, cx);
+                wb.select_workspace(WS_A, cx);
+                wb.select_workspace(WS_B, cx);
+                wb.select_workspace(WS_A, cx);
+            });
+        });
+        cx.run_until_parked();
+
+        // Exactly one `documents()` call per `select_workspace` invocation.
+        assert_eq!(
+            *backend.doc_calls.borrow(),
+            vec![WS_B, WS_A, WS_B, WS_A],
+            "each select_workspace must fire exactly one parallel documents() RPC"
+        );
+        assert_eq!(backend.pending_workspaces.borrow().len(), 4);
+        assert_eq!(backend.pending_docs.borrow().len(), 4);
+
+        // Settle all 4 overlapping `workspaces()` replies BEFORE any `documents()`
+        // reply finishes; NONE of them may trigger cascading duplicate `documents()` RPCs!
+        let ws_list = backend.workspaces_list.clone();
+        while let Some(tx) = backend.pending_workspaces.borrow_mut().pop_front() {
+            let _ = tx.send(ws_list.clone());
+        }
+        cx.run_until_parked();
+        assert_eq!(
+            *backend.doc_calls.borrow(),
+            vec![WS_B, WS_A, WS_B, WS_A],
+            "overlapping workspaces() completions must not trigger duplicate documents() RPCs"
+        );
+
+        // Pop the 4 in-flight `documents()` senders: (WS_B #1), (WS_A #1 stale),
+        // (WS_B #2), (WS_A #2 latest).
+        let (ws1, tx_b1) = backend.pending_docs.borrow_mut().pop_front().unwrap();
+        let (ws2, tx_a_stale) = backend.pending_docs.borrow_mut().pop_front().unwrap();
+        let (ws3, tx_b2) = backend.pending_docs.borrow_mut().pop_front().unwrap();
+        let (ws4, tx_a_latest) = backend.pending_docs.borrow_mut().pop_front().unwrap();
+        assert_eq!((ws1, ws2, ws3, ws4), (WS_B, WS_A, WS_B, WS_A));
+
+        // Deliver the STALE WS_A reply and both WS_B replies out-of-order first.
+        let _ = tx_a_stale.send(vec![doc_item(10, "Stale Alpha Gen 2")]);
+        let _ = tx_b1.send(vec![doc_item(20, "Stale Beta Gen 1")]);
+        let _ = tx_b2.send(vec![doc_item(21, "Stale Beta Gen 3")]);
+        cx.run_until_parked();
+
+        assert!(
+            !cx.read(|cx| workbench.read(cx).documents_loaded),
+            "stale generation reply for WS_A must not prematurely mark documents_loaded"
+        );
+        assert!(
+            cx.read(|cx| workbench.read(cx).documents().is_empty()),
+            "stale generation reply for WS_A must not overwrite active documents"
+        );
+
+        // Now deliver the latest WS_A generation reply.
+        let _ = tx_a_latest.send(vec![doc_item(99, "Fresh Alpha Gen 4")]);
+        cx.run_until_parked();
+
+        assert!(cx.read(|cx| workbench.read(cx).documents_loaded));
+        let titles: Vec<String> = cx.read(|cx| {
+            workbench
+                .read(cx)
+                .documents()
+                .iter()
+                .map(|d| d.title.clone())
+                .collect()
+        });
+        assert_eq!(titles, vec!["Fresh Alpha Gen 4".to_owned()]);
+        assert_eq!(
+            *backend.doc_calls.borrow(),
+            vec![WS_B, WS_A, WS_B, WS_A],
+            "total documents() RPC count must remain 4 with zero extra fetches"
+        );
+
+        // Also verify reverse completion order (`documents(WS_B)` settles BEFORE `workspaces()`):
+        backend.doc_calls.borrow_mut().clear();
+        cx.update(|cx| workbench.update(cx, |wb, cx| wb.select_workspace(WS_B, cx)));
+        cx.run_until_parked();
+        let (ws_b, tx_b_docs) = backend.pending_docs.borrow_mut().pop_front().unwrap();
+        assert_eq!(ws_b, WS_B);
+        let _ = tx_b_docs.send(vec![doc_item(77, "Fast Beta")]);
+        cx.run_until_parked();
+        let tx_b_ws = backend.pending_workspaces.borrow_mut().pop_front().unwrap();
+        let _ = tx_b_ws.send(ws_list);
+        cx.run_until_parked();
+        assert_eq!(
+            *backend.doc_calls.borrow(),
+            vec![WS_B],
+            "workspaces() settling after documents() must not fire a second documents() RPC"
+        );
     }
 }

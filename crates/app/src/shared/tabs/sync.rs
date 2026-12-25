@@ -117,6 +117,70 @@ impl<B: Hooks> Workbench<B> {
         }
     }
 
+    /// Runs a deferred `documents_listed` check once an in-flight workspace
+    /// document load settles.
+    pub(crate) fn flush_pending_open_docs_check(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.pending_open_docs_check {
+            return;
+        }
+        self.pending_open_docs_check = false;
+        if let Some(workspace) = self.workspace
+            && self.documents_loaded
+            && !self.documents.is_empty()
+        {
+            let docs = self.documents.clone();
+            self.documents_listed(workspace, &docs, window, cx);
+        }
+    }
+
+    /// Checks open tabs during workspace layout materialization without firing
+    /// a duplicate `backend.documents(workspace)` RPC when the active
+    /// workspace's document list is already in flight or freshly loaded.
+    pub(crate) fn check_open_documents_for_layout(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let workspaces: std::collections::BTreeSet<ItemId> = self
+            .editing
+            .layout
+            .tabs()
+            .iter()
+            .filter_map(|(_, _, tab)| {
+                let (workspace, _) = tab.document()?;
+                (!crate::shared::scratch::is_scratch_workspace(workspace)).then_some(workspace)
+            })
+            .collect();
+        for workspace in workspaces {
+            if self.workspace == Some(workspace) {
+                if self
+                    .documents_load_in_flight
+                    .is_some_and(|(in_flight_ws, _)| in_flight_ws == workspace)
+                {
+                    self.pending_open_docs_check = true;
+                    continue;
+                }
+                if self.documents_loaded && !self.documents.is_empty() {
+                    let docs = self.documents.clone();
+                    self.documents_listed(workspace, &docs, window, cx);
+                    continue;
+                }
+            }
+            let reply = self.backend.documents(workspace);
+            settle_in(self, window, cx, reply, move |this, result, window, cx| {
+                if let Ok(documents) = result
+                    && !documents.is_empty()
+                {
+                    this.documents_listed(workspace, &documents, window, cx);
+                }
+            });
+        }
+    }
+
     /// Reads the documents of the workspaces with open tabs again.
     pub(crate) fn check_open_documents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let workspaces: std::collections::BTreeSet<ItemId> = self

@@ -89,8 +89,11 @@ impl<B: Hooks> Workbench<B> {
             .as_ref()
             .filter(|panel| panel.read(cx).workspace() == workspace)
             .cloned();
-        let panel = match reuse {
-            Some(panel) => panel,
+        match reuse {
+            Some(panel) => {
+                panel.update(cx, |panel, cx| panel.refresh(window, cx));
+                panel
+            }
             None => {
                 let backend = self.backend.clone();
                 let panel = cx.new(|cx| WorkspaceGeneralPanel::new(backend, workspace, window, cx));
@@ -105,9 +108,7 @@ impl<B: Hooks> Workbench<B> {
                 self.panels.general = Some(panel.clone());
                 panel
             }
-        };
-        panel.update(cx, |panel, cx| panel.refresh(window, cx));
-        panel
+        }
     }
 
     #[cfg(test)]
@@ -129,8 +130,11 @@ impl<B: Hooks> Workbench<B> {
             .as_ref()
             .filter(|panel| panel.read(cx).workspace() == workspace)
             .cloned();
-        let panel = match reuse {
-            Some(panel) => panel,
+        match reuse {
+            Some(panel) => {
+                panel.update(cx, |panel, cx| panel.refresh(cx));
+                panel
+            }
             None => {
                 let backend = self.backend.clone();
                 let panel = cx.new(|cx| MembersPanel::new(backend, workspace, window, cx));
@@ -144,9 +148,7 @@ impl<B: Hooks> Workbench<B> {
                 self.panels.members = Some(panel.clone());
                 panel
             }
-        };
-        panel.update(cx, |panel, cx| panel.refresh(cx));
-        panel
+        }
     }
 
     #[cfg(test)]
@@ -195,23 +197,23 @@ impl<B: Hooks> Workbench<B> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<AccountPanel<B>> {
-        if self.panels.account.is_none() {
-            let backend = self.backend.clone();
-            let panel = cx.new(|cx| AccountPanel::new(backend, window, cx));
-            let subscription = cx.subscribe_in(&panel, window, |_, _, event, window, cx| {
-                window.close_all_dialogs(cx);
-                match event {
-                    AccountEvent::SignedOutEverywhere => cx.emit(WorkbenchEvent::SignedOut),
-                    AccountEvent::ResetAccount(name) => {
-                        cx.emit(WorkbenchEvent::ResetAccount(name.clone()))
-                    }
-                }
-            });
-            self.replace_subscription("account", subscription);
-            self.panels.account = Some(panel);
+        if let Some(existing) = self.panels.account.clone() {
+            existing.update(cx, |panel, _| panel.mark_needs_refresh());
+            return existing;
         }
-        let panel = self.panels.account.clone().expect("made above");
-        panel.update(cx, |panel, cx| panel.refresh(cx));
+        let backend = self.backend.clone();
+        let panel = cx.new(|cx| AccountPanel::new(backend, window, cx));
+        let subscription = cx.subscribe_in(&panel, window, |_, _, event, window, cx| {
+            window.close_all_dialogs(cx);
+            match event {
+                AccountEvent::SignedOutEverywhere => cx.emit(WorkbenchEvent::SignedOut),
+                AccountEvent::ResetAccount(name) => {
+                    cx.emit(WorkbenchEvent::ResetAccount(name.clone()))
+                }
+            }
+        });
+        self.replace_subscription("account", subscription);
+        self.panels.account = Some(panel.clone());
         panel
     }
 
@@ -225,21 +227,35 @@ impl<B: Hooks> Workbench<B> {
         self.open_settings(Some("account"), window, cx);
     }
 
-    /// The trash view of a workspace.
+    /// The trash view of a workspace, reused while targeting the same workspace.
     pub fn trash_entity(
         &mut self,
         workspace: ItemId,
         cx: &mut Context<Self>,
     ) -> Entity<TrashView<B>> {
-        let backend = self.backend.clone();
-        let view = cx.new(|cx| TrashView::new(backend, workspace, cx));
-        let subscription = cx.subscribe(&view, |this, _, event, cx| {
-            let TrashEvent::Changed = event;
-            this.refresh_lists(cx);
-        });
-        self.replace_subscription("trash", subscription);
-        self.panels.trash = Some(view.clone());
-        view
+        let reuse = self
+            .panels
+            .trash
+            .as_ref()
+            .filter(|view| view.read(cx).workspace() == workspace)
+            .cloned();
+        match reuse {
+            Some(view) => {
+                view.update(cx, |view, cx| view.refresh(cx));
+                view
+            }
+            None => {
+                let backend = self.backend.clone();
+                let view = cx.new(|cx| TrashView::new(backend, workspace, cx));
+                let subscription = cx.subscribe(&view, |this, _, event, cx| {
+                    let TrashEvent::Changed = event;
+                    this.refresh_lists(cx);
+                });
+                self.replace_subscription("trash", subscription);
+                self.panels.trash = Some(view.clone());
+                view
+            }
+        }
     }
 
     /// Opens the selected workspace's dialog at its trash.
@@ -580,53 +596,186 @@ impl<B: Hooks> Workbench<B> {
         B: Audit + Transfer,
     {
         use gpui_kit::assets::IconName as Lucide;
-        let general = self.general_entity(workspace, window, cx);
-        let members = self.members_entity(workspace, window, cx);
-        let roles = cx.new(|cx| {
-            crate::shared::panels::roles::RolesPanel::new(
-                self.backend.clone(),
-                workspace,
-                window,
-                cx,
-            )
-        });
-        let sharing = cx.new(|cx| {
-            crate::shared::panels::workspace_sharing::WorkspaceSharingPanel::new(
-                self.backend.clone(),
-                workspace,
-                cx,
-            )
-        });
-        let trash = self.trash_entity(workspace, cx);
+        use std::rc::Rc;
+
+        // Construct only the initially selected page eagerly on `&mut self`
+        // (defaulting to `"general"` when `None` or unrecognized); all other
+        // workspace dialog pages stay lazy until selected in `PagedView`.
+        let requested = self.requested_workspace_page.clone();
+        let initial = match requested.as_deref() {
+            Some(
+                id @ ("general" | "members" | "roles" | "sharing" | "audit" | "trash" | "transfer"
+                | "shared-plugins"),
+            ) => id,
+            Some(id) if id.starts_with("plugin:") => id,
+            _ => "general",
+        };
+
         let this = cx.entity().downgrade();
-        vec![
+        let general_page = if initial == "general" {
+            let general = self.general_entity(workspace, window, cx);
             SettingsPage::view(
                 "general",
                 Icon::new(Lucide::Settings),
                 tr("workspace_general.page"),
                 general,
             )
-            .protected(),
-            // The members' safety numbers make the page a protected part
-            // (themes section 8).
+            .protected()
+        } else {
+            let wb_general = this.clone();
+            SettingsPage::lazy(
+                "general",
+                Icon::new(Lucide::Settings),
+                tr("workspace_general.page"),
+                move |window, cx| {
+                    if let Some(wb) = wb_general.upgrade() {
+                        let view: AnyView = wb
+                            .update(cx, |wb, cx| wb.general_entity(workspace, window, cx))
+                            .into();
+                        Rc::new(move |_, _| view.clone().into_any_element())
+                    } else {
+                        Rc::new(|_, _| div().into_any_element())
+                    }
+                },
+            )
+            .protected()
+        };
+
+        // The members' safety numbers make the page a protected part
+        // (themes section 8).
+        let members_page = if initial == "members" {
+            let members = self.members_entity(workspace, window, cx);
             SettingsPage::view(
                 "members",
                 Icon::new(Lucide::Users),
                 tr("members.page"),
                 members,
             )
-            .protected(),
+            .protected()
+        } else {
+            let wb_members = this.clone();
+            SettingsPage::lazy(
+                "members",
+                Icon::new(Lucide::Users),
+                tr("members.page"),
+                move |window, cx| {
+                    if let Some(wb) = wb_members.upgrade() {
+                        let view: AnyView = wb
+                            .update(cx, |wb, cx| wb.members_entity(workspace, window, cx))
+                            .into();
+                        Rc::new(move |_, _| view.clone().into_any_element())
+                    } else {
+                        Rc::new(|_, _| div().into_any_element())
+                    }
+                },
+            )
+            .protected()
+        };
+
+        let roles_backend = self.backend.clone();
+        let roles_page = if initial == "roles" {
+            let roles = cx.new(|cx| {
+                crate::shared::panels::roles::RolesPanel::new(roles_backend, workspace, window, cx)
+            });
             SettingsPage::view("roles", Icon::new(Lucide::Shield), tr("roles.page"), roles)
-                .protected(),
+                .protected()
+        } else {
+            SettingsPage::lazy_view(
+                "roles",
+                Icon::new(Lucide::Shield),
+                tr("roles.page"),
+                move |window, cx| {
+                    cx.new(|cx| {
+                        crate::shared::panels::roles::RolesPanel::new(
+                            roles_backend,
+                            workspace,
+                            window,
+                            cx,
+                        )
+                    })
+                },
+            )
+            .protected()
+        };
+
+        let sharing_backend = self.backend.clone();
+        let sharing_page = if initial == "sharing" {
+            let sharing = cx.new(|cx| {
+                crate::shared::panels::workspace_sharing::WorkspaceSharingPanel::new(
+                    sharing_backend,
+                    workspace,
+                    cx,
+                )
+            });
             SettingsPage::view(
                 "sharing",
                 Icon::new(Lucide::Globe),
                 tr("workspace_sharing.page"),
                 sharing,
             )
-            .protected(),
-            crate::shared::audit::audit_page(self.backend.clone(), workspace, window, cx),
-            SettingsPage::view("trash", Icon::new(Lucide::Trash), tr("tree.trash"), trash),
+            .protected()
+        } else {
+            SettingsPage::lazy_view(
+                "sharing",
+                Icon::new(Lucide::Globe),
+                tr("workspace_sharing.page"),
+                move |_, cx| {
+                    cx.new(|cx| {
+                        crate::shared::panels::workspace_sharing::WorkspaceSharingPanel::new(
+                            sharing_backend,
+                            workspace,
+                            cx,
+                        )
+                    })
+                },
+            )
+            .protected()
+        };
+
+        let audit_backend = self.backend.clone();
+        let audit_page = if initial == "audit" {
+            crate::shared::audit::audit_page(audit_backend, workspace, window, cx)
+        } else {
+            SettingsPage::lazy(
+                "audit",
+                Icon::new(Lucide::ScrollText),
+                tr("audit.title"),
+                move |window, cx| {
+                    crate::shared::audit::audit_page(audit_backend, workspace, window, cx)
+                        .materialize(window, cx)
+                },
+            )
+        };
+
+        let trash_page = if initial == "trash" {
+            let trash = self.trash_entity(workspace, cx);
+            SettingsPage::view("trash", Icon::new(Lucide::Trash), tr("tree.trash"), trash)
+        } else {
+            let wb_trash = this.clone();
+            SettingsPage::lazy(
+                "trash",
+                Icon::new(Lucide::Trash),
+                tr("tree.trash"),
+                move |_, cx| {
+                    if let Some(wb) = wb_trash.upgrade() {
+                        let view: AnyView = wb
+                            .update(cx, |wb, cx| wb.trash_entity(workspace, cx))
+                            .into();
+                        Rc::new(move |_, _| view.clone().into_any_element())
+                    } else {
+                        Rc::new(|_, _| div().into_any_element())
+                    }
+                },
+            )
+        };
+
+        vec![
+            general_page,
+            members_page,
+            roles_page,
+            sharing_page,
+            audit_page,
+            trash_page,
             crate::shared::transfer::transfer_page(&this),
         ]
     }
@@ -771,7 +920,13 @@ impl<B: Hooks> Workbench<B> {
             return;
         };
         if *account && let Some(panel) = &self.panels.account {
-            panel.update(cx, |panel, cx| panel.refresh(cx));
+            panel.update(cx, |panel, cx| {
+                if panel.has_loaded() {
+                    panel.refresh(cx);
+                } else {
+                    panel.mark_needs_refresh();
+                }
+            });
         }
         if let Some(members) = &self.panels.members
             && workspaces.contains(&members.read(cx).workspace())

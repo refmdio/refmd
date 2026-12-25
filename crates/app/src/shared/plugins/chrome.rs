@@ -69,25 +69,39 @@ impl<B: Hooks> Workbench<B> {
     pub(crate) fn sync_status_items(&mut self, cx: &mut Context<Self>) {
         let Some(host) = self.plugin_host() else {
             self.plugins.status_items.clear();
+            self.status_items_sent.clear();
             return;
         };
         let wanted = status_bar_items(&enabled(host.as_ref()));
+        if wanted.is_empty() {
+            self.plugins.status_items.clear();
+            self.status_items_sent.clear();
+            return;
+        }
         self.plugins.status_items.retain(|(existing, _)| {
             wanted
                 .iter()
                 .any(|item| item.plugin == existing.plugin && item.id == existing.id)
         });
-        let active = self.editor.as_ref().and_then(|editor| {
-            let editor = editor.read(cx);
-            if editor.is_scratch() {
-                return None;
-            }
-            let doc = document_id(editor.workspace(), editor.resource());
-            let body = editor.body().read(cx);
-            let text = body.value().to_string();
-            let range = body.selected_range();
-            Some((doc, text, (range.start, range.end)))
+        self.status_items_sent.retain(|(plugin, id), _| {
+            wanted
+                .iter()
+                .any(|item| &item.plugin == plugin && &item.id == id)
         });
+        let any_follows = wanted.iter().any(|item| item.follows_selection);
+        let active = any_follows
+            .then(|| {
+                let editor = self.editor.as_ref()?.read(cx);
+                if editor.is_scratch() {
+                    return None;
+                }
+                let doc = document_id(editor.workspace(), editor.resource());
+                let body = editor.body().read(cx);
+                let text = body.value();
+                let range = body.selected_range();
+                Some((doc, text, (range.start, range.end)))
+            })
+            .flatten();
         for item in wanted {
             let exists = self
                 .plugins
@@ -115,6 +129,9 @@ impl<B: Hooks> Workbench<B> {
                 self.plugins.status_items.push((item, view));
             }
         }
+        if !any_follows {
+            return;
+        }
         if let Some((doc, text, selection)) = active {
             let readable_plugins: std::collections::HashSet<String> = enabled(host.as_ref())
                 .into_iter()
@@ -128,6 +145,18 @@ impl<B: Hooks> Workbench<B> {
             for (item, view) in views {
                 if item.follows_selection {
                     let can_read = readable_plugins.contains(&item.plugin);
+                    let key = (item.plugin.clone(), item.id.clone());
+                    let unchanged = self.status_items_sent.get(&key).is_some_and(
+                        |(prev_doc, prev_text, prev_sel, prev_can_read)| {
+                            prev_doc == &doc
+                                && *prev_sel == selection
+                                && *prev_can_read == can_read
+                                && crate::shared::shell::same_shared_str(prev_text, &text)
+                        },
+                    );
+                    if unchanged {
+                        continue;
+                    }
                     view.update(cx, |view, cx| {
                         view.set_document(Some(doc.clone()), cx);
                         // C10: Only push active document plaintext to ambient
@@ -136,9 +165,12 @@ impl<B: Hooks> Workbench<B> {
                             view.send_text(&text, selection, cx);
                         }
                     });
+                    self.status_items_sent
+                        .insert(key, (doc.clone(), text.clone(), selection, can_read));
                 }
             }
         } else {
+            self.status_items_sent.clear();
             let views: Vec<(StatusBarItem, Entity<PluginView>)> = self.plugins.status_items.clone();
             for (item, view) in views {
                 if item.follows_selection {
@@ -179,14 +211,16 @@ impl<B: Hooks> Workbench<B> {
     pub(crate) fn sync_document_headers(&mut self, cx: &mut Context<Self>) {
         let Some(host) = self.plugin_host() else {
             self.plugins.doc_headers.clear();
+            self.doc_headers_tags_cache.clear();
             return;
         };
         let offered = document_headers(&enabled(host.as_ref()));
         if offered.is_empty() {
             self.plugins.doc_headers.clear();
+            self.doc_headers_tags_cache.clear();
             return;
         }
-        let open_docs: Vec<((ItemId, ItemId), String, Vec<String>)> = self
+        let raw_docs: Vec<((ItemId, ItemId), SharedString)> = self
             .editing
             .open
             .iter()
@@ -194,15 +228,29 @@ impl<B: Hooks> Workbench<B> {
                 open.view.is_none() && !crate::shared::scratch::is_scratch_workspace(key.1)
             })
             .map(|(&(_, workspace, resource), open)| {
-                let text = open.editor.read(cx).body().read(cx).value().to_string();
-                let tags = crate::shared::tags::extract_markdown_tags(&text);
-                ((workspace, resource), text, tags)
+                let text = open.editor.read(cx).body().read(cx).value();
+                ((workspace, resource), text)
             })
             .collect();
         self.plugins
             .doc_headers
-            .retain(|doc, _| open_docs.iter().any(|(open, _, _)| open == doc));
-        for (doc, text, tags) in open_docs {
+            .retain(|doc, _| raw_docs.iter().any(|(open, _)| open == doc));
+        self.doc_headers_tags_cache
+            .retain(|doc, _| raw_docs.iter().any(|(open, _)| open == doc));
+        for (doc, text) in raw_docs {
+            let tags = match self.doc_headers_tags_cache.get(&doc) {
+                Some((cached_text, cached_tags))
+                    if crate::shared::shell::same_shared_str(cached_text, &text) =>
+                {
+                    cached_tags.clone()
+                }
+                _ => {
+                    let extracted = crate::shared::tags::extract_markdown_tags(&text);
+                    self.doc_headers_tags_cache
+                        .insert(doc, (text.clone(), extracted.clone()));
+                    extracted
+                }
+            };
             let matching: Vec<(String, String)> = offered
                 .iter()
                 .filter(|header| {
@@ -269,37 +317,54 @@ impl<B: Hooks> Workbench<B> {
     /// flags when the file tree or open tabs change (section 6.15).
     pub(crate) fn sync_tree_decorations(&mut self, cx: &mut Context<Self>) {
         let Some(host) = self.plugin_host() else {
-            self.plugins.tree_decorations.clear();
+            if !self.plugins.tree_decorations.is_empty() {
+                self.plugins.tree_decorations.clear();
+                self.tree_decorations_gen = self.tree_decorations_gen.wrapping_add(1);
+            }
             return;
         };
         let decorators = tree_decorators(&enabled(host.as_ref()));
         if decorators.is_empty() {
-            self.plugins.tree_decorations.clear();
+            if !self.plugins.tree_decorations.is_empty() {
+                self.plugins.tree_decorations.clear();
+                self.tree_decorations_gen = self.tree_decorations_gen.wrapping_add(1);
+            }
             return;
-        }
-        let mut items: Vec<String> = Vec::new();
-        if let Some(workspace) = self.workspace {
-            for doc in &self.documents {
-                items.push(document_id(workspace, doc.resource));
-            }
-        }
-        for (_, _, tab) in self.editing.layout.tabs() {
-            if let Some((workspace, resource)) = tab.document() {
-                let id = document_id(workspace, resource);
-                if !items.contains(&id) {
-                    items.push(id);
-                }
-            }
         }
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         decorators.hash(&mut hasher);
         self.workspace.hash(&mut hasher);
-        items.hash(&mut hasher);
+        self.documents.len().hash(&mut hasher);
+        for doc in &self.documents {
+            doc.resource.hash(&mut hasher);
+        }
+        for (_, _, tab) in self.editing.layout.tabs() {
+            if let Some(doc) = tab.document() {
+                doc.hash(&mut hasher);
+            }
+        }
         let key = hasher.finish();
         if self.plugins.tree_decorations_key == key {
             return;
         }
         self.plugins.tree_decorations_key = key;
+        let mut items: Vec<String> = Vec::with_capacity(self.documents.len());
+        let mut seen_pairs: std::collections::HashSet<(ItemId, ItemId)> =
+            std::collections::HashSet::with_capacity(self.documents.len());
+        if let Some(workspace) = self.workspace {
+            for doc in &self.documents {
+                if seen_pairs.insert((workspace, doc.resource)) {
+                    items.push(document_id(workspace, doc.resource));
+                }
+            }
+        }
+        for (_, _, tab) in self.editing.layout.tabs() {
+            if let Some((workspace, resource)) = tab.document()
+                && seen_pairs.insert((workspace, resource))
+            {
+                items.push(document_id(workspace, resource));
+            }
+        }
         let workspace = self.workspace.map(|ws| ws.encode());
         // C10: `tree.decorate` runs automatically for every document in the
         // workspace; mark document IDs `DATA_ONLY` so plugins without
@@ -361,6 +426,7 @@ impl<B: Hooks> Workbench<B> {
             this.update(cx, |this, cx| {
                 if this.plugins.tree_decorations_key == key {
                     this.plugins.tree_decorations = merged;
+                    this.tree_decorations_gen = this.tree_decorations_gen.wrapping_add(1);
                     cx.notify();
                 }
             })

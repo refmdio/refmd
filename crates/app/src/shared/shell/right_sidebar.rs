@@ -6,7 +6,10 @@ use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::{LeftView, RightView, SIDEBAR, counts, outline, window_controls};
+use super::{
+    LeftView, LinksCache, OutlineCache, RightView, SIDEBAR, outline, same_shared_str,
+    window_controls,
+};
 use crate::i18n::tr;
 use crate::shared::theme_parts::{PartName, Themed as _, chain, within};
 use crate::shared::workbench::{Hooks, Workbench};
@@ -439,9 +442,7 @@ impl<B: Hooks> Workbench<B> {
         let title = tab
             .map(|tab| self.tab_title(tab))
             .unwrap_or_else(|| tr("shell.right_sidebar").to_string());
-        let count_line = self.editor.as_ref().map(|editor| {
-            let text = editor.read(cx).body().read(cx).value();
-            let (words, chars) = counts(&text);
+        let count_line = self.active_document_counts(cx).map(|(words, chars)| {
             format!(
                 "{}, {}",
                 crate::i18n::count("count.words", words),
@@ -544,8 +545,31 @@ impl<B: Hooks> Workbench<B> {
                 .child(tr("shell.no_headings"))
                 .into_any_element();
         };
-        let text = editor.read(cx).body().read(cx).value();
-        let headings = outline(&text);
+        let (doc, text) = {
+            let ed = editor.read(cx);
+            ((ed.workspace(), ed.resource()), ed.body().read(cx).value())
+        };
+        let headings = {
+            let hit = self
+                .shell
+                .outline_cache
+                .borrow()
+                .as_ref()
+                .filter(|c| c.doc == doc && same_shared_str(&c.text, &text))
+                .map(|c| std::rc::Rc::clone(&c.headings));
+            match hit {
+                Some(cached) => cached,
+                None => {
+                    let parsed: std::rc::Rc<[super::Heading]> = outline(&text).into();
+                    *self.shell.outline_cache.borrow_mut() = Some(OutlineCache {
+                        doc,
+                        text,
+                        headings: std::rc::Rc::clone(&parsed),
+                    });
+                    parsed
+                }
+            }
+        };
         if headings.is_empty() {
             return div()
                 .p_4()
@@ -568,14 +592,15 @@ impl<B: Hooks> Workbench<B> {
             .when(narrow, |this| this.px_3().py_2().gap(px(2.)))
             .when(!narrow, |this| this.px_2().py_2())
             .overflow_y_scroll()
-            .children(headings.into_iter().enumerate().map(|(index, heading)| {
+            .children(headings.iter().enumerate().map(|(index, heading)| {
                 let editor = editor.clone();
                 let line = heading.line;
+                let heading_text = heading.text.clone();
                 let wb = cx.entity().downgrade();
                 div()
                     .id(("outline-heading", index))
                     .role(Role::ListItem)
-                    .aria_label(SharedString::from(heading.text.clone()))
+                    .aria_label(SharedString::from(heading_text.clone()))
                     .test_support()
                     .h(if narrow { rems(2.625) } else { rems(1.5625) })
                     .flex()
@@ -589,7 +614,7 @@ impl<B: Hooks> Workbench<B> {
                     .rounded(if narrow { rems(0.625) } else { rems(0.5) })
                     .text_size(if narrow { rems(0.9375) } else { rems(0.8125) })
                     .hover(|this| this.bg(cx.theme().sidebar_accent))
-                    .child(div().truncate().child(heading.text))
+                    .child(div().truncate().child(heading_text))
                     .on_click(move |_, window, cx| {
                         editor.update(cx, |editor, cx| editor.go_to_line(line, window, cx));
                         if narrow {
@@ -731,18 +756,55 @@ impl<B: Hooks> Workbench<B> {
         let muted = cx.theme().muted_foreground;
         let Some((workspace, resource, text)) = self.editor.as_ref().map(|ed| {
             let ed = ed.read(cx);
-            (
-                ed.workspace(),
-                ed.resource(),
-                ed.body().read(cx).value().to_string(),
-            )
+            (ed.workspace(), ed.resource(), ed.body().read(cx).value())
         }) else {
             return div().into_any_element();
         };
-        let outgoing =
-            crate::shared::features::outgoing_links(&text, workspace, resource, &self.documents);
-        let unlinked =
-            crate::shared::features::unlinked_mentions(&text, workspace, resource, &self.documents);
+        let docs_hash = self.documents_hash();
+        let (outgoing, unlinked) = {
+            let doc = (workspace, resource);
+            let hit = self
+                .shell
+                .links_cache
+                .borrow()
+                .as_ref()
+                .filter(|c| {
+                    c.doc == doc && c.docs_hash == docs_hash && same_shared_str(&c.text, &text)
+                })
+                .map(|c| {
+                    (
+                        std::rc::Rc::clone(&c.outgoing),
+                        std::rc::Rc::clone(&c.unlinked),
+                    )
+                });
+            match hit {
+                Some(pair) => pair,
+                None => {
+                    let out: std::rc::Rc<[_]> = crate::shared::features::outgoing_links(
+                        &text,
+                        workspace,
+                        resource,
+                        &self.documents,
+                    )
+                    .into();
+                    let unl: std::rc::Rc<[_]> = crate::shared::features::unlinked_mentions(
+                        &text,
+                        workspace,
+                        resource,
+                        &self.documents,
+                    )
+                    .into();
+                    *self.shell.links_cache.borrow_mut() = Some(LinksCache {
+                        doc,
+                        docs_hash,
+                        text,
+                        outgoing: std::rc::Rc::clone(&out),
+                        unlinked: std::rc::Rc::clone(&unl),
+                    });
+                    (out, unl)
+                }
+            }
+        };
         let mut out_section = v_flex()
             .gap_1p5()
             .child(crate::shared::workbench::section_heading(
@@ -753,12 +815,12 @@ impl<B: Hooks> Workbench<B> {
             out_section =
                 out_section.child(div().text_xs().text_color(muted).child(tr("outgoing.none")));
         } else {
-            for (index, doc) in outgoing.into_iter().enumerate() {
+            for (index, doc) in outgoing.iter().enumerate() {
                 let target = doc.resource;
                 let title = if doc.title.trim().is_empty() {
                     tr("workbench.untitled").to_string()
                 } else {
-                    doc.title
+                    doc.title.clone()
                 };
                 out_section = out_section.child(
                     div()
@@ -791,10 +853,10 @@ impl<B: Hooks> Workbench<B> {
                     .child(tr("outgoing.unlinked_none")),
             );
         } else {
-            for (index, doc) in unlinked.into_iter().enumerate() {
+            for (index, doc) in unlinked.iter().enumerate() {
                 let target = doc.resource;
                 let title = doc.title.clone();
-                let title_for_link = doc.title;
+                let title_for_link = doc.title.clone();
                 unlinked_section = unlinked_section.child(
                     h_flex()
                         .id(("unlinked-mention", index))

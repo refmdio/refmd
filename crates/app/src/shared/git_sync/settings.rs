@@ -56,7 +56,16 @@ async fn load_workspace_state(
         ..Config::default()
     });
     let tz_offset_minutes = host.time_offset_minutes();
-    let inspection = inspect_workspace(host, Some(&config), &data.state, workspace).await;
+    let (tracked_count, pending_changes, conflicts) = if configured {
+        let inspection = inspect_workspace(host, Some(&config), &data.state, workspace).await;
+        (
+            inspection.tracked_count,
+            inspection.changes,
+            inspection.conflicts,
+        )
+    } else {
+        (0, Vec::new(), Vec::new())
+    };
     let commit_short = data
         .state
         .commit
@@ -67,7 +76,6 @@ async fn load_workspace_state(
         .synced_at
         .or((data.state.time > 0).then_some(data.state.time))
         .map(|ts| format_timestamp(ts, tz_offset_minutes));
-    let tracked_count = inspection.tracked_count;
     let excluded_count = data.state.excluded.len();
     let has_secret = host
         .credential(&credential_name(workspace))
@@ -88,8 +96,8 @@ async fn load_workspace_state(
         last_synced,
         tracked_count,
         excluded_count,
-        pending_changes: inspection.changes,
-        conflicts: inspection.conflicts,
+        pending_changes,
+        conflicts,
         history: data.state.history,
         tz_offset_minutes,
     })
@@ -390,7 +398,7 @@ impl<B: Hooks> GitSyncSettingsView<B> {
                 });
             })
             .detach();
-        } else {
+        } else if self.configured {
             let draft_config = Config {
                 included_documents: self.selection.included_documents.clone(),
                 included_folders: self.selection.included_folders.clone(),
@@ -415,6 +423,8 @@ impl<B: Hooks> GitSyncSettingsView<B> {
                 });
             })
             .detach();
+        } else {
+            cx.notify();
         }
     }
 

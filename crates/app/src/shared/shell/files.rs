@@ -142,8 +142,7 @@ impl<B: Hooks> Workbench<B> {
             .editor
             .as_ref()
             .map(|editor| editor.read(cx).resource());
-        let mut rows = Vec::new();
-        self.tree(None, selected, 0, &mut rows);
+        let rows = self.cached_tree_rows(selected);
         let body = if self.workspace.is_none() {
             div()
                 .p_4()

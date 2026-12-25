@@ -113,6 +113,7 @@ pub struct DocumentDetails<B: References> {
     tags: Vec<String>,
     body_tags: Vec<String>,
     live_markdown: bool,
+    last_markdown: Option<SharedString>,
     suggestions: Vec<String>,
     backlinks: Option<Vec<DocumentItem>>,
     input: Entity<InputState>,
@@ -123,11 +124,44 @@ pub struct DocumentDetails<B: References> {
 impl<B: References> EventEmitter<DetailsEvent> for DocumentDetails<B> {}
 
 impl<B: References> DocumentDetails<B> {
+    #[cfg(test)]
     pub fn new(
         backend: Rc<B>,
         workspace: ItemId,
         resource: ItemId,
         title: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::build(backend, workspace, resource, title, None, window, cx)
+    }
+
+    pub(super) fn new_with_markdown(
+        backend: Rc<B>,
+        workspace: ItemId,
+        resource: ItemId,
+        title: String,
+        initial_markdown: SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::build(
+            backend,
+            workspace,
+            resource,
+            title,
+            Some(initial_markdown),
+            window,
+            cx,
+        )
+    }
+
+    fn build(
+        backend: Rc<B>,
+        workspace: ItemId,
+        resource: ItemId,
+        title: String,
+        initial_markdown: Option<SharedString>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -138,14 +172,22 @@ impl<B: References> DocumentDetails<B> {
                 this.add_typed(window, cx);
             }
         });
+        let (body_tags, live_markdown, last_markdown) = match initial_markdown {
+            Some(markdown) => {
+                let extracted = extract_markdown_tags(&markdown);
+                (extracted, true, Some(markdown))
+            }
+            None => (Vec::new(), false, None),
+        };
         let mut details = Self {
             backend,
             workspace,
             resource,
             title,
             tags: Vec::new(),
-            body_tags: Vec::new(),
-            live_markdown: false,
+            body_tags,
+            live_markdown,
+            last_markdown,
             suggestions: Vec::new(),
             backlinks: None,
             input,
@@ -167,9 +209,17 @@ impl<B: References> DocumentDetails<B> {
     }
 
     /// Updates inline / front-matter tags extracted from the document's live Markdown text.
-    pub fn set_markdown(&mut self, text: &str, cx: &mut Context<Self>) {
+    pub(super) fn set_markdown_shared(&mut self, text: SharedString, cx: &mut Context<Self>) {
+        if self
+            .last_markdown
+            .as_ref()
+            .is_some_and(|prev| super::shell::same_shared_str(prev, &text))
+        {
+            return;
+        }
+        self.last_markdown = Some(text.clone());
         self.live_markdown = true;
-        let next = extract_markdown_tags(text);
+        let next = extract_markdown_tags(&text);
         if self.body_tags != next {
             self.body_tags = next;
             cx.notify();
@@ -187,18 +237,20 @@ impl<B: References> DocumentDetails<B> {
             }
             cx.notify();
         });
-        let text = self.backend.document_text(workspace, resource);
-        settle_in(self, window, cx, text, |this, result, _, cx| {
-            if !this.live_markdown
-                && let Ok(markdown) = result
-            {
-                let next = extract_markdown_tags(&markdown);
-                if this.body_tags != next {
-                    this.body_tags = next;
-                    cx.notify();
+        if !self.live_markdown {
+            let text = self.backend.document_text(workspace, resource);
+            settle_in(self, window, cx, text, |this, result, _, cx| {
+                if !this.live_markdown
+                    && let Ok(markdown) = result
+                {
+                    let next = extract_markdown_tags(&markdown);
+                    if this.body_tags != next {
+                        this.body_tags = next;
+                        cx.notify();
+                    }
                 }
-            }
-        });
+            });
+        }
         let suggestions = self.backend.workspace_tags(workspace);
         settle_in(self, window, cx, suggestions, |this, result, _, cx| {
             this.suggestions = result.unwrap_or_default();
@@ -483,25 +535,29 @@ pub fn side_details<B: Hooks + References>(
 ) {
     let Some(editor) = workbench.editor.clone() else {
         workbench.shell.details = None;
+        workbench.shell.details_body = None;
         return;
     };
-    let document = {
+    let (document, body) = {
         let editor = editor.read(cx);
         if editor.is_scratch() {
             workbench.shell.details = None;
+            workbench.shell.details_body = None;
             return;
         }
-        (editor.workspace(), editor.resource())
+        (
+            (editor.workspace(), editor.resource()),
+            editor.body().clone(),
+        )
     };
-    let current_text = editor.read(cx).body().read(cx).value().to_string();
-    if let Some((shown, view)) = workbench.shell.details.as_ref()
+    let body_id = body.entity_id();
+    if let Some((shown, _)) = workbench.shell.details.as_ref()
         && *shown == document
+        && workbench.shell.details_body == Some(body_id)
     {
-        if let Ok(details) = view.clone().downcast::<DocumentDetails<B>>() {
-            details.update(cx, |details, cx| details.set_markdown(&current_text, cx));
-        }
         return;
     }
+    let current_text = body.read(cx).value();
     let title = workbench
         .documents
         .iter()
@@ -509,16 +565,21 @@ pub fn side_details<B: Hooks + References>(
         .map(|item| item.title.clone())
         .unwrap_or_default();
     let backend = workbench.backend.clone();
-    let body = editor.read(cx).body().clone();
     let details = cx.new(|cx| {
-        let mut details = DocumentDetails::new(backend, document.0, document.1, title, window, cx);
-        details.set_markdown(&current_text, cx);
-        details
+        DocumentDetails::new_with_markdown(
+            backend,
+            document.0,
+            document.1,
+            title,
+            current_text,
+            window,
+            cx,
+        )
     });
     let details_for_body = details.downgrade();
     cx.observe(&body, move |_, body, cx| {
-        let text = body.read(cx).value().to_string();
-        let _ = details_for_body.update(cx, |details, cx| details.set_markdown(&text, cx));
+        let text = body.read(cx).value();
+        let _ = details_for_body.update(cx, |details, cx| details.set_markdown_shared(text, cx));
     })
     .detach();
     cx.subscribe_in(&details, window, |this, _, event, window, cx| {
@@ -526,6 +587,7 @@ pub fn side_details<B: Hooks + References>(
         this.open_in_new_tab(*resource, window, cx);
     })
     .detach();
+    workbench.shell.details_body = Some(body_id);
     workbench.shell.details = Some((document, details.into()));
 }
 

@@ -27,9 +27,18 @@ impl<B: Hooks> Workbench<B> {
             .collect();
         let has_workspace = self.selected_workspace().is_some() && !self.is_guest();
         let catalog = self.personal_plugins.clone();
+        let plugins_visible = self
+            .settings_view
+            .as_ref()
+            .and_then(WeakEntity::upgrade)
+            .is_some_and(|view| view.read(cx).selected() == Some("plugins"));
         panel.update(cx, |panel, cx| {
             panel.set_personal_scope(allowed_workspaces, catalog, has_workspace, cx);
-            panel.refresh(window, cx);
+            if plugins_visible {
+                panel.refresh(window, cx);
+            } else {
+                panel.mark_needs_refresh();
+            }
         });
     }
 
@@ -180,12 +189,15 @@ impl<B: Hooks> Workbench<B> {
                 return;
             };
             let parsed = WorkspacePlugins::from_json(raw.as_deref());
+            let changed = this.workspace_plugins.get(&workspace) != Some(&parsed);
             this.workspace_plugins.insert(workspace, parsed);
-            this.sync_open_workspace_plugins_panel(workspace, cx);
-            if this.workspace == Some(workspace) {
-                this.apply_active_workspace_plugins(cx);
+            if changed {
+                this.sync_open_workspace_plugins_panel(workspace, cx);
+                if this.workspace == Some(workspace) {
+                    this.apply_active_workspace_plugins(cx);
+                }
+                cx.notify();
             }
-            cx.notify();
         });
     }
 
@@ -207,6 +219,9 @@ impl<B: Hooks> Workbench<B> {
         self.plugins.doc_headers.clear();
         self.plugins.tree_decorations.clear();
         self.plugins.tree_decorations_key = 0;
+        self.tree_decorations_gen = self.tree_decorations_gen.wrapping_add(1);
+        self.status_items_sent.clear();
+        self.doc_headers_tags_cache.clear();
         if self
             .plugins
             .pending_position

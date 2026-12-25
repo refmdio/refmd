@@ -272,6 +272,6 @@ impl<B: Hooks> Workbench<B> {
         if self.editor.is_none() {
             self.plugins_follow_document(false, window, cx);
         }
-        self.check_open_documents(window, cx);
+        self.check_open_documents_for_layout(window, cx);
     }
 }

@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -9,7 +10,13 @@ use super::super::theme_parts::{
     dialog_part_then, protect_controls, protected_surface, release_protected_page,
 };
 
-pub(super) type Content = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
+pub(crate) type Content = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
+type LazyContent = Box<dyn FnOnce(&mut Window, &mut App) -> Content>;
+
+enum PageBody {
+    Ready(Content),
+    Lazy(LazyContent),
+}
 
 /// A page of a dialog of pages, such as the settings.
 #[derive(Clone)]
@@ -23,7 +30,7 @@ pub struct SettingsPage {
     /// Whether the page is drawn as a protected surface (themes section 8),
     /// as the account's and the plugins' permissions are.
     protected: bool,
-    pub(super) content: Content,
+    body: Rc<RefCell<PageBody>>,
 }
 
 impl SettingsPage {
@@ -39,8 +46,38 @@ impl SettingsPage {
             label: label.into(),
             section: None,
             protected: false,
-            content: Rc::new(content),
+            body: Rc::new(RefCell::new(PageBody::Ready(Rc::new(content)))),
         }
+    }
+
+    /// A page whose content builder runs only when the page is first shown.
+    pub fn lazy(
+        id: impl Into<SharedString>,
+        icon: impl Into<Icon>,
+        label: impl Into<SharedString>,
+        build: impl FnOnce(&mut Window, &mut App) -> Content + 'static,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            icon: icon.into(),
+            label: label.into(),
+            section: None,
+            protected: false,
+            body: Rc::new(RefCell::new(PageBody::Lazy(Box::new(build)))),
+        }
+    }
+
+    /// A page whose view entity is constructed only when the page is first shown.
+    pub fn lazy_view<V: Into<AnyView>>(
+        id: impl Into<SharedString>,
+        icon: impl Into<Icon>,
+        label: impl Into<SharedString>,
+        build: impl FnOnce(&mut Window, &mut App) -> V + 'static,
+    ) -> Self {
+        Self::lazy(id, icon, label, move |window, cx| {
+            let view: AnyView = build(window, cx).into();
+            Rc::new(move |_, _| view.clone().into_any_element())
+        })
     }
 
     /// Places this page under a sidebar section heading in [`PagedView`].
@@ -65,6 +102,40 @@ impl SettingsPage {
     ) -> Self {
         let view: AnyView = view.into();
         Self::new(id, icon, label, move |_, _| view.clone().into_any_element())
+    }
+
+    /// Wraps this page's rendered content without forcing lazy pages to
+    /// materialize eagerly.
+    pub(super) fn wrap(&mut self, wrapper: impl FnOnce(Content) -> Content + 'static) {
+        let placeholder: Content = Rc::new(|_, _| div().into_any_element());
+        let prev = std::mem::replace(&mut *self.body.borrow_mut(), PageBody::Ready(placeholder));
+        let next = match prev {
+            PageBody::Ready(inner) => PageBody::Ready(wrapper(inner)),
+            PageBody::Lazy(build) => {
+                PageBody::Lazy(Box::new(move |window, cx| wrapper(build(window, cx))))
+            }
+        };
+        *self.body.borrow_mut() = next;
+    }
+
+    /// Materializes a lazy page on first access and returns its cached [`Content`].
+    pub(crate) fn materialize(&self, window: &mut Window, cx: &mut App) -> Content {
+        if let PageBody::Ready(content) = &*self.body.borrow() {
+            return content.clone();
+        }
+        let placeholder: Content = Rc::new(|_, _| div().into_any_element());
+        let prev = std::mem::replace(&mut *self.body.borrow_mut(), PageBody::Ready(placeholder));
+        match prev {
+            PageBody::Ready(content) => {
+                *self.body.borrow_mut() = PageBody::Ready(content.clone());
+                content
+            }
+            PageBody::Lazy(build) => {
+                let content = build(window, cx);
+                *self.body.borrow_mut() = PageBody::Ready(content.clone());
+                content
+            }
+        }
     }
 }
 
@@ -304,7 +375,9 @@ impl Render for PagedView {
                 }
                 items
             });
-        let content = page.map(|page| {
+        let show_content = !narrow || !self.mobile_list;
+        let content = show_content.then_some(page).flatten().map(|page| {
+            let page_content = page.materialize(window, cx);
             let back_button = narrow.then(|| {
                 Button::new("settings-mobile-back")
                     .ghost()
@@ -336,7 +409,7 @@ impl Render for PagedView {
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(page.label.clone()),
                 )
-                .child((page.content)(window, cx));
+                .child(page_content(window, cx));
             // A protected page is protected as a whole, heading and all, in
             // the colors of the dialog's surface raised to the minimum
             // contrast, so that it shows no box of other colors within the
@@ -419,4 +492,88 @@ pub fn open_paged_dialog(
     let focus = view.read(cx).focus.clone();
     window.defer(cx, move |window, cx| window.focus(&focus, cx));
     view
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        AppContext as _, Bounds, InteractiveElement as _, IntoElement as _, TestAppContext,
+        WindowBounds, WindowOptions, div, point, px, size,
+    };
+
+    use super::{PagedView, SettingsPage};
+
+    #[gpui_kit::test]
+    fn lazy_pages_materialize_once_on_first_selection(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let built_a = Rc::new(Cell::new(0usize));
+        let built_b = Rc::new(Cell::new(0usize));
+        let counter_a = built_a.clone();
+        let counter_b = built_b.clone();
+
+        let (handle, paged) = crate::shared::open_test_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    point(px(0.), px(0.)),
+                    size(px(960.), px(640.)),
+                ))),
+                ..Default::default()
+            },
+            cx,
+            move |_, cx| {
+                let pages = vec![
+                    SettingsPage::lazy(
+                        "first",
+                        gpui_kit::assets::IconName::Settings,
+                        "First",
+                        move |_, _| {
+                            counter_a.set(counter_a.get() + 1);
+                            Rc::new(|_, _| div().id("first-body").into_any_element())
+                        },
+                    ),
+                    SettingsPage::lazy(
+                        "second",
+                        gpui_kit::assets::IconName::Puzzle,
+                        "Second",
+                        move |_, _| {
+                            counter_b.set(counter_b.get() + 1);
+                            Rc::new(|_, _| div().id("second-body").into_any_element())
+                        },
+                    ),
+                ];
+                cx.new(|cx| PagedView::new("Settings".into(), None, pages, 0, cx))
+            },
+        )
+        .expect("open window");
+
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+        })
+        .unwrap();
+        assert_eq!(built_a.get(), 1);
+        assert_eq!(built_b.get(), 0, "hidden lazy page must not materialize");
+
+        cx.update_window(handle, |_, window, cx| {
+            assert!(paged.update(cx, |pv, cx| pv.select("second", cx)));
+            window.render_frame(cx);
+        })
+        .unwrap();
+        assert_eq!(built_a.get(), 1);
+        assert_eq!(built_b.get(), 1);
+
+        // Revisiting pages reuses the cached content without rebuilding.
+        cx.update_window(handle, |_, window, cx| {
+            assert!(paged.update(cx, |pv, cx| pv.select("first", cx)));
+            window.render_frame(cx);
+            assert!(paged.update(cx, |pv, cx| pv.select("second", cx)));
+            window.render_frame(cx);
+        })
+        .unwrap();
+        assert_eq!(built_a.get(), 1);
+        assert_eq!(built_b.get(), 1);
+    }
 }

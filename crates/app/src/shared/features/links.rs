@@ -1,17 +1,18 @@
 //! Outgoing links, unlinked mention detection, and note extraction helpers.
 
+use std::collections::HashSet;
+
 use crate::shared::model::{DocumentItem, ItemId};
 
-/// Finds outgoing links (`refmd://items/{workspace}/{item}`) in `text` that
-/// target documents in `documents`.
-pub fn outgoing_links(
-    text: &str,
-    workspace: ItemId,
-    current: ItemId,
-    documents: &[DocumentItem],
-) -> Vec<DocumentItem> {
+/// Collects unique outgoing target IDs (`refmd://items/{workspace}/{item}`) in
+/// `text`, excluding `current`, in order of first appearance.
+fn linked_target_ids(text: &str, workspace: ItemId, current: ItemId) -> Vec<ItemId> {
+    if text.is_empty() {
+        return Vec::new();
+    }
     let prefix = format!("refmd://items/{}/", workspace.encode());
-    let mut found = Vec::new();
+    let mut seen = HashSet::new();
+    let mut ids = Vec::new();
     let mut rest = text;
     while let Some(pos) = rest.find(&prefix) {
         let after = &rest[pos + prefix.len()..];
@@ -21,16 +22,35 @@ pub fn outgoing_links(
         let encoded = &after[..id_len];
         if let Some(target) = ItemId::decode(encoded)
             && target != current
-            && !found.iter().any(|d: &DocumentItem| d.resource == target)
-            && let Some(doc) = documents
-                .iter()
-                .find(|d| d.resource == target && !d.is_folder())
+            && seen.insert(target)
         {
-            found.push(doc.clone());
+            ids.push(target);
         }
         rest = &after[id_len..];
     }
-    found
+    ids
+}
+
+/// Finds outgoing links (`refmd://items/{workspace}/{item}`) in `text` that
+/// target documents in `documents`.
+pub fn outgoing_links(
+    text: &str,
+    workspace: ItemId,
+    current: ItemId,
+    documents: &[DocumentItem],
+) -> Vec<DocumentItem> {
+    let ids = linked_target_ids(text, workspace, current);
+    if ids.is_empty() || documents.is_empty() {
+        return Vec::new();
+    }
+    ids.into_iter()
+        .filter_map(|target| {
+            documents
+                .iter()
+                .find(|d| d.resource == target && !d.is_folder())
+                .cloned()
+        })
+        .collect()
 }
 
 /// Finds documents in `documents` whose title appears in `text` outside of
@@ -41,17 +61,19 @@ pub fn unlinked_mentions(
     current: ItemId,
     documents: &[DocumentItem],
 ) -> Vec<DocumentItem> {
-    let linked = outgoing_links(text, workspace, current, documents);
+    if text.is_empty() || documents.is_empty() {
+        return Vec::new();
+    }
+    let linked: HashSet<ItemId> = linked_target_ids(text, workspace, current)
+        .into_iter()
+        .collect();
     let mut mentions = Vec::new();
     for doc in documents {
-        if doc.resource == current || doc.is_folder() {
+        if doc.resource == current || doc.is_folder() || linked.contains(&doc.resource) {
             continue;
         }
         let title = doc.title.trim();
         if title.chars().count() < 2 {
-            continue;
-        }
-        if linked.iter().any(|d| d.resource == doc.resource) {
             continue;
         }
         if find_unlinked_mention(text, title).is_some() {
@@ -114,4 +136,50 @@ pub fn default_extract_title(selection: &str) -> String {
         .filter(|line| !line.is_empty())
         .map(|line| line.chars().take(60).collect())
         .unwrap_or_else(|| "Extracted note".to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use refmd_model::{KIND_FOLDER, KIND_MARKDOWN};
+
+    use super::{DocumentItem, ItemId, outgoing_links, unlinked_mentions};
+
+    fn doc(id: u8, title: &str, kind: &str) -> DocumentItem {
+        DocumentItem {
+            resource: ItemId([id; 16]),
+            title: title.to_owned(),
+            kind: kind.to_owned(),
+            parent: None,
+            trashed: None,
+        }
+    }
+
+    #[test]
+    fn outgoing_and_unlinked_mentions_skip_linked_current_and_folders() {
+        let ws = ItemId([9; 16]);
+        let current = doc(1, "Alpha Note", KIND_MARKDOWN);
+        let linked = doc(2, "Beta Spec", KIND_MARKDOWN);
+        let unlinked = doc(3, "Gamma Plan", KIND_MARKDOWN);
+        let folder = doc(4, "Delta Folder", KIND_FOLDER);
+        let docs = vec![
+            current.clone(),
+            linked.clone(),
+            unlinked.clone(),
+            folder.clone(),
+        ];
+
+        let text = format!(
+            "See [Beta Spec](refmd://items/{}/{}) and Gamma Plan inside Delta Folder or Alpha Note.",
+            ws.encode(),
+            linked.resource.encode()
+        );
+
+        let out = outgoing_links(&text, ws, current.resource, &docs);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].resource, linked.resource);
+
+        let mentions = unlinked_mentions(&text, ws, current.resource, &docs);
+        assert_eq!(mentions.len(), 1);
+        assert_eq!(mentions[0].resource, unlinked.resource);
+    }
 }

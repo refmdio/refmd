@@ -138,6 +138,7 @@ pub struct PluginsPanel {
     /// Whether an active workspace is open (shows the link to Workspace plugins
     /// when viewing Personal plugins).
     has_workspace: bool,
+    needs_refresh: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -215,10 +216,11 @@ impl PluginsPanel {
                 }
             }),
         ];
-        let mut panel = Self {
+        let plugins = admin.registry().plugins();
+        Self {
             admin,
             scope,
-            plugins: Vec::new(),
+            plugins,
             workspaces: Vec::new(),
             settings: HashMap::new(),
             origins: HashMap::new(),
@@ -232,10 +234,19 @@ impl PluginsPanel {
             uninstalling: None,
             keep_secrets: false,
             has_workspace: false,
+            needs_refresh: true,
             _subscriptions: subscriptions,
-        };
-        panel.refresh(window, cx);
-        panel
+        }
+    }
+
+    pub fn mark_needs_refresh(&mut self) {
+        self.needs_refresh = true;
+    }
+
+    pub fn ensure_refreshed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.needs_refresh {
+            self.refresh(window, cx);
+        }
     }
 
     #[cfg(test)]
@@ -310,7 +321,8 @@ impl PluginsPanel {
         }
     }
 
-    pub fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn refresh_contents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.needs_refresh = false;
         self.plugins = self.admin.registry().plugins();
         if self.is_personal_scope() {
             let workspaces = self.admin.workspaces();
@@ -345,6 +357,10 @@ impl PluginsPanel {
                 self.origins.insert(id, state);
             }
         }
+    }
+
+    pub fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.refresh_contents(window, cx);
         cx.notify();
     }
 
@@ -359,7 +375,10 @@ impl PluginsPanel {
 }
 
 impl Render for PluginsPanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.needs_refresh {
+            self.refresh_contents(window, cx);
+        }
         let plugins = self.plugins.clone();
         let query = self.search.read(cx).value().trim().to_lowercase();
         let matches = |plugin: &Installed| {

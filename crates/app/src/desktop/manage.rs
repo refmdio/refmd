@@ -2,6 +2,9 @@
 //! devices, and the trash: from its engine at once, and from the server's
 //! HTTP API on a background thread.
 
+use std::future::Future;
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
+
 use futures::future::ready;
 use refmd_engine::session::api::Invited as EngineInvited;
 use refmd_engine::{Id, Intent, Permission, Permissions};
@@ -21,16 +24,100 @@ fn answer<T: 'static>(result: Result<T, String>) -> Reply<T> {
     Box::pin(ready(result))
 }
 
-/// Runs `work` on a background thread, for requests to the server.
+/// Shared Tokio I/O runtime handle for server HTTP API requests so concurrent
+/// panel queries multiplex on one persistent reactor without spawning an OS
+/// thread + fresh Tokio runtime per call.
+fn http_runtime() -> &'static tokio::runtime::Handle {
+    static HANDLE: OnceLock<tokio::runtime::Handle> = OnceLock::new();
+    HANDLE.get_or_init(|| {
+        let (tx, rx) = mpsc::sync_channel(1);
+        std::thread::Builder::new()
+            .name("refmd-manage-http".into())
+            .spawn(move || {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("build desktop manage HTTP runtime");
+                let _ = tx.send(rt.handle().clone());
+                rt.block_on(std::future::pending::<()>());
+            })
+            .expect("spawn desktop manage HTTP runtime");
+        rx.recv().expect("receive desktop manage HTTP handle")
+    })
+}
+
+/// Runs an async server request directly on the shared HTTP runtime (never
+/// entering `run_blocking`, so there is zero nested-runtime panic).
+fn in_async<T, F>(future: F) -> Reply<T>
+where
+    T: Send + 'static,
+    F: Future<Output = Result<T, String>> + Send + 'static,
+{
+    #[cfg(feature = "perf-harness")]
+    let guard = crate::perf::track::begin_async();
+    let (sender, receiver) = futures::channel::oneshot::channel();
+    http_runtime().spawn(async move {
+        let _ = sender.send(future.await);
+    });
+    Box::pin(async move {
+        #[cfg(feature = "perf-harness")]
+        let _guard = guard;
+        receiver
+            .await
+            .unwrap_or_else(|_| Err("The request stopped.".to_owned()))
+    })
+}
+
+type BlockingJob = Box<dyn FnOnce() + Send + 'static>;
+
+/// Shared plain-OS-thread pool (outside any Tokio runtime context) for
+/// synchronous work or helpers such as `Inviter::invite` that call
+/// `refmd_engine::session::run_blocking` internally.
+fn dispatch_blocking(job: BlockingJob) {
+    static POOL: OnceLock<Arc<Mutex<mpsc::Sender<BlockingJob>>>> = OnceLock::new();
+    let sender = POOL.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<BlockingJob>();
+        let shared_rx = Arc::new(Mutex::new(rx));
+        for idx in 0..2 {
+            let rx = Arc::clone(&shared_rx);
+            std::thread::Builder::new()
+                .name(format!("refmd-manage-worker-{idx}"))
+                .spawn(move || {
+                    loop {
+                        let task = rx
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .recv();
+                        match task {
+                            Ok(job) => job(),
+                            Err(_) => break,
+                        }
+                    }
+                })
+                .expect("spawn desktop manage worker");
+        }
+        Arc::new(Mutex::new(tx))
+    });
+    let sent = sender
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .send(job);
+    if let Err(mpsc::SendError(job)) = sent {
+        std::thread::spawn(job);
+    }
+}
+
+/// Runs synchronous `work` on a persistent background OS worker thread outside
+/// Tokio.
 fn in_background<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, String> + Send + 'static,
 ) -> Reply<T> {
     #[cfg(feature = "perf-harness")]
     let guard = crate::perf::track::begin_async();
     let (sender, receiver) = futures::channel::oneshot::channel();
-    std::thread::spawn(move || {
+    dispatch_blocking(Box::new(move || {
         let _ = sender.send(work());
-    });
+    }));
     Box::pin(async move {
         #[cfg(feature = "perf-harness")]
         let _guard = guard;
@@ -246,9 +333,9 @@ impl Manage for Backend {
                 answer(Ok(items(pending)))
             }
             super::backend::Inviter::Api(api) => {
-                let listed = in_background(move || {
-                    refmd_engine::session::run_blocking(api.pending_invitations(workspace))
-                        .and_then(|result| result)
+                let listed = in_async(async move {
+                    api.pending_invitations(workspace)
+                        .await
                         .map_err(|error| error.to_string())
                 });
                 Box::pin(async move { Ok(items(listed.await?)) })
@@ -540,7 +627,7 @@ impl Manage for Backend {
         let Some(api) = self.api() else {
             return answer(Err(crate::i18n::tr("share.sign_in_to_publish").to_string()));
         };
-        in_background(move || {
+        in_async(async move {
             let text = refmd_engine::publication::PublicationDraft {
                 title: publish.title,
                 markdown: publish.markdown,
@@ -550,14 +637,9 @@ impl Manage for Backend {
                 language: Some(publish.language).filter(|tag| !tag.is_empty()),
                 theme: publish.theme,
             };
-            refmd_engine::session::run_blocking(api.publish_text(
-                workspace.into(),
-                resource.into(),
-                &text,
-                &options,
-            ))
-            .and_then(|result| result)
-            .map_err(|error| error.to_string())
+            api.publish_text(workspace.into(), resource.into(), &text, &options)
+                .await
+                .map_err(|error| error.to_string())
         })
     }
 
@@ -569,9 +651,9 @@ impl Manage for Backend {
         let Some(api) = self.api() else {
             return answer(Ok(None));
         };
-        in_background(move || {
-            refmd_engine::session::run_blocking(api.publication(workspace.into(), resource.into()))
-                .and_then(|result| result)
+        in_async(async move {
+            api.publication(workspace.into(), resource.into())
+                .await
                 .map(|state| {
                     state.map(|state| crate::shared::manage::PublicationState {
                         url: state.url,
@@ -586,9 +668,9 @@ impl Manage for Backend {
         let Some(api) = self.api() else {
             return answer(Err(crate::i18n::tr("share.sign_in_to_withdraw").to_string()));
         };
-        in_background(move || {
-            refmd_engine::session::run_blocking(api.withdraw(workspace.into(), resource.into()))
-                .and_then(|result| result)
+        in_async(async move {
+            api.withdraw(workspace.into(), resource.into())
+                .await
                 .map_err(|error| error.to_string())
         })
     }
@@ -709,9 +791,9 @@ impl Manage for Backend {
         let Some(api) = self.api() else {
             return answer(Err("Sign in first.".to_owned()));
         };
-        in_background(move || {
-            refmd_engine::session::run_blocking(api.sign_out_everywhere())
-                .and_then(|result| result)
+        in_async(async move {
+            api.sign_out_everywhere()
+                .await
                 .map_err(|error| error.to_string())
         })
     }
@@ -723,9 +805,9 @@ impl Manage for Backend {
         if self.require_connection().is_err() {
             return answer(Ok(None));
         }
-        in_background(move || {
-            refmd_engine::session::run_blocking(api.auth_methods())
-                .and_then(|result| result)
+        in_async(async move {
+            api.auth_methods()
+                .await
                 .map(Some)
                 .map_err(|error| error.to_string())
         })
@@ -744,15 +826,15 @@ impl Manage for Backend {
         let Some(api) = self.api() else {
             return answer(Err("Sign in first.".to_owned()));
         };
-        in_background(move || {
-            refmd_engine::session::run_blocking(api.set_password(
+        in_async(async move {
+            api.set_password(
                 current_password.as_deref(),
                 reset_code.as_deref(),
                 &password,
                 &password_confirmation,
-            ))
+            )
+            .await
             .map_err(|error| error.to_string())
-            .and_then(|result| result)
         })
     }
 
@@ -763,10 +845,10 @@ impl Manage for Backend {
         let Some(api) = self.api() else {
             return answer(Err("Sign in first.".to_owned()));
         };
-        in_background(move || {
-            refmd_engine::session::run_blocking(api.request_password_reset_code())
+        in_async(async move {
+            api.request_password_reset_code()
+                .await
                 .map_err(|error| error.to_string())
-                .and_then(|result| result)
         })
     }
 
@@ -777,10 +859,10 @@ impl Manage for Backend {
         let Some(api) = self.api() else {
             return answer(Err("Sign in first.".to_owned()));
         };
-        in_background(move || {
-            refmd_engine::session::run_blocking(api.remove_password())
+        in_async(async move {
+            api.remove_password()
+                .await
                 .map_err(|error| error.to_string())
-                .and_then(|result| result)
         })
     }
 
@@ -791,10 +873,10 @@ impl Manage for Backend {
         let Some(api) = self.api() else {
             return answer(Err("Sign in first.".to_owned()));
         };
-        in_background(move || {
-            refmd_engine::session::run_blocking(api.rename_passkey(&id, &label))
+        in_async(async move {
+            api.rename_passkey(&id, &label)
+                .await
                 .map_err(|error| error.to_string())
-                .and_then(|result| result)
         })
     }
 
@@ -805,10 +887,10 @@ impl Manage for Backend {
         let Some(api) = self.api() else {
             return answer(Err("Sign in first.".to_owned()));
         };
-        in_background(move || {
-            refmd_engine::session::run_blocking(api.delete_passkey(&id))
+        in_async(async move {
+            api.delete_passkey(&id)
+                .await
                 .map_err(|error| error.to_string())
-                .and_then(|result| result)
         })
     }
 
@@ -819,10 +901,10 @@ impl Manage for Backend {
         let Some(api) = self.api() else {
             return answer(Err("Sign in first.".to_owned()));
         };
-        in_background(move || {
-            refmd_engine::session::run_blocking(api.unlink_provider(&provider))
+        in_async(async move {
+            api.unlink_provider(&provider)
+                .await
                 .map_err(|error| error.to_string())
-                .and_then(|result| result)
         })
     }
 
@@ -841,10 +923,10 @@ impl Manage for Backend {
         let Some(api) = self.api() else {
             return answer(Err("Sign in first.".to_owned()));
         };
-        in_background(move || {
-            refmd_engine::session::run_blocking(api.request_email_change(&email))
+        in_async(async move {
+            api.request_email_change(&email)
+                .await
                 .map_err(|error| error.to_string())
-                .and_then(|result| result)
         })
     }
 
@@ -860,14 +942,10 @@ impl Manage for Backend {
         let Some(api) = self.api() else {
             return answer(Err("Sign in first.".to_owned()));
         };
-        in_background(move || {
-            refmd_engine::session::run_blocking(api.confirm_email_change(
-                &email,
-                &code,
-                current_password.as_deref(),
-            ))
-            .map_err(|error| error.to_string())
-            .and_then(|result| result)
+        in_async(async move {
+            api.confirm_email_change(&email, &code, current_password.as_deref())
+                .await
+                .map_err(|error| error.to_string())
         })
     }
 
@@ -878,10 +956,10 @@ impl Manage for Backend {
         let Some(api) = self.api() else {
             return answer(Err("Sign in first.".to_owned()));
         };
-        in_background(move || {
-            refmd_engine::session::run_blocking(api.deletion_preview())
+        in_async(async move {
+            api.deletion_preview()
+                .await
                 .map_err(|error| error.to_string())
-                .and_then(|result| result)
         })
     }
 
@@ -892,10 +970,10 @@ impl Manage for Backend {
         let Some(api) = self.api() else {
             return answer(Err("Sign in first.".to_owned()));
         };
-        in_background(move || {
-            refmd_engine::session::run_blocking(api.send_delete_account_code())
+        in_async(async move {
+            api.send_delete_account_code()
+                .await
                 .map_err(|error| error.to_string())
-                .and_then(|result| result)
         })
     }
 
@@ -906,12 +984,10 @@ impl Manage for Backend {
         let Some(api) = self.api() else {
             return answer(Err("Sign in first.".to_owned()));
         };
-        in_background(move || {
-            refmd_engine::session::run_blocking(
-                api.delete_account(password.as_deref(), code.as_deref()),
-            )
-            .map_err(|error| error.to_string())
-            .and_then(|result| result)
+        in_async(async move {
+            api.delete_account(password.as_deref(), code.as_deref())
+                .await
+                .map_err(|error| error.to_string())
         })
     }
 
@@ -922,11 +998,11 @@ impl Manage for Backend {
         if self.require_connection().is_err() {
             return answer(Ok(None));
         }
-        in_background(move || {
-            refmd_engine::session::run_blocking(api.account_usage())
-                .map_err(|error| error.to_string())
-                .and_then(|result| result)
+        in_async(async move {
+            api.account_usage()
+                .await
                 .map(Some)
+                .map_err(|error| error.to_string())
         })
     }
 
@@ -937,11 +1013,7 @@ impl Manage for Backend {
         if self.require_connection().is_err() {
             return answer(Ok(Vec::new()));
         }
-        in_background(move || {
-            refmd_engine::session::run_blocking(api.sessions())
-                .map_err(|error| error.to_string())
-                .and_then(|result| result)
-        })
+        in_async(async move { api.sessions().await.map_err(|error| error.to_string()) })
     }
 
     fn revoke_session(&self, kind: String, id: String) -> Reply<()> {
@@ -951,10 +1023,10 @@ impl Manage for Backend {
         let Some(api) = self.api() else {
             return answer(Err("Sign in first.".to_owned()));
         };
-        in_background(move || {
-            refmd_engine::session::run_blocking(api.revoke_session(&kind, &id))
+        in_async(async move {
+            api.revoke_session(&kind, &id)
+                .await
                 .map_err(|error| error.to_string())
-                .and_then(|result| result)
         })
     }
 
@@ -965,10 +1037,10 @@ impl Manage for Backend {
         if self.require_connection().is_err() {
             return answer(Ok(Vec::new()));
         }
-        in_background(move || {
-            refmd_engine::session::run_blocking(api.received_invitations())
+        in_async(async move {
+            api.received_invitations()
+                .await
                 .map_err(|error| error.to_string())
-                .and_then(|result| result)
         })
     }
 
@@ -979,10 +1051,10 @@ impl Manage for Backend {
         let Some(api) = self.api() else {
             return answer(Err("Sign in first.".to_owned()));
         };
-        in_background(move || {
-            refmd_engine::session::run_blocking(api.decline_invitation(&id))
+        in_async(async move {
+            api.decline_invitation(&id)
+                .await
                 .map_err(|error| error.to_string())
-                .and_then(|result| result)
         })
     }
 
@@ -993,10 +1065,10 @@ impl Manage for Backend {
         if self.require_connection().is_err() {
             return answer(Ok(crate::shared::manage::FederatedHandleInfo::default()));
         }
-        in_background(move || {
-            refmd_engine::session::run_blocking(api.account_handle())
+        in_async(async move {
+            api.account_handle()
+                .await
                 .map_err(|error| error.to_string())
-                .and_then(|result| result.map_err(|error| error.to_string()))
         })
     }
 
@@ -1008,10 +1080,10 @@ impl Manage for Backend {
             return answer(Err("Sign in first.".to_owned()));
         };
         let waker = self.waker();
-        let fut = in_background(move || {
-            refmd_engine::session::run_blocking(api.claim_handle(&localpart))
+        let fut = in_async(async move {
+            api.claim_handle(&localpart)
+                .await
                 .map_err(|error| error.to_string())
-                .and_then(|result| result.map_err(|error| error.to_string()))
         });
         Box::pin(async move {
             let res = fut.await;
@@ -1031,10 +1103,10 @@ impl Manage for Backend {
         if self.require_connection().is_err() {
             return answer(Ok(Vec::new()));
         }
-        in_background(move || {
-            refmd_engine::session::run_blocking(api.list_federated_invites())
+        in_async(async move {
+            api.list_federated_invites()
+                .await
                 .map_err(|error| error.to_string())
-                .and_then(|result| result.map_err(|error| error.to_string()))
         })
     }
 
@@ -1046,11 +1118,11 @@ impl Manage for Backend {
             return answer(Err("Sign in first.".to_owned()));
         };
         let waker = self.waker();
-        let fut = in_background(move || {
-            refmd_engine::session::run_blocking(api.accept_federated_invite_b64(&id, &invite))
-                .map_err(|error| error.to_string())
-                .and_then(|result| result.map_err(|error| error.to_string()))
+        let fut = in_async(async move {
+            api.accept_federated_invite_b64(&id, &invite)
+                .await
                 .map(ItemId::from)
+                .map_err(|error| error.to_string())
         });
         Box::pin(async move {
             let res = fut.await;
@@ -1070,10 +1142,10 @@ impl Manage for Backend {
         let Some(api) = self.api() else {
             return answer(Err("Sign in first.".to_owned()));
         };
-        in_background(move || {
-            refmd_engine::session::run_blocking(api.decline_federated_invite(&id))
+        in_async(async move {
+            api.decline_federated_invite(&id)
+                .await
                 .map_err(|error| error.to_string())
-                .and_then(|result| result.map_err(|error| error.to_string()))
         })
     }
 
@@ -1084,10 +1156,10 @@ impl Manage for Backend {
         let Some(api) = self.api() else {
             return answer(Err("Sign in first.".to_owned()));
         };
-        in_background(move || {
-            refmd_engine::session::run_blocking(api.resend_invitation(workspace.into(), &email))
+        in_async(async move {
+            api.resend_invitation(workspace.into(), &email)
+                .await
                 .map_err(|error| error.to_string())
-                .and_then(|result| result)
         })
     }
 
@@ -1101,10 +1173,10 @@ impl Manage for Backend {
         if self.require_connection().is_err() {
             return answer(Ok(Vec::new()));
         }
-        in_background(move || {
-            refmd_engine::session::run_blocking(api.workspace_publications(workspace.into()))
+        in_async(async move {
+            api.workspace_publications(workspace.into())
+                .await
                 .map_err(|error| error.to_string())
-                .and_then(|result| result)
         })
     }
 

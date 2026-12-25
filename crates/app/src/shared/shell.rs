@@ -112,6 +112,49 @@ pub struct MobileTabSwipe {
     pub current_x: Pixels,
 }
 
+/// Fast equality check for two [`SharedString`]s, short-circuiting when both
+/// point to the same underlying `Arc<str>` / `&'static str`.
+#[inline]
+pub(crate) fn same_shared_str(a: &SharedString, b: &SharedString) -> bool {
+    (a.as_ptr(), a.len()) == (b.as_ptr(), b.len()) || a == b
+}
+
+pub(crate) struct CountsCache {
+    pub doc: (ItemId, ItemId),
+    pub text: SharedString,
+    pub counts: (usize, usize),
+}
+
+pub(crate) struct OutlineCache {
+    pub doc: (ItemId, ItemId),
+    pub text: SharedString,
+    pub headings: std::rc::Rc<[Heading]>,
+}
+
+pub(crate) struct LinksCache {
+    pub doc: (ItemId, ItemId),
+    pub docs_hash: u64,
+    pub text: SharedString,
+    pub outgoing: std::rc::Rc<[super::model::DocumentItem]>,
+    pub unlinked: std::rc::Rc<[super::model::DocumentItem]>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TreeRowsKey {
+    pub workspace: Option<ItemId>,
+    pub docs_hash: u64,
+    pub sort: SortOrder,
+    pub selected: Option<ItemId>,
+    pub folder: Option<ItemId>,
+    pub decorations_gen: u64,
+    pub language: crate::i18n::Language,
+}
+
+pub(crate) struct TreeRowsCache {
+    pub key: TreeRowsKey,
+    pub rows: Vec<super::sidebar_tree::TreeRow>,
+}
+
 /// What the frame shows.
 pub struct Shell {
     pub left_open: bool,
@@ -127,6 +170,7 @@ pub struct Shell {
     /// The links and tags of the active document, by its workspace and
     /// resource, when the client has them.
     pub details: Option<((ItemId, ItemId), AnyView)>,
+    pub(crate) details_body: Option<EntityId>,
     /// The sharing panel of a document or folder, and whether its popover
     /// is open.
     pub sharing: Option<((ItemId, ItemId), AnyView)>,
@@ -152,6 +196,12 @@ pub struct Shell {
     pub drop: Option<super::dragging::DropTarget>,
     /// The comments view, once shown, and what it asks of the workbench.
     pub comments: Option<(Entity<super::comments_view::CommentsView>, Subscription)>,
+    /// Memoized active-document word/character counts, outline headings,
+    /// outgoing/unlinked mentions, and sorted file-tree rows.
+    pub(crate) counts_cache: std::cell::RefCell<Option<CountsCache>>,
+    pub(crate) outline_cache: std::cell::RefCell<Option<OutlineCache>>,
+    pub(crate) links_cache: std::cell::RefCell<Option<LinksCache>>,
+    pub(crate) tree_rows_cache: std::cell::RefCell<Option<TreeRowsCache>>,
 }
 
 impl Default for Shell {
@@ -165,6 +215,7 @@ impl Default for Shell {
             right_plugin: None,
             sort: SortOrder::NameAscending,
             details: None,
+            details_body: None,
             sharing: None,
             share_open: false,
             share_aside: false,
@@ -176,6 +227,10 @@ impl Default for Shell {
             mobile_tab_swipe: None,
             drop: None,
             comments: None,
+            counts_cache: std::cell::RefCell::new(None),
+            outline_cache: std::cell::RefCell::new(None),
+            links_cache: std::cell::RefCell::new(None),
+            tree_rows_cache: std::cell::RefCell::new(None),
         }
     }
 }
@@ -382,8 +437,12 @@ pub fn window_controls(window: &Window, cx: &App) -> Option<AnyElement> {
 /// words, such as Japanese, counts each of its letters as a word.
 pub fn counts(text: &str) -> (usize, usize) {
     let mut words = 0;
+    let mut characters = 0;
     let mut in_word = false;
     for character in text.chars() {
+        if character != '\n' && character != '\r' {
+            characters += 1;
+        }
         if is_cjk(character) {
             words += 1;
             in_word = false;
@@ -396,7 +455,6 @@ pub fn counts(text: &str) -> (usize, usize) {
             in_word = false;
         }
     }
-    let characters = text.chars().filter(|c| *c != '\n' && *c != '\r').count();
     (words, characters)
 }
 
@@ -1216,6 +1274,27 @@ impl<B: Hooks> Workbench<B> {
         }
     }
 
+    /// Returns memoized `(words, characters)` for the active editor, avoiding
+    /// re-scanning unchanged document text across frames.
+    pub(super) fn active_document_counts(&self, cx: &App) -> Option<(usize, usize)> {
+        let editor = self.editor.as_ref()?.read(cx);
+        let doc = (editor.workspace(), editor.resource());
+        let text = editor.body().read(cx).value();
+        if let Some(cached) = self.shell.counts_cache.borrow().as_ref()
+            && cached.doc == doc
+            && same_shared_str(&cached.text, &text)
+        {
+            return Some(cached.counts);
+        }
+        let computed = counts(&text);
+        *self.shell.counts_cache.borrow_mut() = Some(CountsCache {
+            doc,
+            text,
+            counts: computed,
+        });
+        Some(computed)
+    }
+
     /// The status bar in the window's bottom corner: the active document's
     /// words and characters, and the connection's state.
     pub(crate) fn render_status(&self, safe_bottom: Pixels, cx: &mut Context<Self>) -> AnyElement {
@@ -1227,10 +1306,7 @@ impl<B: Hooks> Workbench<B> {
                 (IconName::CircleAlert, tr("status.signed_out").to_string())
             }
         };
-        let counts = self.editor.as_ref().map(|editor| {
-            let text = editor.read(cx).body().read(cx).value();
-            counts(&text)
-        });
+        let counts = self.active_document_counts(cx);
         let nvim_item = self.editor.as_ref().and_then(|editor| {
             let editor = editor.read(cx);
             let (ready, mode, line, col, showcmd) = editor.nvim_status(cx)?;

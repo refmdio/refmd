@@ -153,7 +153,7 @@ impl<B: Hooks> Workbench<B> {
                                 return;
                             }
                             if let Ok(documents) = result {
-                                this.documents = documents;
+                                this.set_documents(documents);
                             }
                             this.open_document(resource, window, cx);
                         },
@@ -512,27 +512,24 @@ impl<B: Hooks> Workbench<B> {
             self.plugins.opened_workspace = Some(workspace);
             self.send_event("workspace.opened", None, cx);
         }
+        let hash = self.documents_hash();
+        let listed = (workspace, hash);
+        if self.plugins.listed == Some(listed) {
+            return;
+        }
         use std::collections::HashMap;
-        use std::hash::{Hash as _, Hasher as _};
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
         let mut current: HashMap<ItemId, (String, Option<ItemId>, bool)> =
             HashMap::with_capacity(self.documents.len());
         for document in &self.documents {
-            let trashed = document.trashed.is_some();
-            (
-                document.resource,
-                &document.title,
-                document.parent,
-                &document.kind,
-                trashed,
-            )
-                .hash(&mut hasher);
             current.insert(
                 document.resource,
-                (document.title.clone(), document.parent, trashed),
+                (
+                    document.title.clone(),
+                    document.parent,
+                    document.trashed.is_some(),
+                ),
             );
         }
-        let listed = (workspace, hasher.finish());
         let previous = self.plugins.doc_snapshot.replace((workspace, current));
         match self.plugins.listed.replace(listed) {
             // The first list of a workspace is no change.

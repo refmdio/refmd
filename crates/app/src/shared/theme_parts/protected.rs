@@ -41,14 +41,31 @@ pub fn protected_surface(overlay: bool, cx: &App) -> Div {
 /// Whether a protected surface with controls is shown: a protected dialog,
 /// page, or confirmation, or the sign-in screen.
 #[derive(Default)]
-pub struct ProtectedShown(bool);
+pub struct ProtectedShown {
+    active: bool,
+    mutated: bool,
+}
 
 impl Global for ProtectedShown {}
 
 impl ProtectedShown {
     pub fn active(cx: &App) -> bool {
-        cx.try_global::<Self>().is_some_and(|shown| shown.0)
+        cx.try_global::<Self>().is_some_and(|shown| shown.active)
     }
+}
+
+/// Whether `contrast::guard` with `all = true` applies any non-permanent
+/// contrast overrides beyond [`crate::shared::contrast::PROTECTED_TOKENS`].
+fn needs_theme_override(cx: &App) -> bool {
+    if Appearance::own_theme_in_use(cx) || Appearance::enforce_contrast(cx) {
+        return false;
+    }
+    crate::shared::contrast::adjusted(&Theme::global(cx).colors, true)
+        .1
+        .iter()
+        .any(|adj| {
+            adj.applied() && !crate::shared::contrast::PROTECTED_TOKENS.contains(&adj.token())
+        })
 }
 
 /// Notes that a protected surface with controls is shown. GPUI Kit's
@@ -60,8 +77,14 @@ pub fn protect_controls(cx: &mut App) {
     if ProtectedShown::active(cx) {
         return;
     }
-    cx.set_global(ProtectedShown(true));
-    cx.defer(crate::shared::contrast::guard);
+    let mutated = needs_theme_override(cx);
+    cx.set_global(ProtectedShown {
+        active: true,
+        mutated,
+    });
+    if mutated {
+        cx.defer(crate::shared::contrast::guard);
+    }
 }
 
 /// Restores the theme's colors once no protected dialog is open:
@@ -84,10 +107,22 @@ pub fn release_protected_page(cx: &mut App) {
     }
 }
 
-/// Restores the theme's colors.
+/// Restores the theme's colors when protection actually overrode them.
 pub(super) fn release(cx: &mut App) {
-    cx.set_global(ProtectedShown(false));
-    cx.defer(|cx| Appearance::apply(None, cx));
+    let was_mutated = cx
+        .try_global::<ProtectedShown>()
+        .is_some_and(|shown| shown.mutated);
+    let mid_session_mutated = !(Appearance::own_theme_in_use(cx)
+        || Appearance::enforce_contrast(cx))
+        && crate::shared::contrast::ContrastReport::adjustments(cx)
+            .iter()
+            .any(|adj| {
+                adj.applied() && !crate::shared::contrast::PROTECTED_TOKENS.contains(&adj.token())
+            });
+    cx.set_global(ProtectedShown::default());
+    if was_mutated || mid_session_mutated {
+        cx.defer(|cx| Appearance::apply(None, cx));
+    }
 }
 
 /// The faces protected surfaces are drawn with, from the client's binary,

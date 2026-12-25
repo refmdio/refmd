@@ -113,10 +113,9 @@ fn missing_font(tag: &str, installed: &[String]) -> Option<&'static str> {
 
 /// The font to suggest for the interface's language, if it lacks one.
 pub fn missing_font_for_language(cx: &App) -> Option<&'static str> {
-    missing_font(
-        crate::i18n::current().tag(),
-        &cx.text_system().all_font_names(),
-    )
+    let tag = crate::i18n::current().tag();
+    let _ = script_of(tag)?;
+    missing_font(tag, &cx.text_system().all_font_names())
 }
 
 /// Shows once that no installed font covers the interface's language.

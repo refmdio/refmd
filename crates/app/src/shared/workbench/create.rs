@@ -47,7 +47,7 @@ impl<B: Hooks> Workbench<B> {
                             return;
                         }
                         if let Ok(documents) = result {
-                            this.documents = documents;
+                            this.set_documents(documents);
                         }
                         this.send_event("document.created", Some((workspace, resource)), cx);
                         // A new document opens in a new tab.
@@ -309,71 +309,134 @@ impl<B: Hooks> Workbench<B> {
         cx.notify();
     }
 
-    /// The rows of the document tree beneath `parent`, each followed by
-    /// the rows inside it: folders first, then documents.
-    pub(crate) fn tree(
-        &self,
-        parent: Option<ItemId>,
-        selected: Option<ItemId>,
-        depth: usize,
-        rows: &mut Vec<TreeRow>,
-    ) {
-        if depth > 32 {
-            return;
+    /// Returns memoized [`TreeRow`]s for the active workspace, rebuilding in
+    /// `O(N log N)` only when documents, sort order, selection, decorations, or
+    /// language change.
+    pub(crate) fn cached_tree_rows(&self, selected: Option<ItemId>) -> Vec<TreeRow> {
+        let key = crate::shared::shell::TreeRowsKey {
+            workspace: self.workspace,
+            docs_hash: self.documents_hash(),
+            sort: self.shell.sort,
+            selected,
+            folder: self.folder,
+            decorations_gen: self.tree_decorations_gen,
+            language: crate::i18n::current(),
+        };
+        if let Some(cached) = self.shell.tree_rows_cache.borrow().as_ref()
+            && cached.key == key
+        {
+            return cached.rows.clone();
         }
-        let mut entries: Vec<&DocumentItem> = self
-            .documents
-            .iter()
-            .filter(|document| document.parent == parent)
-            .collect();
-        // Folders first, then by name in the chosen order.
-        let descending = self.shell.sort == crate::shared::shell::SortOrder::NameDescending;
-        entries.sort_by(|a, b| {
-            let by_name = display_title(&a.title)
-                .to_lowercase()
-                .cmp(&display_title(&b.title).to_lowercase());
-            (!a.is_folder()).cmp(&!b.is_folder()).then(if descending {
-                by_name.reverse()
-            } else {
-                by_name
-            })
+        let rows = self.build_tree_rows(selected);
+        *self.shell.tree_rows_cache.borrow_mut() = Some(crate::shared::shell::TreeRowsCache {
+            key,
+            rows: rows.clone(),
         });
-        for document in entries {
-            let folder = document.is_folder();
-            let resource = document.resource;
-            let decoration = self
-                .workspace
-                .and_then(|workspace| self.tree_decoration(workspace, resource))
-                .cloned();
-            if decoration.as_ref().is_some_and(|dec| dec.hidden) {
-                continue;
-            }
-            let active = if folder {
-                self.folder == Some(resource) && selected.is_none()
-            } else {
-                selected == Some(resource)
-            };
-            let part = PartName::new("tree-item")
-                .attribute("kind", if folder { "folder" } else { "document" })
-                .state(States::SELECTED, active);
-            rows.push(TreeRow {
-                id: resource,
-                parent,
-                title: display_title(&document.title).into(),
-                folder,
-                selected: active,
-                theme: Some(within(&chain(&["window", "sidebar", "tree"]), part)),
-                detail: decoration
-                    .as_ref()
-                    .and_then(|dec| dec.badge.clone())
-                    .map(SharedString::from),
-                icon: decoration.as_ref().and_then(|dec| dec.icon.clone()),
-                color: decoration.and_then(|dec| dec.color),
+        rows
+    }
+
+    fn build_tree_rows(&self, selected: Option<ItemId>) -> Vec<TreeRow> {
+        if self.documents.is_empty() {
+            return Vec::new();
+        }
+        struct Precomputed<'a> {
+            doc: &'a DocumentItem,
+            title: String,
+            lower: String,
+        }
+        let mut by_parent: std::collections::HashMap<Option<ItemId>, Vec<Precomputed<'_>>> =
+            std::collections::HashMap::new();
+        for doc in &self.documents {
+            let title = display_title(&doc.title);
+            let lower = title.to_lowercase();
+            by_parent
+                .entry(doc.parent)
+                .or_default()
+                .push(Precomputed { doc, title, lower });
+        }
+        let descending = self.shell.sort == crate::shared::shell::SortOrder::NameDescending;
+        for entries in by_parent.values_mut() {
+            entries.sort_by(|a, b| {
+                let by_name = a.lower.cmp(&b.lower);
+                (!a.doc.is_folder())
+                    .cmp(&!b.doc.is_folder())
+                    .then(if descending {
+                        by_name.reverse()
+                    } else {
+                        by_name
+                    })
             });
-            if folder {
-                self.tree(Some(resource), selected, depth + 1, rows);
+        }
+        let base_chain = chain(&["window", "sidebar", "tree"]);
+        let has_decorations = !self.plugins.tree_decorations.is_empty();
+        let mut rows = Vec::with_capacity(self.documents.len());
+        struct TreeWalk<'a, B: Hooks> {
+            wb: &'a Workbench<B>,
+            selected: Option<ItemId>,
+            by_parent: std::collections::HashMap<Option<ItemId>, Vec<Precomputed<'a>>>,
+            base_chain: crate::shared::theme_parts::Chain,
+            has_decorations: bool,
+        }
+        impl<B: Hooks> TreeWalk<'_, B> {
+            fn visit(&self, parent: Option<ItemId>, depth: usize, rows: &mut Vec<TreeRow>) {
+                if depth > 32 {
+                    return;
+                }
+                let Some(entries) = self.by_parent.get(&parent) else {
+                    return;
+                };
+                for entry in entries {
+                    let document = entry.doc;
+                    let folder = document.is_folder();
+                    let resource = document.resource;
+                    let decoration = if self.has_decorations {
+                        self.wb
+                            .workspace
+                            .and_then(|workspace| self.wb.tree_decoration(workspace, resource))
+                            .cloned()
+                    } else {
+                        None
+                    };
+                    if decoration.as_ref().is_some_and(|dec| dec.hidden) {
+                        continue;
+                    }
+                    let active = if folder {
+                        self.wb.folder == Some(resource) && self.selected.is_none()
+                    } else {
+                        self.selected == Some(resource)
+                    };
+                    let part = PartName::new("tree-item")
+                        .attribute("kind", if folder { "folder" } else { "document" })
+                        .state(States::SELECTED, active);
+                    rows.push(TreeRow {
+                        id: resource,
+                        parent,
+                        title: entry.title.clone().into(),
+                        folder,
+                        selected: active,
+                        theme: Some(within(&self.base_chain, part)),
+                        detail: decoration
+                            .as_ref()
+                            .and_then(|dec| dec.badge.clone())
+                            .map(SharedString::from),
+                        icon: decoration.as_ref().and_then(|dec| dec.icon.clone()),
+                        color: decoration.and_then(|dec| dec.color),
+                    });
+                    if folder {
+                        self.visit(Some(resource), depth + 1, rows);
+                    }
+                }
             }
         }
+        let walker = TreeWalk {
+            wb: self,
+            selected,
+            by_parent,
+            base_chain,
+            has_decorations,
+        };
+        walker.visit(None, 0, &mut rows);
+        rows
     }
 
     /// Puts focus on a control where a person can go on: the open

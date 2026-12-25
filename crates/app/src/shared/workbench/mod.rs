@@ -146,7 +146,7 @@ pub struct Workbench<B: Hooks> {
     /// when the workbench opens after signing in (WCAG 2.4.3).
     land_pending: bool,
     lists_loaded: bool,
-    documents_loaded: bool,
+    pub(crate) documents_loaded: bool,
     features_loaded: bool,
     startup_daily_note_pending: bool,
     /// How many invitations wait for this account, shown while it has no
@@ -222,6 +222,18 @@ pub struct Workbench<B: Hooks> {
     /// Monotonic counter incremented on every remote [`super::model::BackendEvent::Changed`],
     /// allowing open settings views (e.g. Git sync) to reload synced state live.
     pub(crate) sync_revision: u64,
+    /// Window handle for flushing deferred layout checks after async document loads.
+    pub(crate) window_handle: AnyWindowHandle,
+    pub(crate) documents_load_gen: u64,
+    pub(crate) documents_load_in_flight: Option<(ItemId, u64)>,
+    pub(crate) pending_open_docs_check: bool,
+    pub(crate) tree_decorations_gen: u64,
+    #[allow(clippy::type_complexity)]
+    pub(crate) status_items_sent:
+        std::collections::HashMap<(String, String), (String, SharedString, (usize, usize), bool)>,
+    pub(crate) doc_headers_tags_cache:
+        std::collections::HashMap<(ItemId, ItemId), (SharedString, Vec<String>)>,
+    pub(crate) requested_workspace_page: Option<String>,
     /// Federated handle localpart chosen during onboarding and awaiting server claim.
     pub(crate) pending_handle: Option<String>,
     pub(crate) pending_handle_in_flight: bool,
@@ -340,6 +352,14 @@ impl<B: Hooks> Workbench<B> {
             uploading_attachment: None,
             plugin_progress: None,
             sync_revision: 0,
+            window_handle: window.window_handle(),
+            documents_load_gen: 0,
+            documents_load_in_flight: None,
+            pending_open_docs_check: false,
+            tree_decorations_gen: 0,
+            status_items_sent: std::collections::HashMap::new(),
+            doc_headers_tags_cache: std::collections::HashMap::new(),
+            requested_workspace_page: None,
             pending_handle: None,
             pending_handle_in_flight: false,
             pending_handle_retries: 0,
@@ -407,6 +427,37 @@ impl<B: Hooks> Workbench<B> {
 
     pub fn backend(&self) -> &Rc<B> {
         &self.backend
+    }
+
+    pub(crate) fn sync_route_now(&mut self, cx: &mut Context<Self>) {
+        self.sync_route(cx);
+    }
+
+    pub(crate) fn set_documents(&mut self, documents: Vec<DocumentItem>) {
+        self.documents = documents;
+    }
+
+    pub(crate) fn clear_documents(&mut self) {
+        self.documents.clear();
+    }
+
+    /// Allocation-free content hash of `self.documents` for O(N) change and
+    /// cache-invalidation checks without building a `HashMap` or cloning titles.
+    pub(crate) fn documents_hash(&self) -> u64 {
+        use std::hash::{Hash as _, Hasher as _};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        self.documents.len().hash(&mut hasher);
+        for document in &self.documents {
+            (
+                document.resource,
+                &document.title,
+                document.parent,
+                &document.kind,
+                document.trashed.is_some(),
+            )
+                .hash(&mut hasher);
+        }
+        hasher.finish()
     }
 
     /// Replaces the subscription held under `slot`, dropping any previous

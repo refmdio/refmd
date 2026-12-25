@@ -164,7 +164,12 @@ impl KeyboardTree {
 
 /// The rows shown: those whose folders are all open, with their depth.
 pub fn shown(rows: &[TreeRow], open: &BTreeSet<ItemId>) -> Vec<(usize, usize)> {
-    let mut result = Vec::new();
+    if rows.is_empty() {
+        return Vec::new();
+    }
+    let parents: std::collections::HashMap<ItemId, Option<ItemId>> =
+        rows.iter().map(|row| (row.id, row.parent)).collect();
+    let mut result = Vec::with_capacity(rows.len());
     for (index, row) in rows.iter().enumerate() {
         let mut depth = 0;
         let mut hidden = false;
@@ -174,10 +179,7 @@ pub fn shown(rows: &[TreeRow], open: &BTreeSet<ItemId>) -> Vec<(usize, usize)> {
             if !open.contains(&id) {
                 hidden = true;
             }
-            parent = rows
-                .iter()
-                .find(|row| row.id == id)
-                .and_then(|row| row.parent);
+            parent = parents.get(&id).copied().flatten();
             if depth > 64 {
                 break;
             }
@@ -476,7 +478,7 @@ impl KeyboardTree {
 
     fn render_row(
         &self,
-        row: TreeRow,
+        row: &TreeRow,
         index: usize,
         position: usize,
         depth: usize,
@@ -494,6 +496,8 @@ impl KeyboardTree {
         let open_row = row_ctx.open.contains(&id);
         // Every folder has its chevron, an empty one too.
         let expandable = row.folder;
+        let is_folder = row.folder;
+        let row_parent = row.parent;
         let metrics = row_ctx.metrics;
         let theme = cx.theme().clone();
         let (state, activate, pointed) =
@@ -511,7 +515,7 @@ impl KeyboardTree {
                 .w_px()
                 .bg(theme.border)
         });
-        let content = self.render_row_content(&row, index, field, editing, metrics.touch, cx);
+        let content = self.render_row_content(row, index, field, editing, metrics.touch, cx);
         let row_element = div()
             .id(ElementId::NamedInteger("tree-row".into(), key))
             .role(Role::TreeItem)
@@ -550,7 +554,7 @@ impl KeyboardTree {
             .when(row_ctx.focused && on_cursor, |this| {
                 this.border_color(theme.ring)
             })
-            .when_some(row.theme.clone(), |this, chain| this.themed(&chain, cx))
+            .when_some(row.theme.as_ref(), |this, chain| this.themed(chain, cx))
             .when(expandable, |this| {
                 this.child(self.render_row_toggle(id, open_row, metrics.touch, cx))
             })
@@ -561,16 +565,16 @@ impl KeyboardTree {
                     DraggedItem {
                         resource: id,
                         title: row.title.clone(),
-                        folder: row.folder,
+                        folder: is_folder,
                     },
                     |dragged, _, _, cx| DragChip::new(dragged.title.clone(), dragged.folder, cx),
                 )
             })
             .when_some(self.on_move.clone(), |this, on_move| {
-                let into = if row.folder { Some(id) } else { row.parent };
+                let into = if is_folder { Some(id) } else { row_parent };
                 let accent = theme.sidebar_accent;
                 this.drag_over::<DraggedItem>(move |style, dragged, _, _| {
-                    if dragged.resource == id || !row.folder {
+                    if dragged.resource == id || !is_folder {
                         style
                     } else {
                         style.bg(accent)
@@ -584,12 +588,11 @@ impl KeyboardTree {
                 })
             })
             .when_some(self.on_import.clone(), |this, on_import| {
-                let into = if row.folder { Some(id) } else { row.parent };
+                let into = if is_folder { Some(id) } else { row_parent };
                 let accent = theme.sidebar_accent;
-                let folder = row.folder;
                 this.drag_over::<ExternalPaths>(
                     move |style, _, _, _| {
-                        if folder { style.bg(accent) } else { style }
+                        if is_folder { style.bg(accent) } else { style }
                     },
                 )
                 .on_drop(move |paths: &ExternalPaths, window, cx| {
@@ -672,7 +675,7 @@ impl RenderOnce for KeyboardTree {
                 .enumerate()
                 .map(|(position, (index, depth))| {
                     painted_rows += 1;
-                    self.render_row(rows[index].clone(), index, position, depth, &row_ctx, cx)
+                    self.render_row(&rows[index], index, position, depth, &row_ctx, cx)
                 })
                 .collect();
             crate::perf::track::record_tree_paint(count, painted_rows);
@@ -681,7 +684,7 @@ impl RenderOnce for KeyboardTree {
         #[cfg(not(feature = "perf-harness"))]
         let tree = tree.children(visible.into_iter().enumerate().map(
             |(position, (index, depth))| {
-                self.render_row(rows[index].clone(), index, position, depth, &row_ctx, cx)
+                self.render_row(&rows[index], index, position, depth, &row_ctx, cx)
             },
         ));
         // Dropped on the tree's free space, a row moves to the top level,

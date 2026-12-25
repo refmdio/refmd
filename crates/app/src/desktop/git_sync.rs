@@ -8,6 +8,8 @@
 use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::{Mutex, Weak};
+#[cfg(not(test))]
+use std::sync::{OnceLock, mpsc};
 
 use base64ct::{Base64, Encoding as _};
 use futures::channel::oneshot;
@@ -21,6 +23,33 @@ use refmd_git_sync::host::{
 use serde_json::{Value, json};
 
 use crate::shared::git_sync::{GIT_SYNC_DATA_KEY, GitSyncTransport};
+
+#[cfg(not(test))]
+type EngineJob = Box<dyn FnOnce() + Send + 'static>;
+
+#[cfg(not(test))]
+fn run_engine_job(job: EngineJob) {
+    static WORKER: OnceLock<Mutex<mpsc::Sender<EngineJob>>> = OnceLock::new();
+    let sender = WORKER.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<EngineJob>();
+        std::thread::Builder::new()
+            .name("refmd-git-engine".into())
+            .spawn(move || {
+                while let Ok(task) = rx.recv() {
+                    task();
+                }
+            })
+            .expect("spawn git engine worker");
+        Mutex::new(tx)
+    });
+    let sent = sender
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .send(job);
+    if let Err(mpsc::SendError(job)) = sent {
+        std::thread::spawn(job);
+    }
+}
 
 pub struct DesktopGitTransport {
     engine: Weak<Mutex<Engine>>,
@@ -47,20 +76,50 @@ impl GitSyncTransport for DesktopGitTransport {
             let engine = engine
                 .upgrade()
                 .ok_or_else(|| GitError::Host("the account is closed".into()))?;
-            let scope = PluginScope {
-                plugin: GIT_SYNC_DATA_KEY.to_owned(),
-                types: Vec::new(),
-                workspaces: BTreeSet::from([workspace]),
-                reads: true,
-                writes: true,
-                personal: false,
-                context: BTreeSet::new(),
+            #[cfg(test)]
+            let answer = {
+                let scope = PluginScope {
+                    plugin: GIT_SYNC_DATA_KEY.to_owned(),
+                    types: Vec::new(),
+                    workspaces: BTreeSet::from([workspace]),
+                    reads: true,
+                    writes: true,
+                    personal: false,
+                    context: BTreeSet::new(),
+                };
+                engine
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .plugin_host_call(&scope, method, &params, super::backend::now())
+                    .map_err(|err| GitError::from_transport_code(err.code, &err.message))?
             };
-            let answer = engine
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .plugin_host_call(&scope, method, &params, super::backend::now())
-                .map_err(|err| GitError::from_transport_code(err.code, &err.message))?;
+            #[cfg(not(test))]
+            let answer = {
+                #[cfg(feature = "perf-harness")]
+                let guard = crate::perf::track::begin_async();
+                let (tx, rx) = oneshot::channel();
+                run_engine_job(Box::new(move || {
+                    let scope = PluginScope {
+                        plugin: GIT_SYNC_DATA_KEY.to_owned(),
+                        types: Vec::new(),
+                        workspaces: BTreeSet::from([workspace]),
+                        reads: true,
+                        writes: true,
+                        personal: false,
+                        context: BTreeSet::new(),
+                    };
+                    let outcome = engine
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .plugin_host_call(&scope, method, &params, super::backend::now())
+                        .map_err(|err| GitError::from_transport_code(err.code, &err.message));
+                    let _ = tx.send(outcome);
+                }));
+                #[cfg(feature = "perf-harness")]
+                let _guard = guard;
+                rx.await
+                    .map_err(|_| GitError::Host("Git engine worker stopped".into()))??
+            };
             if answer.wrote {
                 (on_write)();
             }
