@@ -9,9 +9,13 @@ defmodule RefmdWeb.Endpoint do
   # Before every static file, so the client's own files carry the headers too.
   plug RefmdWeb.Plugs.Isolation
 
-  # The web client's release bundle, served with the gzip files that
-  # `mix phx.digest` writes, to meet the download size of the requirements.
-  plug Plug.Static, at: "/rekindle", from: {Rekindle.Phoenix, :public_root, [:refmd]}, gzip: true
+  # The web client's release bundle, served with the precompressed brotli and
+  # gzip sidecars to meet the download size and cold-boot requirements.
+  plug Plug.Static,
+    at: "/rekindle",
+    from: {Rekindle.Phoenix, :public_root, [:refmd]},
+    brotli: true,
+    gzip: true
 
   # The session is stored in the cookie, signed and encrypted, so that
   # nothing in it, such as a flash message, can be read from the cookie.
@@ -65,6 +69,7 @@ defmodule RefmdWeb.Endpoint do
   plug Plug.Static,
     at: "/plugins/web",
     from: {:refmd, "priv/static/plugins/web"},
+    brotli: true,
     gzip: true,
     headers: %{"cache-control" => "public, max-age=31536000, immutable"}
 

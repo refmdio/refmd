@@ -16,7 +16,7 @@ use wasm_bindgen_futures::spawn_local;
 use super::channel::{
     Client, ClientError, JoinedScope, ScopeEvent, Sent, SharedEngine, TokenLoader,
 };
-use super::http::{self, TokenError, WebTransport, map_web_ui_error};
+use super::http::{self, SocketToken, TokenError, WebTransport, map_web_ui_error};
 use super::messages::Status;
 use super::presence::WebPresence;
 use crate::api_client::{self, EngineAccess, WorkflowError};
@@ -176,8 +176,15 @@ type Joined = BTreeMap<Scope, JoinedScope>;
 
 impl WebSession {
     /// Starts synchronizing the account of `engine`, reporting what happens
-    /// with `events`.
-    pub fn start(engine: SharedEngine, account: Id, events: Rc<dyn Fn(SessionEvent)>) -> Self {
+    /// with `events`. If `initial_token` was already obtained during session
+    /// startup, the initial socket handshake uses it immediately without a
+    /// duplicate round-trip; subsequent reconnects fetch a fresh token.
+    pub fn start(
+        engine: SharedEngine,
+        account: Id,
+        initial_token: Option<SocketToken>,
+        events: Rc<dyn Fn(SessionEvent)>,
+    ) -> Self {
         let (wake, wake_receiver) = mpsc::unbounded();
         let (stop, stop_receiver) = mpsc::unbounded();
         let (network, network_receiver) = mpsc::unbounded();
@@ -197,6 +204,7 @@ impl WebSession {
                 stop: stop_receiver,
                 network: network_receiver,
             },
+            initial_token,
         ));
         Self {
             engine,
@@ -297,7 +305,7 @@ impl Context {
     }
 }
 
-async fn run(context: Context, mut signals: Signals) {
+async fn run(context: Context, mut signals: Signals, mut initial_token: Option<SocketToken>) {
     if context.with(|engine| engine.is_this_device_revoked()).ok() == Some(true) {
         context.status(Status::Revoked);
         let _ = signals.stop.next().await;
@@ -306,7 +314,7 @@ async fn run(context: Context, mut signals: Signals) {
     let mut attempt = 0usize;
     loop {
         context.status(Status::Connecting);
-        match connection(&context, &mut signals).await {
+        match connection(&context, &mut signals, initial_token.take()).await {
             Ok(Exit::Stopped) => return,
             Ok(Exit::Reconnect) => {
                 attempt = 0;
@@ -351,22 +359,33 @@ async fn run(context: Context, mut signals: Signals) {
 
 /// One connection: joins the account and its workspaces, then sends local
 /// changes and processes what the server pushes until the session stops.
-async fn connection(context: &Context, signals: &mut Signals) -> Result<Exit, SyncError> {
+async fn connection(
+    context: &Context,
+    signals: &mut Signals,
+    initial_token: Option<SocketToken>,
+) -> Result<Exit, SyncError> {
     if !browser_online() {
         return Err(SyncError::Connection(OFFLINE.into()));
     }
-    // The server's retention bounds, for new workspaces and settings; the
-    // last known ones serve while the server cannot be reached.
-    if let Ok(info) = http::server_info().await {
-        context.with(|engine| {
-            engine.set_retention(&info.retention)?;
+    // The server's retention bounds, for new workspaces and settings; refresh
+    // them concurrently in the background so they never block opening the
+    // WebSocket, while previously stored bounds serve in the meantime.
+    let engine_for_info = Rc::downgrade(&context.engine);
+    spawn_local(async move {
+        if let Ok(info) = http::server_info().await
+            && let Some(engine) = engine_for_info.upgrade()
+            && let Ok(engine) = engine.try_borrow_mut()
+        {
+            let _ = engine.set_retention(&info.retention);
             if let Some(bytes) = info.attachment_bytes {
-                engine.set_max_attachment_bytes(bytes)?;
+                let _ = engine.set_max_attachment_bytes(bytes);
             }
-            Ok(())
-        })?;
-    }
-    let first = http::socket_token().await?;
+        }
+    });
+    let first = match initial_token {
+        Some(token) => token,
+        None => http::socket_token().await?,
+    };
     let bound = first.account;
     // An account that replaces the user's previous one claims the binding;
     // once the user is bound to it, it is an account like any other.
@@ -444,8 +463,39 @@ async fn joined_loop(
     if let Some(scope) = scope {
         workspaces.retain(|workspace| scope.contains(workspace));
     }
-    for workspace in workspaces {
-        sync_driver::join_workspace(&host, &mut joined, workspace).await;
+    let to_join: Vec<Id> = workspaces
+        .into_iter()
+        .filter(|workspace| {
+            let scope = Scope::Workspace(*workspace);
+            !joined.contains_key(&scope)
+                && context
+                    .with(|engine| Ok(engine.works_in(*workspace)))
+                    .unwrap_or(false)
+        })
+        .collect();
+    let join_results = futures::future::join_all(to_join.into_iter().map(|workspace| {
+        let sender = sender.clone();
+        async move {
+            (
+                workspace,
+                client.join(Scope::Workspace(workspace), sender).await,
+            )
+        }
+    }))
+    .await;
+    for (workspace, result) in join_results {
+        match result {
+            Ok(channel) => {
+                joined.insert(Scope::Workspace(workspace), channel);
+            }
+            Err(_) => {
+                // The account is not a member, or the workspace was deleted.
+                context.changed(Changes {
+                    workspaces: BTreeSet::from([workspace]),
+                    ..Changes::default()
+                });
+            }
+        }
     }
     sync_driver::flush_all(&host, &mut joined).await?;
 

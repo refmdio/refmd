@@ -11,7 +11,7 @@ base64ct.workspace = true
 crc32fast.workspace = true
 futures.workspace = true
 getrandom.workspace = true
-loro = "1.19.1"
+loro = { version = "1.19.1", default-features = false }
 miniz_oxide.workspace = true
 phoenix-channel-client = "0.1.2"
 phoenix-channel-runtime = "0.1.2"

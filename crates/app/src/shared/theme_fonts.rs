@@ -7,10 +7,9 @@
 //! client relies on, is refused.
 
 use allsorts::binary::read::ReadScope;
-use allsorts::font_data::FontData;
 use allsorts::subset::{CmapTarget, SubsetProfile, subset};
 use allsorts::tables::cmap::Cmap;
-use allsorts::tables::{FontTableProvider, MaxpTable, NameTable};
+use allsorts::tables::{FontTableProvider, MaxpTable, NameTable, OpenTypeFont};
 use allsorts::tag;
 
 /// The families the client bundles and draws protected surfaces with, and
@@ -80,7 +79,7 @@ fn names(provider: &impl FontTableProvider) -> Result<Vec<String>, FontError> {
 /// Only the first face of a collection is kept.
 pub fn check(bytes: &[u8]) -> Result<CheckedFont, FontError> {
     let data = ReadScope::new(bytes)
-        .read::<FontData<'_>>()
+        .read::<OpenTypeFont<'_>>()
         .map_err(|_| FontError::Unreadable)?;
     let provider = data.table_provider(0).map_err(|_| FontError::Unreadable)?;
     let names = names(&provider)?;
@@ -108,7 +107,7 @@ pub fn check(bytes: &[u8]) -> Result<CheckedFont, FontError> {
     // What was written must read back, with a Unicode cmap and the same
     // glyphs.
     let reread = ReadScope::new(&written)
-        .read::<FontData<'_>>()
+        .read::<OpenTypeFont<'_>>()
         .map_err(|_| FontError::Unreadable)?;
     let provider = reread
         .table_provider(0)
@@ -135,8 +134,6 @@ pub fn check(bytes: &[u8]) -> Result<CheckedFont, FontError> {
     let family = self::names(&provider)
         .ok()
         .and_then(|names| names.into_iter().next());
-    drop(provider);
-    drop(reread);
     Ok(CheckedFont {
         bytes: written,
         family,
@@ -149,10 +146,10 @@ pub(crate) mod testing {
     /// glyphs of IBM Plex Mono, renamed.
     pub fn font() -> Vec<u8> {
         use allsorts::binary::read::ReadScope;
-        use allsorts::font_data::FontData;
         use allsorts::subset::{CmapTarget, SubsetProfile, subset};
+        use allsorts::tables::OpenTypeFont;
         let source = crate::MONO_FONT;
-        let data = ReadScope::new(source).read::<FontData<'_>>().unwrap();
+        let data = ReadScope::new(source).read::<OpenTypeFont<'_>>().unwrap();
         let provider = data.table_provider(0).unwrap();
         let glyphs: Vec<u16> = (0..40).collect();
         let mut bytes = subset(

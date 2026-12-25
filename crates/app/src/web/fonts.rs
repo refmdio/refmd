@@ -87,7 +87,15 @@ pub fn install(cx: &mut App) {
         state: state.clone(),
         _missing: missing,
     });
-    // The language switch shows every language's own name.
+    let language = crate::i18n::current();
+    let wanted = state.fonts.borrow_mut().wanted_for_language(language.tag());
+    state.at_start.borrow_mut().extend(&wanted);
+    for subset in wanted {
+        load(state.clone(), subset, cx);
+    }
+    // The language switch shows every language's own name; fetch those subsets
+    // asynchronously without blocking first paint for locales whose interface
+    // messages need no extra subset (e.g. English).
     let names: String = Language::all()
         .iter()
         .map(|language| language.name())
@@ -96,13 +104,6 @@ pub fn install(cx: &mut App) {
         .fonts
         .borrow_mut()
         .wanted(names.chars().map(u32::from));
-    state.at_start.borrow_mut().extend(&wanted);
-    for subset in wanted {
-        load(state.clone(), subset, cx);
-    }
-    let language = crate::i18n::current();
-    let wanted = state.fonts.borrow_mut().wanted_for_language(language.tag());
-    state.at_start.borrow_mut().extend(&wanted);
     for subset in wanted {
         load(state.clone(), subset, cx);
     }
@@ -133,6 +134,9 @@ pub fn ready(cx: &mut App) -> LocalBoxFuture<'static, ()> {
             receiver
         })
         .collect();
+    if waits.is_empty() {
+        return Box::pin(futures::future::ready(()));
+    }
     let timer = cx.background_executor().timer(FIRST_PAINT_WAIT);
     Box::pin(async move {
         use futures::FutureExt as _;
@@ -255,13 +259,11 @@ pub fn outline_text(svg: &str, cx: &App) -> String {
         }
         cache.1.clone()
     });
-    let options = usvg::Options::default();
-    let resolver = usvg::FontdbResolver::new(move || fontdb);
-    let resolvers = usvg::Resolvers {
-        font: &resolver,
+    let options = usvg::Options {
+        fontdb,
         ..Default::default()
     };
-    match usvg::Tree::from_str(svg, &options, &resolvers) {
+    match usvg::Tree::from_str(svg, &options) {
         Ok(tree) => tree.to_string(&usvg::WriteOptions::default()),
         Err(_) => svg.to_owned(),
     }

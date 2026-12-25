@@ -4,8 +4,6 @@ defmodule Refmd.Perf.ServerProcess do
   # server, isolated Desktop/Web perf-harness builds, and official Desktop
   # plugin directory preparation (`tmp/perf/plugins-desktop`).
 
-  alias PerfHarness.Bundles
-
   @results_dir "tmp/perf"
   @perf_target_dir "target/perf-harness"
   @perf_web_public_dir "tmp/perf/public"
@@ -94,28 +92,31 @@ defmodule Refmd.Perf.ServerProcess do
   def build_isolated_web!(verbose) do
     public_dir = Path.expand(@perf_web_public_dir)
     rekindle_dir = Path.join(public_dir, "rekindle")
+    plugins_dir = Path.expand("priv/static/plugins/web")
 
     if System.get_env("REFMD_PERF_REUSE_WEB_BUNDLE") == "1" and
          File.dir?(Path.join(rekindle_dir, "web")) do
+      Mix.Tasks.Refmd.OptimizeWeb.compress_directory!(rekindle_dir)
+      Mix.Tasks.Refmd.OptimizeWeb.compress_directory!(plugins_dir)
       public_dir
     else
       File.rm_rf!(Path.join(rekindle_dir, "web"))
       File.mkdir_p!(public_dir)
 
-      plugins_dir = Path.expand("priv/static/plugins/web")
       fonts_dir = Path.expand("priv/static/fonts/web")
 
       unless File.exists?(Path.join(plugins_dir, "manifest.json")) do
         Mix.raise("REFMD_WEB_PLUGINS manifest missing in #{plugins_dir}")
       end
 
-      build_env = [
-        {"MIX_ENV", "test"},
-        {"CARGO_TARGET_DIR", Path.expand(@perf_target_dir)},
-        {"REFMD_PERF_WEB_PUBLIC_DIR", public_dir},
-        {"REFMD_PERF_WEB_HARNESS", "1"},
-        {"REFMD_WEB_PLUGINS", plugins_dir}
-      ]
+      build_env =
+        [
+          {"MIX_ENV", "test"},
+          {"CARGO_TARGET_DIR", Path.expand(@perf_target_dir)},
+          {"REFMD_PERF_WEB_PUBLIC_DIR", public_dir},
+          {"REFMD_PERF_WEB_HARNESS", "1"},
+          {"REFMD_WEB_PLUGINS", plugins_dir}
+        ] ++ Mix.Tasks.Refmd.OptimizeWeb.build_env()
 
       build_env =
         if File.exists?(Path.join(fonts_dir, "manifest.json")),
@@ -138,7 +139,9 @@ defmodule Refmd.Perf.ServerProcess do
         verbose
       )
 
-      Bundles.pre_gzip_directory!(rekindle_dir)
+      Mix.Tasks.Refmd.OptimizeWeb.optimize_wasm_directory!(rekindle_dir)
+      Mix.Tasks.Refmd.OptimizeWeb.compress_directory!(rekindle_dir)
+      Mix.Tasks.Refmd.OptimizeWeb.compress_directory!(plugins_dir)
       public_dir
     end
   end
@@ -169,6 +172,7 @@ defmodule Refmd.Perf.ServerProcess do
 
     File.mkdir_p!(@results_dir)
     File.rm_rf!(Path.join(System.tmp_dir!(), "refmd-perf-storage"))
+    Mix.Tasks.Refmd.OptimizeWeb.compress_directory!(Path.expand("priv/static/plugins/web"))
 
     cmd!(
       "mix",

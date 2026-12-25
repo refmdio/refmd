@@ -6,7 +6,7 @@
 use std::cell::RefCell;
 
 use html5ever::tendril::TendrilSink as _;
-use html5ever::{QualName, local_name, ns, parse_fragment};
+use html5ever::{QualName, local_name, namespace_url, ns, parse_fragment};
 use markup5ever_rcdom::{Handle, NodeData, RcDom, SerializableHandle};
 
 /// A node of a view's markup.
@@ -230,7 +230,6 @@ pub fn parse(html: &str, report: &mut Vec<String>) -> Vec<Node> {
         Default::default(),
         QualName::new(None, ns!(html), local_name!("div")),
         Vec::new(),
-        false,
     )
     .one(html);
     // The fragment's nodes are the children of its `html` element.

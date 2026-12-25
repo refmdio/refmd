@@ -753,16 +753,42 @@ async fn start_session(wait: bool) -> Result<Start, String> {
     if !tabs::acquire(wait).await? {
         return Ok(Start::OpenElsewhere);
     }
-    opfs::install().await?;
-    let (account, owner_user) = match http::socket_token().await {
+    let ((opfs_res, (remembered, preloaded_key)), token_res) = futures::future::join(
+        futures::future::join(opfs::install(), async {
+            let last = keys::last()
+                .await
+                .ok()
+                .flatten()
+                .and_then(|last| decode_id(&last));
+            let preloaded = match last {
+                Some(acc) => keys::load(&key_name(&acc))
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(|k| (acc, k)),
+                None => None,
+            };
+            (last, preloaded)
+        }),
+        http::socket_token(),
+    )
+    .await;
+    opfs_res?;
+    let (account, owner_user, initial_token) = match token_res {
         Ok(token) => match token.account {
-            Some(account) => (account, Some(token.user)),
+            Some(account) => {
+                let user = token.user.clone();
+                (account, Some(user), Some(token))
+            }
             // An account created here whose first submission has not been
             // stored yet is not bound to the user; only open one recorded as
             // belonging to this signed-in user so another user's leftover
             // local data is never opened.
             None => match owned_local_account(&token.user).await? {
-                Some(account) => (account, Some(token.user)),
+                Some(account) => {
+                    let user = token.user.clone();
+                    (account, Some(user), Some(token))
+                }
                 None => return needs_account().await,
             },
         },
@@ -771,27 +797,24 @@ async fn start_session(wait: bool) -> Result<Start, String> {
         // from its own data and key, and its session reports itself offline
         // and asks the server again once it is reached, ending if the user
         // is signed out (requirement 2.4).
-        Err(error) => {
-            let last = keys::last()
-                .await
-                .ok()
-                .flatten()
-                .and_then(|last| decode_id(&last));
-            match super::offline::offline_account(&local_accounts().await?, last) {
-                Some(account) => (account, None),
-                None => return Err(error.to_string()),
-            }
-        }
+        Err(error) => match super::offline::offline_account(&local_accounts().await?, remembered) {
+            Some(account) => (account, None, None),
+            None => return Err(error.to_string()),
+        },
     };
     let path = database(&account);
     if !opfs::exists(&path) {
         return Ok(Start::OtherDevice);
     }
-    let Some(key) = keys::load(&key_name(&account))
-        .await
-        .map_err(|error| error.to_string())?
-    else {
-        return Ok(Start::OtherDevice);
+    let key = match preloaded_key {
+        Some((pre_acc, key)) if pre_acc == account => key,
+        _ => match keys::load(&key_name(&account))
+            .await
+            .map_err(|error| error.to_string())?
+        {
+            Some(key) => key,
+            None => return Ok(Start::OtherDevice),
+        },
     };
     // Data written by an incompatible version is not opened: the page
     // offers to remove it (storage, section 1).
@@ -811,7 +834,7 @@ async fn start_session(wait: bool) -> Result<Start, String> {
     if let Some(user) = owner_user {
         let _ = keys::set_owner(&encode_id(&account), &user).await;
     }
-    open(engine, account);
+    open(engine, account, initial_token);
     Ok(Start::Open {
         account: encode_id(&account),
         enrolled: full_device(),
@@ -836,10 +859,14 @@ async fn add_this_device() -> Result<Start, String> {
     if !tabs::acquire(false).await? {
         return Ok(Start::OpenElsewhere);
     }
-    opfs::install().await?;
-    let (account, user) = match http::socket_token().await {
+    let (opfs_res, token_res) = futures::future::join(opfs::install(), http::socket_token()).await;
+    opfs_res?;
+    let (account, user, initial_token) = match token_res {
         Ok(token) => match token.account {
-            Some(account) => (account, token.user),
+            Some(account) => {
+                let user = token.user.clone();
+                (account, user, Some(token))
+            }
             None => return needs_account().await,
         },
         Err(TokenError::SignedOut) => return Ok(Start::SignedOut),
@@ -868,7 +895,7 @@ async fn add_this_device() -> Result<Start, String> {
     let store = Store::open(&path, &key).map_err(|error| error.to_string())?;
     let engine = Engine::open(store).map_err(engine_error)?;
     let _ = keys::set_owner(&encode_id(&account), &user).await;
-    open(engine, account);
+    open(engine, account, initial_token);
     Ok(Start::Open {
         account: encode_id(&account),
         enrolled: false,
@@ -927,7 +954,7 @@ fn opfs_names() -> Result<Vec<String>, String> {
     opfs::names()
 }
 
-fn open(engine: Engine, account: Id) {
+fn open(engine: Engine, account: Id, initial_token: Option<http::SocketToken>) {
     // Remembered for opening without the server; failing to is harmless.
     let name = encode_id(&account);
     spawn_local(async move {
@@ -938,6 +965,7 @@ fn open(engine: Engine, account: Id) {
     let session = WebSession::start(
         engine,
         account,
+        initial_token,
         Rc::new(move |event| {
             post(&match event {
                 SessionEvent::Status(status) => WorkerMessage::Status { status },
@@ -989,12 +1017,16 @@ async fn create_account(
     if !tabs::acquire(false).await? {
         return Err("your notes are open in another tab".into());
     }
-    opfs::install().await?;
-    let user = match http::socket_token().await {
+    let (opfs_res, token_res) = futures::future::join(opfs::install(), http::socket_token()).await;
+    opfs_res?;
+    let (user, initial_token) = match token_res {
         Ok(token) if token.account.is_some() => {
             return Err("this user's account was created on another device".into());
         }
-        Ok(token) => token.user,
+        Ok(token) => {
+            let user = token.user.clone();
+            (user, Some(token))
+        }
         Err(error) => return Err(error.to_string()),
     };
     new_account(
@@ -1004,6 +1036,7 @@ async fn create_account(
         &default_workspace,
         language.as_deref(),
         Some(recovery),
+        initial_token,
     )
     .await
 }
@@ -1051,6 +1084,7 @@ async fn reset_account(
         &default_workspace,
         language.as_deref(),
         None,
+        None,
     )
     .await
 }
@@ -1064,6 +1098,7 @@ async fn new_account(
     default_workspace: &str,
     language: Option<&str>,
     recovery: Option<refmd_protocol::account::RecoveryKey>,
+    initial_token: Option<http::SocketToken>,
 ) -> Result<Reply, String> {
     // The account's identifier names its database, so the account is created
     // in memory first and then written to its file.
@@ -1115,7 +1150,7 @@ async fn new_account(
     keys::set_owner(&encode_id(&account), user)
         .await
         .map_err(|error| error.to_string())?;
-    open(engine, account);
+    open(engine, account, initial_token);
     Ok(Reply::AccountCreated {
         account: encode_id(&account),
         recovery_key: created.recovery_key.to_string(),

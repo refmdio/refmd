@@ -14,6 +14,15 @@
     <%!-- The web client renders the whole page; this page has no inline
          scripts or styles, as its content security policy requires. --%>
     <link rel="stylesheet" href={~p"/css/client.css"} data-rust-ui="gpui" />
+    <link :for={href <- assigns[:web_modulepreloads] || []} rel="modulepreload" href={href} />
+    <link
+      :for={href <- assigns[:web_wasm_preloads] || []}
+      rel="preload"
+      href={href}
+      as="fetch"
+      type="application/wasm"
+      crossorigin
+    />
     <%!-- Installed as a web app on phones and tablets (requirements, 2.1). --%>
     <%!-- The manifest keeps its plain name: the static plug serves only the
          names in RefmdWeb.static_paths/0, not digested copies of root files. --%>

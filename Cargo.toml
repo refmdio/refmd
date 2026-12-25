@@ -158,7 +158,8 @@ opt-level = 3
 # 2.3) at a small cost in speed. The name section is stripped.
 [profile.web-release]
 inherits = "release"
-opt-level = "s"
-lto = "fat"
+opt-level = "z"
+lto = true
 codegen-units = 1
-strip = true
+panic = "abort"
+strip = "symbols"

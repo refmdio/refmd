@@ -63,6 +63,11 @@ jobs:
       - name: Install pinned Rust toolchain
         run: rustup toolchain install
 
+      - name: Install WebAssembly optimization and compression tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends --yes binaryen brotli 7zip
+
       - name: Cache Rust build artifacts (web client + official plugins)
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
@@ -91,7 +96,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: priv/static/plugins/web
-          key: container-web-plugins-${{ hashFiles('plugins/**', 'sdk/rust/**', 'lib/mix/tasks/refmd.web_plugins.ex') }}
+          key: container-web-plugins-${{ hashFiles('plugins/**', 'sdk/rust/**', 'lib/mix/tasks/refmd.web_plugins.ex', 'lib/mix/tasks/refmd.optimize_web.ex') }}
 
       - name: Cache downloaded static fonts and Neovim assets
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

@@ -125,21 +125,22 @@ fn image_markdown(alt: &str, png: &[u8]) -> String {
 /// The fonts that SVG text is drawn with: on the desktop the installed ones,
 /// and in the browser the bundled font (the web client's renderers already
 /// turn other scripts into outlines).
-fn font_resolver() -> &'static usvg::FontdbResolver {
-    static FONTS: OnceLock<usvg::FontdbResolver> = OnceLock::new();
-    FONTS.get_or_init(|| {
-        usvg::FontdbResolver::new(|| {
+fn font_database() -> Arc<usvg::fontdb::Database> {
+    static FONTS: OnceLock<Arc<usvg::fontdb::Database>> = OnceLock::new();
+    FONTS
+        .get_or_init(|| {
             let mut db = usvg::fontdb::Database::new();
             #[cfg(not(target_arch = "wasm32"))]
             db.load_system_fonts();
+            db.load_font_source(usvg::fontdb::Source::Binary(Arc::new(crate::LATIN_FONT)));
             #[cfg(target_arch = "wasm32")]
             {
-                db.load_font_data(crate::LATIN_FONT.to_vec());
+                db.set_serif_family("IBM Plex Sans");
                 db.set_sans_serif_family("IBM Plex Sans");
             }
-            db
+            Arc::new(db)
         })
-    })
+        .clone()
 }
 
 /// Draws an SVG as a PNG on white, at twice its size within the limits.
@@ -149,13 +150,15 @@ pub fn svg_to_png(svg: &[u8]) -> Result<Vec<u8>, String> {
 
 /// Draws an SVG as a PNG on `bg_rgb`, at twice its size within the limits.
 pub fn svg_to_png_on(svg: &[u8], bg_rgb: [u8; 3]) -> Result<Vec<u8>, String> {
-    let options = usvg::Options::default();
-    let resolvers = usvg::Resolvers {
-        font: font_resolver(),
-        ..Default::default()
-    };
-    let tree =
-        usvg::Tree::from_data(svg, &options, &resolvers).map_err(|error| error.to_string())?;
+    let mut options = usvg::Options::default();
+    if svg
+        .windows(5)
+        .any(|w| w.eq_ignore_ascii_case(b"<text") || w.eq_ignore_ascii_case(b":text"))
+    {
+        options.font_family = "IBM Plex Sans".to_owned();
+        options.fontdb = font_database();
+    }
+    let tree = usvg::Tree::from_data(svg, &options).map_err(|error| error.to_string())?;
     let size = tree.size();
     let (width, height) = (size.width(), size.height());
     if !(width > 0.0 && height > 0.0) {
@@ -442,5 +445,14 @@ mod tests {
         let png = svg_to_png(svg.as_bytes()).unwrap();
         let width = u32::from_be_bytes(png[16..20].try_into().unwrap());
         assert_eq!(width, MAX_WIDTH as u32);
+    }
+
+    #[test]
+    fn xml_namespaced_svg_text_loads_fonts() {
+        let empty = r##"<svg:svg xmlns:svg="http://www.w3.org/2000/svg" width="120" height="40"></svg:svg>"##;
+        let with_text = r##"<svg:svg xmlns:svg="http://www.w3.org/2000/svg" width="120" height="40"><svg:text x="10" y="28" font-size="20" fill="#000000">RefMD</svg:text></svg:svg>"##;
+        let empty_png = svg_to_png(empty.as_bytes()).unwrap();
+        let text_png = svg_to_png(with_text.as_bytes()).unwrap();
+        assert_ne!(empty_png, text_png);
     }
 }
