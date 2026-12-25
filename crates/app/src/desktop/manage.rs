@@ -25,11 +25,15 @@ fn answer<T: 'static>(result: Result<T, String>) -> Reply<T> {
 fn in_background<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, String> + Send + 'static,
 ) -> Reply<T> {
+    #[cfg(feature = "perf-harness")]
+    let guard = crate::perf::track::begin_async();
     let (sender, receiver) = futures::channel::oneshot::channel();
     std::thread::spawn(move || {
         let _ = sender.send(work());
     });
     Box::pin(async move {
+        #[cfg(feature = "perf-harness")]
+        let _guard = guard;
         receiver
             .await
             .unwrap_or_else(|_| Err("The request stopped.".to_owned()))

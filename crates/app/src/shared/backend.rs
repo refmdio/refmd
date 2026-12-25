@@ -213,12 +213,17 @@ pub fn settle<V: 'static, T: 'static>(
     use futures::FutureExt as _;
     match (&mut reply).now_or_never() {
         Some(result) => apply(view, result, cx),
-        None => cx
-            .spawn(async move |this, cx| {
+        None => {
+            #[cfg(feature = "perf-harness")]
+            let guard = crate::perf::track::begin_async();
+            cx.spawn(async move |this, cx| {
+                #[cfg(feature = "perf-harness")]
+                let _guard = guard;
                 let result = reply.await;
                 this.update(cx, |view, cx| apply(view, result, cx)).ok();
             })
-            .detach(),
+            .detach();
+        }
     }
 }
 
@@ -234,12 +239,17 @@ pub fn settle_in<V: 'static, T: 'static>(
     use futures::FutureExt as _;
     match (&mut reply).now_or_never() {
         Some(result) => apply(view, result, window, cx),
-        None => cx
-            .spawn_in(window, async move |this, cx| {
+        None => {
+            #[cfg(feature = "perf-harness")]
+            let guard = crate::perf::track::begin_async();
+            cx.spawn_in(window, async move |this, cx| {
+                #[cfg(feature = "perf-harness")]
+                let _guard = guard;
                 let result = reply.await;
                 this.update_in(cx, |view, window, cx| apply(view, result, window, cx))
                     .ok();
             })
-            .detach(),
+            .detach();
+        }
     }
 }

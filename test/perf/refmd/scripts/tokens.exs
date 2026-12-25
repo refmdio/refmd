@@ -1,7 +1,7 @@
 # Creates users without accounts and prints one socket token per line, for
-# the engine's performance measurements (crates/engine/tests/perf.rs):
+# the live WebSocket sync benchmarks (crates/engine/tests/live_sync_perf.rs):
 #
-#     mix do run --no-start test/perf/env.exs + run test/perf/tokens.exs 60 > tokens.txt
+#   mix do run --no-start test/perf/refmd/scripts/env.exs + run test/perf/refmd/scripts/tokens.exs 6 > tokens.txt
 
 count = System.argv() |> List.first("10") |> String.to_integer()
 run = System.unique_integer([:positive])

@@ -109,7 +109,11 @@ impl PluginView {
         }
         self.sending = true;
         let host = self.host.clone();
+        #[cfg(feature = "perf-harness")]
+        let perf_guard = crate::perf::track::begin_async();
         cx.spawn(async move |this, cx| {
+            #[cfg(feature = "perf-harness")]
+            let _perf_guard = perf_guard;
             loop {
                 enum NextOp {
                     Event(u64, PluginReply),

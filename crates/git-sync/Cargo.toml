@@ -17,6 +17,7 @@ sha1 = { version = "0.11.0", default-features = false }
 
 [dev-dependencies]
 proptest.workspace = true
+refmd-perf-support = { path = "../perf-support" }
 
 [lints]
 workspace = true

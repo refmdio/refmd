@@ -152,6 +152,11 @@ impl PagedView {
         view
     }
 
+    #[cfg(feature = "perf-harness")]
+    pub fn page_ids(&self) -> Vec<SharedString> {
+        self.pages.iter().map(|p| p.id.clone()).collect()
+    }
+
     /// Shows the page at `index`, raising the theme's colors while a
     /// protected page is shown and restoring them when it gives way.
     fn show(&mut self, index: usize, cx: &mut Context<Self>) {

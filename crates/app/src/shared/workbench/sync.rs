@@ -185,7 +185,7 @@ impl<B: Hooks> Workbench<B> {
         });
     }
 
-    pub(super) fn update_results(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn update_results(&mut self, cx: &mut Context<Self>) {
         let query = self.search.read(cx).value().trim().to_owned();
         if query.is_empty() {
             self.results.clear();

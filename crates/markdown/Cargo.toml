@@ -18,6 +18,7 @@ html = ["dep:comrak", "dep:syntect"]
 
 [dev-dependencies]
 proptest.workspace = true
+refmd-perf-support = { path = "../perf-support" }
 
 [lints]
 workspace = true

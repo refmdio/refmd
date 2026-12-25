@@ -262,7 +262,11 @@ impl<B: Hooks> GitSyncSettingsView<B> {
         cx: &mut Context<Self>,
     ) {
         let ws_id = ws.encode();
+        #[cfg(feature = "perf-harness")]
+        let guard = crate::perf::track::begin_async();
         cx.spawn_in(window, async move |this, cx| {
+            #[cfg(feature = "perf-harness")]
+            let _guard = guard;
             let loaded = load_workspace_state(host.as_mut(), &ws_id).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 match loaded {

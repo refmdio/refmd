@@ -511,6 +511,16 @@ impl<B: Backend> DocumentEditor<B> {
         self.schedule_save(cx);
     }
 
+    #[cfg(feature = "perf-harness")]
+    pub fn is_save_in_flight(&self) -> bool {
+        self.save_in_flight || self.save_dirty || self.save.is_some()
+    }
+
+    #[cfg(any(test, feature = "perf-harness"))]
+    pub fn synced_text_len(&self) -> usize {
+        self.synced_text.len()
+    }
+
     /// The selection in the text as character offsets: where it starts, and
     /// the caret.
     pub fn selection(&self, cx: &App) -> (usize, usize) {

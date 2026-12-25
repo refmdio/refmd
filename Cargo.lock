@@ -443,6 +443,7 @@ dependencies = [
  "refmd-git-transport",
  "refmd-markdown",
  "refmd-model",
+ "refmd-perf-support",
  "refmd-plugins",
  "refmd-protocol",
  "refmd-web-api",
@@ -8265,6 +8266,7 @@ dependencies = [
  "proptest",
  "refmd-markdown",
  "refmd-model",
+ "refmd-perf-support",
  "refmd-protocol",
  "refmd-web-api",
  "regex",
@@ -8301,6 +8303,7 @@ dependencies = [
  "futures",
  "miniz_oxide 0.9.1",
  "proptest",
+ "refmd-perf-support",
  "serde",
  "serde_json",
  "sha1",
@@ -8341,6 +8344,7 @@ version = "0.0.0"
 dependencies = [
  "comrak",
  "proptest",
+ "refmd-perf-support",
  "syntect",
 ]
 
@@ -8350,6 +8354,7 @@ version = "0.0.0"
 dependencies = [
  "base64ct",
  "proptest",
+ "refmd-perf-support",
  "serde",
 ]
 
@@ -8359,10 +8364,18 @@ version = "0.0.0"
 dependencies = [
  "flate2",
  "js-sys",
+ "refmd-perf-support",
  "tar",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
+]
+
+[[package]]
+name = "refmd-perf-support"
+version = "0.0.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]
@@ -8376,9 +8389,11 @@ dependencies = [
  "p384",
  "proptest",
  "quick-xml 0.42.0",
+ "refmd-perf-support",
  "serde",
  "serde_json",
  "sha2 0.11.3",
+ "tempfile",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "wasmparser 0.264.0",
@@ -8414,6 +8429,7 @@ version = "0.0.0"
 dependencies = [
  "proptest",
  "refmd-model",
+ "refmd-perf-support",
  "serde",
  "serde_json",
 ]

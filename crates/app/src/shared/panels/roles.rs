@@ -168,7 +168,11 @@ impl<B: Manage> RolesPanel<B> {
     pub fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let reply = self.backend.members(self.workspace);
         let window_handle = window.window_handle();
+        #[cfg(feature = "perf-harness")]
+        let perf_guard = crate::perf::track::begin_async();
         cx.spawn(async move |this, cx| {
+            #[cfg(feature = "perf-harness")]
+            let _perf_guard = perf_guard;
             let result = reply.await;
             let _ = window_handle.update(cx, |_, window, cx| {
                 let _ = this.update(cx, |this, cx| match result {

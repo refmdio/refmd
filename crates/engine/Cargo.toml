@@ -111,6 +111,9 @@ web-sys = { workspace = true, features = [
     "WorkerNavigator",
 ] }
 
+[dev-dependencies]
+refmd-perf-support = { path = "../perf-support" }
+
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 wasm-bindgen-test = "0.3.80"
 
@@ -124,6 +127,16 @@ tempfile.workspace = true
 name = "web-worker"
 path = "src/bin/web_worker.rs"
 required-features = ["web-worker"]
+
+[[test]]
+name = "perf"
+path = "tests/perf/main.rs"
+required-features = ["test-support"]
+
+[[test]]
+name = "live_sync_perf"
+path = "tests/live_sync_perf.rs"
+required-features = ["test-support"]
 
 [lints]
 workspace = true

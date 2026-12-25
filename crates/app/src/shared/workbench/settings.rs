@@ -734,7 +734,11 @@ impl<B: Hooks> Workbench<B> {
         let pkg_reply = self.backend.setting("theme_package");
         let appearance_reply = self.backend.setting("appearance");
         let handle = window.window_handle();
+        #[cfg(feature = "perf-harness")]
+        let perf_guard = crate::perf::track::begin_async();
         cx.spawn(async move |_, cx| {
+            #[cfg(feature = "perf-harness")]
+            let _perf_guard = perf_guard;
             let pkg = pkg_reply.await.ok().flatten();
             let appearance = appearance_reply.await.ok().flatten();
             crate::shared::appearance::Appearance::apply_synced_package_and_json(

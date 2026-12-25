@@ -39,7 +39,8 @@ defmodule Refmd.MixProject do
   end
 
   # Specifies which paths to compile per environment.
-  defp elixirc_paths(:test), do: ["lib", "test/support"]
+  defp elixirc_paths(:dev), do: ["lib", "test/perf"]
+  defp elixirc_paths(:test), do: ["lib", "test/support", "test/perf"]
   defp elixirc_paths(_), do: ["lib"]
 
   # Specifies your project dependencies.
@@ -72,6 +73,7 @@ defmodule Refmd.MixProject do
       {:dns_cluster, "~> 0.3"},
       {:bandit, "~> 1.5"},
       {:rustler, "~> 0.38.0", runtime: false},
+      {:playwright, "~> 1.66", hex: :playwright_ex, only: [:dev, :test], runtime: false},
       {:mix_audit, "~> 2.1", only: [:dev, :test], runtime: false},
       {:ex_doc, "~> 0.37", only: :dev, runtime: false}
     ]
@@ -86,7 +88,7 @@ defmodule Refmd.MixProject do
         "Homepage" => "https://refmd.io"
       },
       files:
-        ~w(lib Cargo.toml Cargo.lock crates/protocol crates/markdown native/refmd_nif native/refmd_renderer priv/gettext priv/repo mix.exs README.md LICENSE-APACHE LICENSE-MIT docs)
+        ~w(lib Cargo.toml Cargo.lock crates/protocol crates/markdown crates/perf-support native/refmd_nif native/refmd_renderer priv/gettext priv/repo mix.exs README.md LICENSE-APACHE LICENSE-MIT docs)
     ]
   end
 
@@ -97,6 +99,13 @@ defmodule Refmd.MixProject do
       logo: "priv/static/images/icon-192.png",
       source_url: "https://github.com/refmdio/refmd",
       homepage_url: "https://refmd.io",
+      filter_modules: fn mod, _meta ->
+        name = Atom.to_string(mod)
+
+        not (String.starts_with?(name, "Elixir.PerfHarness.") or
+               String.starts_with?(name, "Elixir.Refmd.Perf.") or
+               name == "Elixir.Mix.Tasks.Refmd.Perf")
+      end,
       extras: [
         "README.md": [title: "Overview"],
         "docs/requirements.md": [title: "Requirements"],

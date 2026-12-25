@@ -38,7 +38,7 @@ use crate::i18n::tr;
 
 mod decorations;
 mod editing;
-mod find;
+pub(crate) mod find;
 mod helpers;
 mod history;
 mod inline;
@@ -521,12 +521,35 @@ impl<B: Hooks> RenderedEditor<B> {
         editor_view
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "perf-harness"))]
     pub fn text(&self) -> &str {
         &self.text
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "perf-harness"))]
+    pub fn scroll_offset_y(&self) -> f32 {
+        f32::from(self.scroll.offset().y)
+    }
+
+    #[cfg(any(test, feature = "perf-harness"))]
+    pub fn scroll_by_pixels(&mut self, dy: f32, cx: &mut Context<Self>) -> bool {
+        let max_y = f32::from(self.scroll.max_offset().y);
+        if max_y <= 1.0 {
+            return false;
+        }
+        let cur = f32::from(self.scroll.offset().y);
+        let next = (cur - dy).clamp(-max_y, 0.0);
+        if (next - cur).abs() < 0.5 {
+            // Wrap back to top if we reached the bottom so repeated wheel steps always move.
+            self.scroll.set_offset(point(px(0.), px(0.)));
+        } else {
+            self.scroll.set_offset(point(px(0.), px(next)));
+        }
+        cx.notify();
+        true
+    }
+
+    #[cfg(any(test, feature = "perf-harness"))]
     pub fn units(&self) -> &[LiveUnit] {
         &self.units
     }

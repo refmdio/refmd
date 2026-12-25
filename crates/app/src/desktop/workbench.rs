@@ -126,7 +126,7 @@ impl Hooks for Backend {
                 }
             }
         });
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "perf-harness")))]
         cx.spawn_in(window, async move |this, cx| {
             let rx = super::updater::check_async(super::updater::default_include_prerelease());
             if let Ok(Ok(Some(info))) = rx.await {

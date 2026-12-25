@@ -21,6 +21,11 @@ use crate::shared::preview::{
 
 type Key = RenderKey;
 
+#[cfg(feature = "perf-harness")]
+type RenderJob = (Key, crate::perf::track::AsyncGuard);
+#[cfg(not(feature = "perf-harness"))]
+type RenderJob = Key;
+
 /// preview's Markdown view reads them on any thread; the page renders.
 pub struct WebRenderers {
     /// The languages rendered, and the plugin of each, which follow the
@@ -28,14 +33,14 @@ pub struct WebRenderers {
     languages: Arc<Mutex<BTreeMap<String, String>>>,
     cache: Arc<Mutex<RenderCache>>,
     generation: Arc<AtomicU64>,
-    jobs: mpsc::UnboundedSender<Key>,
+    jobs: mpsc::UnboundedSender<RenderJob>,
 }
 
 impl WebRenderers {
     /// Starts rendering with `plugins` as blocks ask for it.
     pub fn start(plugins: &Rc<WebPlugins>, cx: &mut App) -> Arc<Self> {
         let app = cx.to_async();
-        let (jobs, mut queued) = mpsc::unbounded::<Key>();
+        let (jobs, mut queued) = mpsc::unbounded::<RenderJob>();
         let renderers = Arc::new(Self {
             languages: Arc::new(Mutex::new(plugins.renderers())),
             cache: Arc::new(Mutex::new(RenderCache::new(MAX_RENDER_CACHE))),
@@ -52,17 +57,21 @@ impl WebRenderers {
             // One sequential task per plugin so a slow renderer never stalls
             // other plugins, and `self.cache` deduplicates pending keys without
             // permanently failing documents that contain >32 code blocks.
-            let mut per_plugin: HashMap<String, mpsc::UnboundedSender<Key>> = HashMap::new();
-            while let Some(key) = queued.next().await {
+            let mut per_plugin: HashMap<String, mpsc::UnboundedSender<RenderJob>> = HashMap::new();
+            while let Some(job) = queued.next().await {
+                #[cfg(feature = "perf-harness")]
+                let key_ref = &job.0;
+                #[cfg(not(feature = "perf-harness"))]
+                let key_ref = &job;
                 let plugin = languages
                     .lock()
                     .ok()
-                    .and_then(|languages| languages.get(&key.language).cloned());
+                    .and_then(|languages| languages.get(&key_ref.language).cloned());
                 let Some(plugin) = plugin else {
                     continue;
                 };
                 let sender = per_plugin.entry(plugin.clone()).or_insert_with(|| {
-                    let (tx, mut rx) = mpsc::unbounded::<Key>();
+                    let (tx, mut rx) = mpsc::unbounded::<RenderJob>();
                     let (plugins, cache, generation, app, plugin_id) = (
                         plugins.clone(),
                         cache.clone(),
@@ -71,7 +80,11 @@ impl WebRenderers {
                         plugin.clone(),
                     );
                     wasm_bindgen_futures::spawn_local(async move {
-                        while let Some(key) = rx.next().await {
+                        while let Some(job) = rx.next().await {
+                            #[cfg(feature = "perf-harness")]
+                            let (key, _perf_guard) = job;
+                            #[cfg(not(feature = "perf-harness"))]
+                            let key = job;
                             let result = plugins
                                 .send(
                                     &plugin_id,
@@ -114,6 +127,10 @@ impl WebRenderers {
                                 },
                                 Err(error) => Rendered::Failed(error.to_string()),
                             };
+                            if !matches!(rendered, Rendered::Failed(_)) {
+                                #[cfg(feature = "perf-harness")]
+                                crate::perf::track::record_plugin_rendered(&plugin_id, "renderer");
+                            }
                             if let Ok(mut cache) = cache.lock() {
                                 cache.insert(key, rendered);
                             }
@@ -122,7 +139,7 @@ impl WebRenderers {
                     });
                     tx
                 });
-                let _ = sender.unbounded_send(key);
+                let _ = sender.unbounded_send(job);
             }
         });
         renderers
@@ -170,6 +187,11 @@ impl BlockRenderer for WebRenderers {
             return rendered.clone();
         }
         cache.insert(key.clone(), Rendered::Pending);
+        #[cfg(feature = "perf-harness")]
+        let _ = self
+            .jobs
+            .unbounded_send((key, crate::perf::track::begin_async()));
+        #[cfg(not(feature = "perf-harness"))]
         let _ = self.jobs.unbounded_send(key);
         Rendered::Pending
     }

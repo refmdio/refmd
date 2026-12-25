@@ -199,6 +199,9 @@ pub struct Workbench<B: Hooks> {
     pending_route: Option<AppRoute>,
     /// The currently open settings dialog view, if any (used for URL sync).
     pub(crate) settings_view: Option<WeakEntity<super::settings_view::PagedView>>,
+    /// The currently open workspace settings dialog view, if any.
+    #[cfg(feature = "perf-harness")]
+    pub(crate) workspace_dialog_view: Option<WeakEntity<super::settings_view::PagedView>>,
     /// The currently open workspace plugins panel, if any, kept in sync with
     /// E2EE workspace plugin changes.
     pub(crate) workspace_plugins_panel:
@@ -327,6 +330,8 @@ impl<B: Hooks> Workbench<B> {
             pending_open: None,
             pending_route: None,
             settings_view: None,
+            #[cfg(feature = "perf-harness")]
+            workspace_dialog_view: None,
             workspace_plugins_panel: None,
             import_status: super::transfer::ImportStatus::Idle,
             last_emitted_route: None,
@@ -461,7 +466,7 @@ impl<B: Hooks> Workbench<B> {
             .is_none_or(|editor| editor.read(cx).editable())
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "perf-harness"))]
     pub fn workspaces(&self) -> &[WorkspaceItem] {
         &self.workspaces
     }
@@ -470,9 +475,172 @@ impl<B: Hooks> Workbench<B> {
         self.workspace
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "perf-harness"))]
     pub fn documents(&self) -> &[DocumentItem] {
         &self.documents
+    }
+
+    #[cfg(feature = "perf-harness")]
+    pub(crate) fn perf_backend(&self) -> &Rc<B> {
+        &self.backend
+    }
+
+    #[cfg(feature = "perf-harness")]
+    pub(crate) fn perf_documents_loaded(&self) -> bool {
+        self.documents_loaded
+    }
+
+    #[cfg(feature = "perf-harness")]
+    pub(crate) fn perf_is_online(&self) -> bool {
+        self.status == crate::shared::model::Status::Online
+    }
+
+    #[cfg(feature = "perf-harness")]
+    pub(crate) fn perf_results_len(&self) -> usize {
+        self.results.len()
+    }
+
+    #[cfg(feature = "perf-harness")]
+    pub(crate) fn perf_settings_open(&self) -> bool {
+        self.settings_view
+            .as_ref()
+            .and_then(WeakEntity::upgrade)
+            .is_some()
+    }
+
+    #[cfg(feature = "perf-harness")]
+    pub(crate) fn perf_settings_view(&self) -> Option<Entity<super::settings_view::PagedView>> {
+        self.settings_view.as_ref().and_then(WeakEntity::upgrade)
+    }
+
+    #[cfg(feature = "perf-harness")]
+    pub(crate) fn perf_workspace_dialog_open(&self) -> bool {
+        self.workspace_dialog_view
+            .as_ref()
+            .and_then(WeakEntity::upgrade)
+            .is_some()
+    }
+
+    #[cfg(feature = "perf-harness")]
+    pub(crate) fn perf_workspace_dialog_view(
+        &self,
+    ) -> Option<Entity<super::settings_view::PagedView>> {
+        self.workspace_dialog_view
+            .as_ref()
+            .and_then(WeakEntity::upgrade)
+    }
+
+    /// Expands EVERY folder in the currently loaded workspace inside
+    /// `document_tree` so `KeyboardTree::render()` draws all nested rows.
+    #[cfg(feature = "perf-harness")]
+    pub(crate) fn perf_expand_all_folders(&mut self, cx: &mut Context<Self>) -> usize {
+        let folder_ids: Vec<ItemId> = self
+            .documents
+            .iter()
+            .filter(|d| d.is_folder())
+            .map(|d| d.resource)
+            .collect();
+        let count = folder_ids.len();
+        self.document_tree.update(cx, |tree, cx| {
+            for id in folder_ids {
+                tree.open.insert(id);
+            }
+            cx.notify();
+        });
+        self.shell.left_open = true;
+        self.show_left_view(super::shell::LeftView::Files, cx);
+        cx.notify();
+        count
+    }
+
+    /// Enables built-in configurable features (daily_notes, templates, git_sync)
+    /// and persists them to device settings so Settings genuinely mounts their
+    /// pages (`feature:daily-notes`, `feature:templates`, `feature:git-sync`)
+    /// even across `cold_boot` restarts.
+    #[cfg(feature = "perf-harness")]
+    pub(crate) fn perf_enable_features_for_seed(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> super::backend::Reply<()> {
+        self.features.daily_notes = true;
+        self.features.templates = true;
+        self.features.git_sync = true;
+        self.features_loaded = true;
+        cx.notify();
+        let json = serde_json::to_string(&self.features).unwrap_or_else(|_| "{}".into());
+        self.backend.set_setting("features", json)
+    }
+
+    #[cfg(feature = "perf-harness")]
+    pub(crate) fn perf_enabled_plugins_info(&self) -> Vec<String> {
+        self.plugin_host()
+            .map(|host| {
+                host.installed()
+                    .into_iter()
+                    .filter(|info| info.enabled)
+                    .map(|info| info.id)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    #[cfg(feature = "perf-harness")]
+    pub(crate) fn perf_unindexed_count(&self) -> u64 {
+        self.backend.unindexed_documents()
+    }
+
+    #[cfg(feature = "perf-harness")]
+    pub(crate) fn perf_close_graph(&mut self, cx: &mut Context<Self>) {
+        self.place = Place::Nothing;
+        cx.notify();
+    }
+
+    #[cfg(feature = "perf-harness")]
+    pub(crate) fn perf_left_files_visible(&self) -> bool {
+        self.shell.left_open && self.shell.left == super::shell::LeftView::Files
+    }
+
+    /// Drops cached panel entities (`AccountPanel`, `PluginsPanel`,
+    /// `WorkspaceGeneralPanel`, `MembersPanel`, `TrashView`) so cold open
+    /// benchmarks genuinely measure initial panel construction + RPC fan-out.
+    #[cfg(feature = "perf-harness")]
+    pub(crate) fn perf_clear_cached_panels(&mut self) {
+        self.panels.account = None;
+        self.panels.plugins = None;
+        self.panels.general = None;
+        self.panels.members = None;
+        self.panels.trash = None;
+    }
+
+    #[cfg(feature = "perf-harness")]
+    pub(crate) fn perf_close_all_tabs(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.editing.layout = super::layout::Layout::default();
+        self.editing.open.clear();
+        self.editor = None;
+        cx.notify();
+    }
+
+    #[cfg(feature = "perf-harness")]
+    pub(crate) fn perf_save_layout_replies(
+        &mut self,
+    ) -> (super::backend::Reply<()>, super::backend::Reply<()>) {
+        if let Some(ws) = self.workspace {
+            let mut current = self.editing.layout.clone();
+            current.retain_workspace(ws);
+            if current.is_empty() {
+                self.editing.workspace_layouts.remove(&ws);
+            } else {
+                self.editing.workspace_layouts.insert(ws, current);
+            }
+        }
+        let r1 = self
+            .backend
+            .set_setting(super::layout::SETTING, self.editing.layout.to_json());
+        let r2 = self.backend.set_setting(
+            super::layout::WORKSPACE_LAYOUTS_SETTING,
+            super::layout::workspace_layouts_to_json(&self.editing.workspace_layouts),
+        );
+        (r1, r2)
     }
 
     pub fn editor(&self) -> Option<&Entity<DocumentEditor<B>>> {

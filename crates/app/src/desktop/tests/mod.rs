@@ -46,9 +46,30 @@ mod workspace_and_members;
 
 /// An account whose engine synchronizes with a server held in memory after
 /// every local change.
-pub(super) fn local_backend() -> (Rc<Backend>, Arc<Mutex<Engine>>) {
+pub(crate) fn local_backend() -> (Rc<Backend>, Arc<Mutex<Engine>>) {
     let mut engine =
         Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap()).unwrap();
+    engine.create_account(1).unwrap();
+    let server = Rc::new(RefCell::new(LocalServer::default()));
+    server.borrow_mut().sync(&mut engine).unwrap();
+    let engine = Arc::new(Mutex::new(engine));
+    let shared = engine.clone();
+    let backend = Backend::local(engine.clone(), "https://refmd.test", move || {
+        server
+            .borrow_mut()
+            .sync(&mut shared.lock().unwrap())
+            .unwrap();
+    });
+    (Rc::new(backend), engine)
+}
+
+/// Same as [`local_backend`], backed by on-disk SQLCipher WAL at `db_path` so
+/// benchmarks include real disk encryption/decryption and fsync behavior.
+pub(crate) fn local_backend_on_disk(
+    db_path: &std::path::Path,
+) -> (Rc<Backend>, Arc<Mutex<Engine>>) {
+    let mut engine =
+        Engine::open(Store::open(db_path, &DatabaseKey::generate().unwrap()).unwrap()).unwrap();
     engine.create_account(1).unwrap();
     let server = Rc::new(RefCell::new(LocalServer::default()));
     server.borrow_mut().sync(&mut engine).unwrap();

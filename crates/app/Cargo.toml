@@ -9,6 +9,9 @@ publish.workspace = true
 [features]
 desktop = []
 web = []
+perf-harness = []
+perf-harness-desktop = ["desktop", "perf-harness", "refmd-engine/test-support"]
+perf-harness-web = ["web", "perf-harness"]
 
 [dependencies]
 gpui-kit = { version = "1.0.0", default-features = false, features = ["gpui-fast", "component", "assets", "syntect"] }
@@ -85,6 +88,7 @@ tar.workspace = true
 
 [dev-dependencies]
 gpui-kit = { version = "1.0.0", default-features = false, features = ["gpui-fast", "test-support"] }
+refmd-perf-support = { path = "../perf-support" }
 refmd-web-api = { path = "../web-api" }
 
 [target.'cfg(target_os = "linux")'.dependencies]

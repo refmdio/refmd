@@ -93,8 +93,8 @@ impl Backend {
     }
 
     /// A backend over an engine, which calls `on_change` after each local
-    /// change. Used by tests.
-    #[cfg(test)]
+    /// change. Used by tests and the opt-in `perf-harness` binary mode.
+    #[cfg(any(test, feature = "perf-harness"))]
     pub fn local(engine: Arc<Mutex<Engine>>, label: &str, on_change: impl Fn() + 'static) -> Self {
         Self {
             engine,

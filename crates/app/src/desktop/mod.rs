@@ -515,4 +515,4 @@ mod offline_tests;
 #[cfg(test)]
 mod sharing_tests;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

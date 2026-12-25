@@ -13,6 +13,7 @@ serde.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
+refmd-perf-support = { path = "../perf-support" }
 
 [lints]
 workspace = true

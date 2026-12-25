@@ -466,7 +466,7 @@ embedding a web view.
 
 ## 8. Performance Architecture and Benchmarks
 
-The engine benchmark suite (`crates/engine/tests/perf.rs`) and server load
+The engine benchmark suite (`crates/engine/tests/perf/main.rs`) and server load
 harness (`test/perf/`) verify the scale and latency targets of
 [Requirements](requirements.md), sections 2.2 and 2.3 (e.g., 10,000-document
 workspaces, sub-50 ms trigram search, sub-10 ms cached document open, and

@@ -31,5 +31,8 @@ name = "nvim-worker"
 path = "src/main.rs"
 required-features = ["nvim-worker"]
 
+[dev-dependencies]
+refmd-perf-support = { path = "../perf-support" }
+
 [lints]
 workspace = true

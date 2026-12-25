@@ -663,15 +663,27 @@ impl RenderOnce for KeyboardTree {
             .on_key_down(keys)
             .flex()
             .flex_col()
-            .themed(&self.theme, cx)
-            .children(
-                visible
-                    .into_iter()
-                    .enumerate()
-                    .map(|(position, (index, depth))| {
-                        self.render_row(rows[index].clone(), index, position, depth, &row_ctx, cx)
-                    }),
-            );
+            .themed(&self.theme, cx);
+        #[cfg(feature = "perf-harness")]
+        let tree = {
+            let mut painted_rows = 0usize;
+            let rendered_rows: Vec<Div> = visible
+                .into_iter()
+                .enumerate()
+                .map(|(position, (index, depth))| {
+                    painted_rows += 1;
+                    self.render_row(rows[index].clone(), index, position, depth, &row_ctx, cx)
+                })
+                .collect();
+            crate::perf::track::record_tree_paint(count, painted_rows);
+            tree.children(rendered_rows)
+        };
+        #[cfg(not(feature = "perf-harness"))]
+        let tree = tree.children(visible.into_iter().enumerate().map(
+            |(position, (index, depth))| {
+                self.render_row(rows[index].clone(), index, position, depth, &row_ctx, cx)
+            },
+        ));
         // Dropped on the tree's free space, a row moves to the top level,
         // and files from the system are imported there.
         let tree = match self.on_move.clone() {

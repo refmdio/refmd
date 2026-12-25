@@ -4,6 +4,8 @@
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod desktop;
 pub(crate) mod i18n;
+#[cfg(any(test, feature = "perf-harness"))]
+pub(crate) mod perf;
 pub(crate) mod shared;
 
 pub use shared::icons::AppIcons;
@@ -259,13 +261,21 @@ pub fn open(cx: &mut App) {
     };
 
     #[cfg(not(target_arch = "wasm32"))]
-    open_window(options, cx, |window, cx| {
-        let platform = desktop::Platform::system();
-        desktop::apply_language(&platform);
-        desktop::appearance::init(&platform, window, cx);
-        cx.new(|cx| desktop::RefmdApp::new(platform, window, cx))
-    })
-    .detach_and_log_err(cx);
+    {
+        #[cfg(feature = "perf-harness-desktop")]
+        if std::env::var_os("REFMD_PERF_HARNESS").is_some() {
+            perf::harness::desktop::open(options, cx);
+            cx.activate(true);
+            return;
+        }
+        open_window(options, cx, |window, cx| {
+            let platform = desktop::Platform::system();
+            desktop::apply_language(&platform);
+            desktop::appearance::init(&platform, window, cx);
+            cx.new(|cx| desktop::RefmdApp::new(platform, window, cx))
+        })
+        .detach_and_log_err(cx);
+    }
 
     #[cfg(target_arch = "wasm32")]
     open_window(options, cx, |window, cx| {
@@ -275,7 +285,10 @@ pub fn open(cx: &mut App) {
             window.on_next_frame(|_, _| web::remove_loading_screen());
             window.refresh();
         });
-        cx.new(|cx| web::WebShell::new(window, cx))
+        let shell = cx.new(|cx| web::WebShell::new(window, cx));
+        #[cfg(feature = "perf-harness-web")]
+        perf::harness::web::install(window.window_handle(), shell.clone(), cx);
+        shell
     })
     .detach_and_log_err(cx);
 

@@ -596,7 +596,11 @@ impl WebShell {
         };
         let loaded = plugins.reload_state(bridge);
         let workbench = workbench.downgrade();
+        #[cfg(feature = "perf-harness")]
+        let perf_guard = crate::perf::track::begin_async();
         self._tasks.push(cx.spawn(async move |_, cx| {
+            #[cfg(feature = "perf-harness")]
+            let _perf_guard = perf_guard;
             loaded.await;
             renderers.follow(&plugins);
             crate::web_backend::set_rendered_languages(renderers.languages());
@@ -923,7 +927,11 @@ impl WebShell {
         });
         if let Some((loaded, followed, renderers_now)) = loaded_plugins {
             let workbench = view.downgrade();
+            #[cfg(feature = "perf-harness")]
+            let perf_guard = crate::perf::track::begin_async();
             self._tasks.push(cx.spawn(async move |_, cx| {
+                #[cfg(feature = "perf-harness")]
+                let _perf_guard = perf_guard;
                 loaded.await;
                 renderers_now.follow(&followed);
                 crate::web_backend::set_rendered_languages(renderers_now.languages());
@@ -1210,6 +1218,69 @@ impl WebShell {
             if reload_plugins {
                 self.reload_plugins_into(&view, cx);
             }
+        }
+    }
+
+    /// Thin `perf-harness-web` facade exposing shell state without leaking
+    /// private `WebShell` fields or `Screen` outside `crate::web`.
+    #[cfg(feature = "perf-harness-web")]
+    pub(crate) fn perf_status(&self, cx: &App) -> serde_json::Value {
+        let (screen, failed_error, wb_status) = match &self.screen {
+            Screen::Starting => ("starting", None, serde_json::Value::Null),
+            Screen::SignedOut => ("signed_out", None, serde_json::Value::Null),
+            Screen::NeedsAccount { creating, .. } => (
+                if *creating {
+                    "creating_account"
+                } else {
+                    "needs_account"
+                },
+                None,
+                serde_json::Value::Null,
+            ),
+            Screen::Workbench(wb, _) => (
+                "workbench",
+                None,
+                crate::perf::harness::workbench_status(wb, cx),
+            ),
+            Screen::Failed(err) => ("failed", Some(err.to_string()), serde_json::Value::Null),
+            _ => ("other", None, serde_json::Value::Null),
+        };
+        serde_json::json!({
+            "screen": screen,
+            "shell_online": self.status == Status::Online,
+            "failed_error": failed_error,
+            "workbench": wb_status,
+        })
+    }
+
+    #[cfg(feature = "perf-harness-web")]
+    pub(crate) fn perf_complete_onboarding(
+        &mut self,
+        display_name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<&'static str, String> {
+        match &self.screen {
+            Screen::NeedsAccount { .. } => {
+                self.display_name.update(cx, |inp, cx| {
+                    inp.set_value(display_name, window, cx);
+                });
+                self.mark_recovery_saved(cx);
+                self.create_account(window, cx);
+                Ok("submitted")
+            }
+            Screen::Workbench(..) => Ok("already_workbench"),
+            Screen::Failed(err) => Err(format!("web shell failed: {err}")),
+            _ => Err("not on NeedsAccount screen yet".into()),
+        }
+    }
+
+    #[cfg(feature = "perf-harness-web")]
+    pub(crate) fn perf_workbench(&self) -> Result<Entity<Workbench<Backend>>, String> {
+        match &self.screen {
+            Screen::Workbench(wb, _) => Ok(wb.clone()),
+            Screen::Failed(err) => Err(format!("web shell failed: {err}")),
+            _ => Err("workbench is not mounted yet".into()),
         }
     }
 }

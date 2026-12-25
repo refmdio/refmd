@@ -63,9 +63,14 @@ type Key = RenderKey;
 
 type RendererMap = HashMap<String, (String, Arc<Vec<u8>>)>;
 
+#[cfg(feature = "perf-harness")]
+type RenderPayload = (Key, crate::perf::track::AsyncGuard);
+#[cfg(not(feature = "perf-harness"))]
+type RenderPayload = Key;
+
 enum RenderCommand {
     BindRuntime(Arc<Runtime>),
-    Render(Key),
+    Render(RenderPayload),
     ResetInstances,
 }
 
@@ -115,7 +120,11 @@ impl Renderers {
                         RenderCommand::ResetInstances => {
                             instances.clear();
                         }
-                        RenderCommand::Render(key) => {
+                        RenderCommand::Render(payload) => {
+                            #[cfg(feature = "perf-harness")]
+                            let (key, _perf_guard) = payload;
+                            #[cfg(not(feature = "perf-harness"))]
+                            let key = payload;
                             let target = langs_for_thread
                                 .lock()
                                 .ok()
@@ -136,13 +145,22 @@ impl Renderers {
                                         }
                                     };
                                     match rt {
-                                        Ok(rt) => render_with_plugin(
-                                            &rt,
-                                            &mut instances,
-                                            &plugin_id,
-                                            &module_bytes,
-                                            &key,
-                                        ),
+                                        Ok(rt) => {
+                                            let out = render_with_plugin(
+                                                &rt,
+                                                &mut instances,
+                                                &plugin_id,
+                                                &module_bytes,
+                                                &key,
+                                            );
+                                            #[cfg(feature = "perf-harness")]
+                                            if !matches!(out, Rendered::Failed(_)) {
+                                                crate::perf::track::record_plugin_rendered(
+                                                    &plugin_id, "renderer",
+                                                );
+                                            }
+                                            out
+                                        }
                                         Err(error) => Rendered::Failed(error.to_string()),
                                     }
                                 }
@@ -261,7 +279,11 @@ impl Renderers {
             return Rendered::Failed(tr("preview.renderer_off").to_string());
         }
         cache.insert(key.clone(), Rendered::Pending);
-        let _ = self.jobs.send(RenderCommand::Render(key.clone()));
+        #[cfg(feature = "perf-harness")]
+        let payload = (key.clone(), crate::perf::track::begin_async());
+        #[cfg(not(feature = "perf-harness"))]
+        let payload = key.clone();
+        let _ = self.jobs.send(RenderCommand::Render(payload));
         Rendered::Pending
     }
 

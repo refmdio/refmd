@@ -48,7 +48,11 @@ impl PluginView {
             let elapsed = Duration::from_millis((now_millis() - last).max(0) as u64);
             Duration::from_millis(50).checked_sub(elapsed)
         });
+        #[cfg(feature = "perf-harness")]
+        let perf_guard = crate::perf::track::begin_async();
         cx.spawn(async move |this, cx| {
+            #[cfg(feature = "perf-harness")]
+            let _perf_guard = perf_guard;
             if let Some(delay) = delay {
                 cx.background_executor().timer(delay).await;
             }
@@ -123,6 +127,10 @@ impl PluginView {
                     ));
                 } else {
                     self.markup = nodes;
+                    #[cfg(feature = "perf-harness")]
+                    if !self.markup.is_empty() {
+                        crate::perf::track::record_plugin_rendered(&self.plugin, &self.view);
+                    }
                     self.markup_revision = self.markup_revision.wrapping_add(1);
                     self.data = data;
                     self.data_revision = self.data_revision.wrapping_add(1);
