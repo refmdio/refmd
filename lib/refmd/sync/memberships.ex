@@ -10,7 +10,7 @@ defmodule Refmd.Sync.Memberships do
 
   alias Refmd.Protocol
   alias Refmd.Repo
-  alias Refmd.Sync.{Events, ObjectType, Scopes}
+  alias Refmd.Sync.{Events, Scopes}
 
   @manage_members 9
 
@@ -22,10 +22,8 @@ defmodule Refmd.Sync.Memberships do
   @doc "The workspaces whose latest state has `account` as a member."
   @spec list(binary()) :: [binary()]
   def list(account) do
-    auth_types = ObjectType.authorization_types()
-
     from(o in "objects",
-      where: o.scope_kind == "workspace" and o.object_type in ^auth_types,
+      where: o.scope_kind == "workspace" and o.object_type in [16, 32],
       where: fragment("? @> ?", o.account_ids, type(^[account], {:array, :binary})),
       distinct: true,
       select: o.scope_id

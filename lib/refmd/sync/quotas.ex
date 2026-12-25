@@ -161,6 +161,23 @@ defmodule Refmd.Sync.Quotas do
       0
   end
 
+  @doc "Decrements a scope's stored bytes counter in O(1), clamped at 0."
+  @spec decrement_scope(:account | :workspace | String.t(), binary(), non_neg_integer()) :: :ok
+  def decrement_scope(_kind, _scope_id, reclaimed) when reclaimed <= 0, do: :ok
+
+  def decrement_scope(kind, scope_id, reclaimed) when is_integer(reclaimed) and reclaimed > 0 do
+    Repo.query!(
+      """
+      UPDATE scopes
+      SET bytes = GREATEST(0, bytes - $3)
+      WHERE kind = $1 AND scope_id = $2
+      """,
+      [to_string(kind), scope_id, reclaimed]
+    )
+
+    :ok
+  end
+
   @doc "Recounts the stored bytes of one scope."
   def recount_scope(kind, scope_id) do
     Repo.query!(

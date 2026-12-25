@@ -50,6 +50,9 @@ defmodule Refmd.Sync.ObjectType do
   defmacro resource_trash_event, do: 47
   defmacro resource_purge_tombstone, do: 48
 
+  @doc "Ephemeral enrollment and notification types subject to 30-day retention cleanup."
+  def ephemeral_message_types, do: [3, 4, 5, 30, 45]
+
   @doc "Authorization entry types (v1 + v2)."
   def authorization_types, do: [16, 32]
 

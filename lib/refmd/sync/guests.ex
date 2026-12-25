@@ -195,7 +195,9 @@ defmodule Refmd.Sync.Guests do
     link_types = [ObjectType.link_keys(), ObjectType.link_keys_v2()]
 
     from(o in "objects",
-      where: o.scope_kind == "workspace" and o.scope_id == ^workspace and o.link == ^link,
+      where:
+        o.scope_kind == "workspace" and o.scope_id == ^workspace and
+          not is_nil(o.link) and o.link == ^link and is_nil(o.deleted_at),
       where: o.object_type in ^link_types,
       select: o.resource_ids
     )
@@ -207,17 +209,22 @@ defmodule Refmd.Sync.Guests do
   @doc "The links whose link keys cover any of `resources`."
   @spec covering_links(binary(), MapSet.t(binary())) :: MapSet.t(binary())
   def covering_links(workspace, resources) do
-    resources = MapSet.to_list(resources)
-    link_types = [ObjectType.link_keys(), ObjectType.link_keys_v2()]
+    case MapSet.to_list(resources) do
+      [] ->
+        MapSet.new()
 
-    from(o in "objects",
-      where:
-        o.scope_kind == "workspace" and o.scope_id == ^workspace and
-          o.object_type in ^link_types,
-      where: fragment("? && ?", o.resource_ids, type(^resources, {:array, :binary})),
-      select: o.link
-    )
-    |> Repo.all()
-    |> MapSet.new()
+      resource_list ->
+        link_types = [ObjectType.link_keys(), ObjectType.link_keys_v2()]
+
+        from(o in "objects",
+          where:
+            o.scope_kind == "workspace" and o.scope_id == ^workspace and
+              o.object_type in ^link_types and not is_nil(o.link) and is_nil(o.deleted_at),
+          where: fragment("? && ?", o.resource_ids, type(^resource_list, {:array, :binary})),
+          select: o.link
+        )
+        |> Repo.all()
+        |> MapSet.new()
+    end
   end
 end

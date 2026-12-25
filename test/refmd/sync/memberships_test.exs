@@ -132,4 +132,237 @@ defmodule Refmd.Sync.MembershipsTest do
     assert plan_list.index_name == "objects_workspace_auth_account_ids_gin_index"
     assert plan_list.rows_filtered == 0
   end
+
+  test "uses new objects indexes for workspace_principals, resource_page, resource_exists?, link coverage, and ephemeral cleanup" do
+    alias Refmd.Repo
+    alias Refmd.Sync.{Guests, Objects}
+    alias Refmd.Sync.Retention.Cleanup
+
+    acct = :crypto.strong_rand_bytes(16)
+    other_acct = :crypto.strong_rand_bytes(16)
+    ws = :crypto.strong_rand_bytes(16)
+    bulk_res = :crypto.strong_rand_bytes(16)
+    target_res = :crypto.strong_rand_bytes(16)
+    shared_res_2 = :crypto.strong_rand_bytes(16)
+    link_a = :crypto.strong_rand_bytes(16)
+    link_b = :crypto.strong_rand_bytes(16)
+    now = DateTime.utc_now()
+    expired_at = DateTime.add(now, -31, :day)
+    payload = :binary.copy(<<0xA5, 0x5A, 0x3C, 0xC3>>, 256)
+
+    Repo.insert_all(
+      "scopes",
+      [%{kind: "workspace", scope_id: ws, last_position: 1_565}],
+      on_conflict: :nothing
+    )
+
+    auth_row = %{
+      scope_kind: "workspace",
+      scope_id: ws,
+      position: 1,
+      object_type: 32,
+      bytes: payload,
+      digest: :crypto.hash(:sha256, <<ws::binary, 1::64>>),
+      stored_at: now,
+      resource_id: nil,
+      resource_ids: [],
+      link: nil,
+      account_ids: [acct, other_acct]
+    }
+
+    bulk_rows =
+      for pos <- 2..1_500 do
+        %{
+          scope_kind: "workspace",
+          scope_id: ws,
+          position: pos,
+          object_type: 40,
+          bytes: payload,
+          digest: :crypto.hash(:sha256, <<ws::binary, pos::64>>),
+          stored_at: now,
+          resource_id: bulk_res,
+          resource_ids: [bulk_res],
+          link: nil,
+          account_ids: []
+        }
+      end
+
+    special_rows = [
+      %{
+        scope_kind: "workspace",
+        scope_id: ws,
+        position: 1_501,
+        object_type: 41,
+        bytes: payload,
+        digest: :crypto.hash(:sha256, <<ws::binary, 1_501::64>>),
+        stored_at: now,
+        resource_id: target_res,
+        resource_ids: [target_res],
+        link: nil,
+        account_ids: []
+      },
+      %{
+        scope_kind: "workspace",
+        scope_id: ws,
+        position: 1_502,
+        object_type: 37,
+        bytes: payload,
+        digest: :crypto.hash(:sha256, <<ws::binary, 1_502::64>>),
+        stored_at: now,
+        resource_id: nil,
+        resource_ids: [target_res, shared_res_2],
+        link: link_a,
+        account_ids: []
+      },
+      %{
+        scope_kind: "workspace",
+        scope_id: ws,
+        position: 1_503,
+        object_type: 37,
+        bytes: payload,
+        digest: :crypto.hash(:sha256, <<ws::binary, 1_503::64>>),
+        stored_at: now,
+        resource_id: nil,
+        resource_ids: [shared_res_2],
+        link: link_b,
+        account_ids: []
+      },
+      %{
+        scope_kind: "workspace",
+        scope_id: ws,
+        position: 1_504,
+        object_type: 45,
+        bytes: payload,
+        digest: :crypto.hash(:sha256, <<ws::binary, 1_504::64>>),
+        stored_at: expired_at,
+        resource_id: nil,
+        resource_ids: [],
+        link: nil,
+        account_ids: []
+      },
+      %{
+        scope_kind: "workspace",
+        scope_id: ws,
+        position: 1_505,
+        object_type: 45,
+        bytes: payload,
+        digest: :crypto.hash(:sha256, <<ws::binary, 1_505::64>>),
+        stored_at: now,
+        resource_id: nil,
+        resource_ids: [],
+        link: nil,
+        account_ids: []
+      }
+    ]
+
+    other_link_rows =
+      for idx <- 1..60 do
+        other_link = :crypto.strong_rand_bytes(16)
+        other_res = :crypto.strong_rand_bytes(16)
+        pos = 1_505 + idx
+
+        %{
+          scope_kind: "workspace",
+          scope_id: ws,
+          position: pos,
+          object_type: 37,
+          bytes: payload,
+          digest: :crypto.hash(:sha256, <<ws::binary, pos::64>>),
+          stored_at: now,
+          resource_id: nil,
+          resource_ids: [other_res],
+          link: other_link,
+          account_ids: []
+        }
+      end
+
+    ([auth_row | bulk_rows] ++ special_rows ++ other_link_rows)
+    |> Enum.chunk_every(500)
+    |> Enum.each(&Repo.insert_all("objects", &1))
+
+    Repo.query!("ANALYZE objects")
+
+    # 1. workspace_principals uses objects_scope_type_position_index
+    {principals, cap_principals} =
+      Refmd.Perf.ServerBench.Helpers.capture_sql_queries(fn ->
+        Objects.workspace_principals(ws)
+      end)
+
+    assert Enum.sort(principals) == Enum.sort([acct, other_acct])
+    plan_principals = Refmd.Perf.ServerBench.Helpers.explain_objects_selects(cap_principals)
+    refute plan_principals.seq_scan
+    assert plan_principals.index_name == "objects_scope_type_position_index"
+    assert plan_principals.rows_filtered == 0
+
+    # 2. resource_page + resource_exists? use objects_workspace_resource_ids_gin_index
+    assert Objects.resource_exists?(ws, target_res)
+    refute Objects.resource_exists?(ws, :crypto.strong_rand_bytes(16))
+
+    {{page_objs, complete?}, cap_res_page} =
+      Refmd.Perf.ServerBench.Helpers.capture_sql_queries(fn ->
+        Objects.resource_page(ws, acct, target_res, 0)
+      end)
+
+    assert complete?
+    # Both position 1501 (SnapshotV2) and position 1502 (LinkKeysV2) reference target_res
+    assert Enum.map(page_objs, &elem(&1, 0)) == [1_501, 1_502]
+    plan_res_page = Refmd.Perf.ServerBench.Helpers.explain_objects_selects(cap_res_page)
+    refute plan_res_page.seq_scan
+    assert plan_res_page.index_name == "objects_workspace_resource_ids_gin_index"
+    assert plan_res_page.rows_filtered == 0
+
+    # Empty page short-circuits without a second SELECT by id
+    assert {[], true} = Objects.resource_page(ws, acct, target_res, 2_000)
+
+    # 3. Guests.covered_resources and Guests.covering_links (0, 1, and multi-resource partial overlap!)
+    {covered_a, cap_covered} =
+      Refmd.Perf.ServerBench.Helpers.capture_sql_queries(fn ->
+        Guests.covered_resources(ws, link_a)
+      end)
+
+    assert covered_a == MapSet.new([target_res, shared_res_2])
+    plan_covered = Refmd.Perf.ServerBench.Helpers.explain_objects_selects(cap_covered)
+    refute plan_covered.seq_scan
+    assert plan_covered.index_name == "objects_workspace_link_position_index"
+    assert plan_covered.rows_filtered == 0
+
+    assert Guests.covered_resources(ws, link_b) == MapSet.new([shared_res_2])
+    assert Guests.covering_links(ws, MapSet.new()) == MapSet.new()
+    assert Guests.covering_links(ws, MapSet.new([target_res])) == MapSet.new([link_a])
+
+    # link_b only covers shared_res_2 (partial overlap with {target_res, shared_res_2}) and MUST be included!
+    {covering, cap_covering} =
+      Refmd.Perf.ServerBench.Helpers.capture_sql_queries(fn ->
+        Guests.covering_links(ws, MapSet.new([target_res, shared_res_2]))
+      end)
+
+    assert covering == MapSet.new([link_a, link_b])
+    plan_covering = Refmd.Perf.ServerBench.Helpers.explain_objects_selects(cap_covering)
+    refute plan_covering.seq_scan
+    assert plan_covering.index_name == "objects_workspace_resource_ids_gin_index"
+    # GIN `&&` fetches only the 3 rows referencing {target_res, shared_res_2}
+    # (1501 SnapshotV2, 1502 LinkKeysV2, 1503 LinkKeysV2) and filters the 1 non-link SnapshotV2 row.
+    assert plan_covering.rows_filtered == 1
+
+    # Large 10,000-resource covering_links lookup passes as a single bytea[] bind parameter
+    large_resources =
+      1..10_000
+      |> Enum.map(&<<&1::64, 0xCAFEBABE::64>>)
+      |> Kernel.++([target_res])
+      |> MapSet.new()
+
+    assert Guests.covering_links(ws, large_resources) == MapSet.new([link_a])
+
+    # 4. Ephemeral cleanup cutoff lookup uses objects_ephemeral_stored_at_index
+    {expired_ids, cap_ephemeral} =
+      Refmd.Perf.ServerBench.Helpers.capture_sql_queries(fn ->
+        Cleanup.expired_message_ids(now)
+      end)
+
+    assert length(expired_ids) == 1
+    plan_ephemeral = Refmd.Perf.ServerBench.Helpers.explain_objects_selects(cap_ephemeral)
+    refute plan_ephemeral.seq_scan
+    assert plan_ephemeral.index_name == "objects_ephemeral_stored_at_index"
+    assert plan_ephemeral.rows_filtered == 0
+  end
 end

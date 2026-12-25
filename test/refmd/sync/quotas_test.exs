@@ -76,4 +76,132 @@ defmodule Refmd.Sync.QuotasTest do
     assert Quotas.account_usage(owner) < owner_before
     assert Quotas.account_usage(member) > member_before
   end
+
+  test "Retention.Cleanup decrements scopes.bytes accurately in O(deleted) across delete_resource, delete_messages, cleanup_deleted_workspace, and cleanup_account_scope",
+       %{scenario: scenario} do
+    import Ecto.Query
+    alias Refmd.Repo
+    alias Refmd.Sync.Retention
+
+    owner = Base.decode64!(scenario["owner"])
+    workspace = Base.decode64!(scenario["workspace"])
+    resource = Base.decode64!(scenario["resource"])
+
+    for index <- [0, 1, 2, 3, 4, 5, 9] do
+      assert {:ok, _} = submit(Enum.at(scenario["steps"], index), owner)
+    end
+
+    ws_before = Quotas.workspace_usage(workspace)
+    assert ws_before > 0
+
+    # 1. delete_resource decrements exact redacted object bytes without full recount
+    assert :ok = Retention.delete_resource(workspace, resource)
+    ws_after_resource = Quotas.workspace_usage(workspace)
+    assert ws_after_resource < ws_before
+    Quotas.recount_scope(:workspace, workspace)
+    assert Quotas.workspace_usage(workspace) == ws_after_resource
+
+    # 2. delete_messages decrements exact redacted ephemeral message bytes across multiple scopes
+    now = DateTime.utc_now()
+    expired_at = DateTime.add(now, -31, :day)
+    notif_bytes = :binary.copy(<<0x77>>, 128)
+    enroll_bytes = :binary.copy(<<0x66>>, 96)
+    acct_before_ephemeral = Quotas.account_usage(owner)
+
+    Repo.insert_all("objects", [
+      %{
+        scope_kind: "workspace",
+        scope_id: workspace,
+        position: 9_001,
+        object_type: 45,
+        bytes: notif_bytes,
+        digest: :crypto.hash(:sha384, "notif-9001"),
+        stored_at: expired_at
+      },
+      %{
+        scope_kind: "account",
+        scope_id: owner,
+        position: 9_001,
+        object_type: 4,
+        bytes: enroll_bytes,
+        digest: :crypto.hash(:sha384, "enroll-9001"),
+        stored_at: expired_at
+      }
+    ])
+
+    from(s in "scopes", where: s.kind == "workspace" and s.scope_id == ^workspace)
+    |> Repo.update_all(inc: [bytes: byte_size(notif_bytes)], set: [last_position: 9_001])
+
+    from(s in "scopes", where: s.kind == "account" and s.scope_id == ^owner)
+    |> Repo.update_all(inc: [bytes: byte_size(enroll_bytes)], set: [last_position: 9_001])
+
+    assert Quotas.workspace_usage(workspace) == ws_after_resource + 128
+    assert Quotas.account_usage(owner) == acct_before_ephemeral + 128 + 96
+    assert :ok = Retention.Cleanup.delete_messages(now)
+    assert Quotas.workspace_usage(workspace) == ws_after_resource
+    assert Quotas.account_usage(owner) == acct_before_ephemeral
+    # Idempotent if mark_deleted is ever run when rows are already deleted
+    assert :ok = Retention.Cleanup.delete_messages(now)
+    assert Quotas.workspace_usage(workspace) == ws_after_resource
+    assert Quotas.account_usage(owner) == acct_before_ephemeral
+
+    # 3. cleanup_account_scope decrements non-account_record bytes on referenced accounts
+    backup_bytes = :binary.copy(<<0x88>>, 256)
+
+    Repo.insert_all("objects", [
+      %{
+        scope_kind: "account",
+        scope_id: owner,
+        position: 9_002,
+        object_type: 2,
+        bytes: backup_bytes,
+        digest: :crypto.hash(:sha384, "backup-9002"),
+        stored_at: now
+      }
+    ])
+
+    from(s in "scopes", where: s.kind == "account" and s.scope_id == ^owner)
+    |> Repo.update_all(inc: [bytes: byte_size(backup_bytes)], set: [last_position: 9_002])
+
+    non_record_bytes =
+      Repo.one!(
+        from(o in "objects",
+          where: o.scope_kind == "account" and o.scope_id == ^owner and o.object_type != 1,
+          select: type(coalesce(sum(fragment("octet_length(?)", o.bytes)), 0), :integer)
+        )
+      )
+
+    assert non_record_bytes >= 256
+    acct_with_backup = Quotas.account_usage(owner)
+    assert :ok = Retention.cleanup_account_scope(owner)
+    acct_after_cleanup = Quotas.account_usage(owner)
+    assert acct_after_cleanup == acct_with_backup - non_record_bytes
+    Quotas.recount_scope(:account, owner)
+    assert Quotas.account_usage(owner) == acct_after_cleanup
+
+    # 4. cleanup_deleted_workspace decrements remaining content bytes to match recount_scope
+    content_bytes = :binary.copy(<<0x99>>, 512)
+
+    Repo.insert_all("objects", [
+      %{
+        scope_kind: "workspace",
+        scope_id: workspace,
+        position: 9_003,
+        object_type: 40,
+        bytes: content_bytes,
+        digest: :crypto.hash(:sha384, "content-9003"),
+        stored_at: now
+      }
+    ])
+
+    from(s in "scopes", where: s.kind == "workspace" and s.scope_id == ^workspace)
+    |> Repo.update_all(inc: [bytes: byte_size(content_bytes)], set: [last_position: 9_003])
+
+    assert Quotas.workspace_usage(workspace) == ws_after_resource + 512
+    assert :ok = Retention.cleanup_deleted_workspace(workspace, now)
+    ws_after_delete = Quotas.workspace_usage(workspace)
+    assert ws_after_delete <= ws_after_resource
+    Quotas.recount_scope(:workspace, workspace)
+    assert Quotas.workspace_usage(workspace) == ws_after_delete
+  end
 end

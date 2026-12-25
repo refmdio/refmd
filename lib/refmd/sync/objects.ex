@@ -49,8 +49,10 @@ defmodule Refmd.Sync.Objects do
   @doc "Whether `workspace` holds any stored object referencing `resource`."
   def resource_exists?(workspace, resource) do
     from(o in "objects",
-      where: o.scope_kind == "workspace" and o.scope_id == ^workspace,
-      where: fragment("? = ANY(?)", ^resource, o.resource_ids)
+      where: o.scope_kind == "workspace" and o.scope_id == ^workspace and is_nil(o.deleted_at),
+      where: fragment("? @> ?", o.resource_ids, type(^[resource], {:array, :binary})),
+      select: 1,
+      limit: 1
     )
     |> Repo.exists?()
   end
@@ -64,12 +66,10 @@ defmodule Refmd.Sync.Objects do
 
   @doc "Whether any authorization entry (v1 or v2) of `workspace` names `account`."
   def workspace_principal?(workspace, account) do
-    auth_types = ObjectType.authorization_types()
-
     from(o in "objects",
       where: o.scope_kind == "workspace" and o.scope_id == ^workspace,
       where:
-        o.object_type in ^auth_types and
+        o.object_type in [16, 32] and
           fragment("? @> ?", o.account_ids, type(^[account], {:array, :binary})),
       select: 1,
       limit: 1
@@ -79,11 +79,9 @@ defmodule Refmd.Sync.Objects do
 
   @doc "The distinct accounts named by authorization entries (v1 or v2) of `workspace`."
   def workspace_principals(workspace) do
-    auth_types = ObjectType.authorization_types()
-
     from(o in "objects",
       where: o.scope_kind == "workspace" and o.scope_id == ^workspace,
-      where: o.object_type in ^auth_types,
+      where: o.object_type in [16, 32],
       select: o.account_ids
     )
     |> Repo.all()
@@ -141,7 +139,9 @@ defmodule Refmd.Sync.Objects do
     rows =
       from(o in "objects",
         where: o.scope_kind == "workspace" and o.scope_id == ^workspace and is_nil(o.deleted_at),
-        where: o.position > ^cursor and fragment("? = ANY(?)", ^resource, o.resource_ids),
+        where:
+          o.position > ^cursor and
+            fragment("? @> ?", o.resource_ids, type(^[resource], {:array, :binary})),
         where:
           is_nil(o.recipient_guest) and
             (is_nil(o.recipient_account) or o.recipient_account == ^account),
@@ -159,15 +159,19 @@ defmodule Refmd.Sync.Objects do
       end)
 
     objects =
-      from(o in "objects",
-        where: o.id in ^chosen,
-        order_by: o.position,
-        select: {o.position, o.stored_at, o.object_type, o.bytes}
-      )
-      |> Repo.all()
-      |> Enum.map(fn {position, stored, type, bytes} ->
-        {position, to_unix_ms(stored), type, bytes}
-      end)
+      if chosen == [] do
+        []
+      else
+        from(o in "objects",
+          where: o.id in ^chosen,
+          order_by: o.position,
+          select: {o.position, o.stored_at, o.object_type, o.bytes}
+        )
+        |> Repo.all()
+        |> Enum.map(fn {position, stored, type, bytes} ->
+          {position, to_unix_ms(stored), type, bytes}
+        end)
+      end
 
     complete? = length(chosen) == length(rows) and length(rows) < page_size
     {objects, complete?}
@@ -214,12 +218,10 @@ defmodule Refmd.Sync.Objects do
   @doc "Distinct workspace IDs whose authorization entries reference `account`."
   @spec account_workspaces(binary()) :: [binary()]
   def account_workspaces(<<_::128>> = account) do
-    auth_types = ObjectType.authorization_types()
-
     from(o in "objects",
       where:
         o.scope_kind == "workspace" and
-          o.object_type in ^auth_types and
+          o.object_type in [16, 32] and
           fragment("? @> ?", o.account_ids, type(^[account], {:array, :binary})),
       distinct: true,
       select: o.scope_id

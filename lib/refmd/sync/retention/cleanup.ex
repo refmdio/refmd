@@ -71,7 +71,8 @@ defmodule Refmd.Sync.Retention.Cleanup do
     snapshots =
       from(o in "objects",
         where:
-          o.scope_kind == "workspace" and o.scope_id == ^workspace and o.resource_id == ^resource,
+          o.scope_kind == "workspace" and o.scope_id == ^workspace and o.resource_id == ^resource and
+            fragment("? @> ?", o.resource_ids, type(^[resource], {:array, :binary})),
         where: o.object_type in ^snap_types and is_nil(o.deleted_at),
         order_by: o.position,
         select: %{id: o.id, object_type: o.object_type, bytes: o.bytes, stored_at: o.stored_at}
@@ -93,7 +94,8 @@ defmodule Refmd.Sync.Retention.Cleanup do
         from(o in "objects",
           where:
             o.scope_kind == "workspace" and o.scope_id == ^workspace and
-              o.resource_id == ^resource,
+              o.resource_id == ^resource and
+              fragment("? @> ?", o.resource_ids, type(^[resource], {:array, :binary})),
           where:
             o.object_type in ^update_types and is_nil(o.deleted_at) and
               o.stored_at < ^cutoff,
@@ -125,20 +127,29 @@ defmodule Refmd.Sync.Retention.Cleanup do
 
   # Enrollment messages and notifications are deleted 30 days after they are
   # stored (docs/sync.md, section 3.2).
-  def delete_messages(now) do
+  # Literal list `in [3, 4, 5, 30, 45]` matches `objects_ephemeral_stored_at_index`
+  # partial predicate in both custom and cached generic PostgreSQL plans.
+  if Enum.sort([
+       ObjectType.notification(),
+       ObjectType.notification_v2() | ObjectType.enrollment_messages()
+     ]) != [3, 4, 5, 30, 45] do
+    raise "ephemeral message types drifted from objects_ephemeral_stored_at_index predicate"
+  end
+
+  def expired_message_ids(now) do
     cutoff = DateTime.add(now, -@message_days * @day_ms, :millisecond)
 
-    types = [
-      ObjectType.notification(),
-      ObjectType.notification_v2() | ObjectType.enrollment_messages()
-    ]
-
     from(o in "objects",
-      where: o.object_type in ^types,
+      where: o.object_type in [3, 4, 5, 30, 45],
       where: is_nil(o.deleted_at) and o.stored_at < ^cutoff,
       select: o.id
     )
     |> Repo.all()
+  end
+
+  def delete_messages(now) do
+    now
+    |> expired_message_ids()
     |> mark_deleted()
   end
 
@@ -148,7 +159,8 @@ defmodule Refmd.Sync.Retention.Cleanup do
     attachments =
       from(o in "objects",
         where:
-          o.scope_kind == "workspace" and o.scope_id == ^workspace and o.resource_id == ^resource,
+          o.scope_kind == "workspace" and o.scope_id == ^workspace and o.resource_id == ^resource and
+            fragment("? @> ?", o.resource_ids, type(^[resource], {:array, :binary})),
         where: o.object_type in ^manifest_types and is_nil(o.deleted_at),
         select: {o.object_type, o.bytes}
       )
@@ -170,7 +182,8 @@ defmodule Refmd.Sync.Retention.Cleanup do
 
     from(o in "objects",
       where:
-        o.scope_kind == "workspace" and o.scope_id == ^workspace and o.resource_id == ^resource,
+        o.scope_kind == "workspace" and o.scope_id == ^workspace and o.resource_id == ^resource and
+          fragment("? @> ?", o.resource_ids, type(^[resource], {:array, :binary})),
       where: is_nil(o.deleted_at),
       select: o.id
     )
@@ -202,7 +215,6 @@ defmodule Refmd.Sync.Retention.Cleanup do
     )
     |> Repo.update_all(set: [deleted_at: now])
 
-    Refmd.Sync.Quotas.recount_scope(:workspace, workspace)
     :ok
   end
 
@@ -231,7 +243,7 @@ defmodule Refmd.Sync.Retention.Cleanup do
         on: s.kind == o.scope_kind and s.scope_id == o.scope_id,
         where:
           o.scope_kind == "workspace" and
-            o.object_type in ^ObjectType.authorization_types() and
+            o.object_type in [16, 32] and
             is_nil(s.deleted_at) and
             fragment("? @> ?", o.account_ids, type(^[account], {:array, :binary})),
         limit: 1,
@@ -242,15 +254,21 @@ defmodule Refmd.Sync.Retention.Cleanup do
     if referenced? do
       Scopes.stop(:account, account)
 
-      from(o in "objects",
-        where:
-          o.scope_kind == "account" and o.scope_id == ^account and
-            o.object_type != ^ObjectType.account_record()
-      )
-      |> Repo.delete_all()
+      %{rows: [[reclaimed]]} =
+        Repo.query!(
+          """
+          WITH deleted AS (
+            DELETE FROM objects
+            WHERE scope_kind = 'account' AND scope_id = $1 AND object_type <> $2
+            RETURNING octet_length(bytes) AS bytes
+          )
+          SELECT COALESCE(SUM(bytes), 0)::bigint FROM deleted
+          """,
+          [account, ObjectType.account_record()]
+        )
 
       ScopeStore.delete_checkpoint(:account, account)
-      Refmd.Sync.Quotas.recount_scope(:account, account)
+      Refmd.Sync.Quotas.decrement_scope(:account, account, reclaimed)
     else
       from(o in "objects", where: o.scope_kind == "account" and o.scope_id == ^account)
       |> Repo.delete_all()
@@ -293,8 +311,52 @@ defmodule Refmd.Sync.Retention.Cleanup do
   defp mark_deleted([]), do: :ok
 
   defp mark_deleted(ids) do
-    from(o in "objects", where: o.id in ^ids)
-    |> Repo.update_all(set: [bytes: <<>>, deleted_at: DateTime.utc_now()])
+    now = DateTime.utc_now()
+
+    ids
+    |> Enum.uniq()
+    |> Enum.sort()
+    |> Enum.chunk_every(5_000)
+    |> Enum.each(fn batch ->
+      Repo.query!(
+        """
+        WITH prev AS (
+          SELECT o.id, o.scope_kind, o.scope_id, octet_length(o.bytes) AS prev_bytes
+          FROM objects AS o
+          WHERE o.id = ANY($1::bigint[]) AND o.deleted_at IS NULL
+          ORDER BY o.id
+          FOR UPDATE
+        ),
+        redacted AS (
+          UPDATE objects AS o
+          SET bytes = ''::bytea, deleted_at = $2
+          FROM prev
+          WHERE o.id = prev.id
+          RETURNING prev.scope_kind, prev.scope_id, prev.prev_bytes
+        ),
+        reclaimed AS (
+          SELECT scope_kind, scope_id, COALESCE(SUM(prev_bytes), 0)::bigint AS bytes
+          FROM redacted
+          GROUP BY scope_kind, scope_id
+        ),
+        locked_scopes AS (
+          SELECT s.kind, s.scope_id, reclaimed.bytes
+          FROM scopes AS s
+          JOIN reclaimed
+            ON s.kind = reclaimed.scope_kind
+           AND s.scope_id = reclaimed.scope_id
+          ORDER BY s.kind, s.scope_id
+          FOR UPDATE OF s
+        )
+        UPDATE scopes AS s
+        SET bytes = GREATEST(0, s.bytes - locked_scopes.bytes)
+        FROM locked_scopes
+        WHERE s.kind = locked_scopes.kind
+          AND s.scope_id = locked_scopes.scope_id
+        """,
+        [batch, now]
+      )
+    end)
 
     :ok
   end
