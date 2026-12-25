@@ -32,7 +32,7 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \
     apt-get update \
   && apt-get install -y --no-install-recommends build-essential git curl ca-certificates clang \
-     cmake pkg-config perl binaryen brotli 7zip
+     cmake pkg-config perl
 
 # install Rust; the toolchain itself is pinned by rust-toolchain.toml
 ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo PATH=/usr/local/cargo/bin:$PATH

@@ -47,24 +47,17 @@ defmodule Mix.Tasks.Refmd.WebPlugins do
 
   defp publish do
     if prebuilt_ready?() do
-      Mix.Tasks.Refmd.OptimizeWeb.compress_directory!(@out)
       :ok
     else
       with :ok <- build(),
            {:ok, entries} <- entries() do
         File.mkdir_p!(@out)
-        brotli = System.find_executable("brotli")
 
         files =
           Enum.flat_map(entries, fn {entry, module} ->
-            wasm_path = Path.join(@out, entry.file)
-            File.write!(wasm_path, module)
-            File.write!(wasm_path <> ".gz", Mix.Tasks.Refmd.OptimizeWeb.gzip_best(module))
-
-            case Mix.Tasks.Refmd.OptimizeWeb.write_brotli_sidecar(wasm_path, brotli) do
-              {:ok, br_path} -> [entry.file, entry.file <> ".gz", Path.basename(br_path)]
-              :skipped -> [entry.file, entry.file <> ".gz"]
-            end
+            File.write!(Path.join(@out, entry.file), module)
+            File.write!(Path.join(@out, entry.file <> ".gz"), :zlib.gzip(module))
+            [entry.file, entry.file <> ".gz"]
           end)
 
         manifest = %{plugins: Enum.map(entries, fn {entry, _} -> entry end)}
@@ -87,7 +80,8 @@ defmodule Mix.Tasks.Refmd.WebPlugins do
             {:ok, %{"plugins" => plugins}} when is_list(plugins) ->
               length(plugins) == length(@packages) and
                 Enum.all?(plugins, fn %{"file" => file} ->
-                  File.regular?(Path.join(@out, file))
+                  File.regular?(Path.join(@out, file)) and
+                    File.regular?(Path.join(@out, file <> ".gz"))
                 end)
 
             _ ->

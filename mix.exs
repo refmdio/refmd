@@ -185,11 +185,8 @@ defmodule Refmd.MixProject do
         "refmd.web_fonts --require",
         "refmd.web_plugins --require",
         "refmd.nvim_assets --require",
-        "refmd.optimize_web --env",
         "rekindle.build web --release",
-        "refmd.optimize_web --wasm-opt",
-        "phx.digest",
-        "refmd.optimize_web --compress"
+        "phx.digest"
       ],
       precommit: [
         "compile --warnings-as-errors",
