@@ -73,7 +73,7 @@ pub enum NodeOrigin {
 }
 
 /// Internal unified DAG node (both frozen v1 and native v2 decode into this).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DagNode {
     pub hash: Hash,
     pub origin: NodeOrigin,
@@ -96,7 +96,7 @@ pub enum ResolvedMetadata {
 }
 
 /// Unified internal operation representation for the single DAG evaluator.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NormalizedOp {
     CreateWorkspace {
         owner_fingerprint: Hash,
@@ -394,16 +394,16 @@ impl ResolvedWorkspaceState {
 }
 
 /// The single unified DAG authorization engine for a workspace.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AuthorizationDag {
-    workspace: Id,
-    root: Hash,
-    nodes: BTreeMap<Hash, DagNode>,
-    children: BTreeMap<Hash, BTreeSet<Hash>>,
+    pub(crate) workspace: Id,
+    pub(crate) root: Hash,
+    pub(crate) nodes: BTreeMap<Hash, DagNode>,
+    pub(crate) children: BTreeMap<Hash, BTreeSet<Hash>>,
     /// Tracks legacy v1 sequence -> hash to enforce C4 fork detection on v1 prefix.
-    legacy_sequences: BTreeMap<u64, Hash>,
+    pub(crate) legacy_sequences: BTreeMap<u64, Hash>,
     /// Highest v1 sequence at which a v2 node branched off (one-way ratchet cutoff).
-    v2_upgrade_cutoff: Option<u64>,
+    pub(crate) v2_upgrade_cutoff: Option<u64>,
     /// Bounded cache of resolved states keyed by `frontier_hash`.
-    cache: BTreeMap<Hash, ResolvedWorkspaceState>,
+    pub(crate) cache: BTreeMap<Hash, ResolvedWorkspaceState>,
 }

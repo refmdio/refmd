@@ -36,6 +36,8 @@ defmodule Refmd.Sync.ScopeServer.Storage do
             opts
           )
 
+          state = hooks.after_commit.(state, objects)
+
           {{:ok, positions}, state}
 
         {:error, {:quota, state}} ->
@@ -80,7 +82,14 @@ defmodule Refmd.Sync.ScopeServer.Storage do
   rescue
     error in Postgrex.Error ->
       # A concurrent identical resubmission is answered with its positions.
-      case unique_violation?(error) and ScopeStore.existing_positions(state, objects) do
+      existing =
+        try do
+          unique_violation?(error) and ScopeStore.existing_positions(state, objects)
+        rescue
+          _ -> false
+        end
+
+      case existing do
         {:existing, positions} ->
           {{:ok, positions}, undo(state, objects, hooks.reset)}
 
@@ -88,6 +97,9 @@ defmodule Refmd.Sync.ScopeServer.Storage do
           reason = if unique_violation?(error), do: :duplicate, else: :invalid
           {{:error, rejection(reason, 0, nil)}, undo(state, objects, hooks.reset)}
       end
+
+    DBConnection.ConnectionError ->
+      {{:error, rejection(:pending, 0, nil)}, undo(state, objects, hooks.reset)}
   end
 
   def transaction(state, submission, objects, creator_views, principal, origin_server, hooks) do
@@ -153,16 +165,23 @@ defmodule Refmd.Sync.ScopeServer.Storage do
     end
   end
 
-  # Only authorization entries, resource keys, link keys, and guest
-  # certificates change a server view; a failed submission without them
-  # leaves the view as it was, so it need not be rebuilt.
+  # Only account records/recovery backups (on `:account` scopes) and
+  # authorization entries, resource keys, link keys, guest certificates,
+  # trash events, and purge tombstones (on `:workspace` scopes) mutate a server
+  # view; a failed submission without them leaves the view intact.
   defp undo(state, objects, reset_fn) do
-    view_types = ObjectType.workspace_state_types()
+    view_types = state_view_types(state.kind)
 
     if Enum.any?(objects, fn {type, _bytes} -> type in view_types end),
       do: reset_fn.(state),
       else: state
   end
+
+  defp state_view_types(:account),
+    do: [ObjectType.account_record(), ObjectType.recovery_backup()]
+
+  defp state_view_types(:workspace),
+    do: ObjectType.workspace_state_types()
 
   # Account views needed to evaluate a workspace submission without mutating
   # `state.view` prior to verification:

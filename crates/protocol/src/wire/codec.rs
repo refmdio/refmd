@@ -150,6 +150,11 @@ impl<'a> Reader<'a> {
         self.bytes.is_empty()
     }
 
+    /// The number of unread bytes remaining.
+    pub fn remaining(&self) -> usize {
+        self.bytes.len()
+    }
+
     /// Fails if bytes remain.
     pub fn finish(self) -> Result<(), Error> {
         if self.bytes.is_empty() {

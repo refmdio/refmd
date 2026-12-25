@@ -17,13 +17,13 @@ pub struct ResourceKeyNode {
 
 /// Per-resource DAG of content-addressed resource keys with poisoned-key
 /// quarantine and restricted-device forged-root rejection.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ResourceKeyDag {
-    nodes: BTreeMap<Hash, ResourceKeyNode>,
+    pub(crate) nodes: BTreeMap<Hash, ResourceKeyNode>,
     /// Links that have wrapped each `resource_key_id`.
-    link_wraps: BTreeMap<Hash, BTreeSet<Id>>,
+    pub(crate) link_wraps: BTreeMap<Hash, BTreeSet<Id>>,
     /// Keys quarantined after `previous_keys` unchain verification failed.
-    poisoned: BTreeSet<Hash>,
+    pub(crate) poisoned: BTreeSet<Hash>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

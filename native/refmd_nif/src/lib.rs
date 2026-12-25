@@ -1451,4 +1451,195 @@ fn submission_referenced_accounts<'a>(env: Env<'a>, bytes: Binary) -> NifResult<
         .collect())
 }
 
+/// Current binary format version for serialized scope view checkpoints.
+#[rustler::nif]
+fn checkpoint_format_version() -> u32 {
+    refmd_protocol::checkpoint::CHECKPOINT_FORMAT_VERSION
+}
+
+/// Serializes an `AccountView` into binary checkpoint bytes.
+#[rustler::nif(schedule = "DirtyCpu")]
+fn account_view_to_checkpoint<'a>(
+    env: Env<'a>,
+    view: ResourceArc<AccountViewResource>,
+) -> Term<'a> {
+    let bytes = view.lock().to_checkpoint_bytes();
+    binary(env, &bytes)
+}
+
+/// Restores an `AccountView` for `account` from binary checkpoint bytes.
+#[rustler::nif(schedule = "DirtyCpu")]
+fn account_view_from_checkpoint<'a>(
+    env: Env<'a>,
+    account: Binary,
+    bytes: Binary,
+) -> NifResult<Term<'a>> {
+    let account_id = id(&account)?;
+    match AccountView::from_checkpoint_bytes(account_id, bytes.as_slice()) {
+        Ok(view) => Ok((
+            atoms::ok(),
+            ResourceArc::new(AccountViewResource::new(view)),
+        )
+            .encode(env)),
+        Err(_) => Ok((atoms::error(), atoms::invalid()).encode(env)),
+    }
+}
+
+/// Serializes a `FederatedWorkspaceView` into binary checkpoint bytes.
+#[rustler::nif(schedule = "DirtyCpu")]
+fn federated_workspace_view_to_checkpoint<'a>(
+    env: Env<'a>,
+    view: ResourceArc<FederatedWorkspaceViewResource>,
+) -> Term<'a> {
+    let bytes = view.lock().to_checkpoint_bytes();
+    binary(env, &bytes)
+}
+
+/// Restores a `FederatedWorkspaceView` for `workspace` from binary checkpoint
+/// bytes, overlaying any newer `AccountLog`s from `accounts`.
+#[rustler::nif(schedule = "DirtyCpu")]
+fn federated_workspace_view_from_checkpoint<'a>(
+    env: Env<'a>,
+    workspace: Binary,
+    bytes: Binary,
+    accounts: Vec<ResourceArc<AccountViewResource>>,
+) -> NifResult<Term<'a>> {
+    let workspace_id = id(&workspace)?;
+    let fresh_logs: Vec<_> = accounts
+        .iter()
+        .filter_map(|acct| acct.lock().log().cloned())
+        .collect();
+    match FederatedWorkspaceView::from_checkpoint_bytes(workspace_id, bytes.as_slice(), &fresh_logs)
+    {
+        Ok(view) => Ok((
+            atoms::ok(),
+            ResourceArc::new(FederatedWorkspaceViewResource::new(view)),
+        )
+            .encode(env)),
+        Err(_) => Ok((atoms::error(), atoms::invalid()).encode(env)),
+    }
+}
+
+/// Replays stored `{object_type, raw_bytes}` objects onto a federated workspace
+/// view in linear `O(N)` time, publishing the updated snapshot once at the end.
+#[rustler::nif(schedule = "DirtyCpu")]
+fn federated_workspace_view_replay_stored<'a>(
+    env: Env<'a>,
+    view: ResourceArc<FederatedWorkspaceViewResource>,
+    stored: Vec<(u16, Binary)>,
+) -> NifResult<Term<'a>> {
+    let mut objects = Vec::with_capacity(stored.len());
+    for (index, (raw_type, bytes)) in stored.iter().enumerate() {
+        let Ok(object_type) = refmd_protocol::sync::ObjectType::from_value(*raw_type) else {
+            return Ok((
+                atoms::error(),
+                (atoms::invalid(), index, rustler::types::atom::nil()),
+            )
+                .encode(env));
+        };
+        objects.push(Object {
+            object_type,
+            bytes: bytes.as_slice().to_vec(),
+        });
+    }
+    let result = {
+        let mut locked = view.lock();
+        let res = locked.replay_stored_objects(&objects);
+        if res.is_ok() {
+            view.publish(&locked);
+        }
+        res
+    };
+    match result {
+        Ok(()) => Ok(atoms::ok().encode(env)),
+        Err((index, rejection)) => {
+            let sequence = match rejection {
+                Rejection::Conflict { sequence } => Some(sequence),
+                _ => None,
+            };
+            let reason = rustler::Atom::from_str(env, rejection.reason())?;
+            Ok((atoms::error(), (reason, index, sequence)).encode(env))
+        }
+    }
+}
+
+/// Signs a batch of pre-encoded protocol `tbs` payloads under a defined
+/// protocol `SignatureLabel` (`ctx`) using a 32-byte ML-DSA-87 `seed`.
+#[rustler::nif(schedule = "DirtyCpu")]
+fn mldsa87_sign_batch<'a>(
+    env: Env<'a>,
+    seed: Binary,
+    label: Binary,
+    messages: Vec<Binary>,
+) -> NifResult<Term<'a>> {
+    if seed.as_slice().len() != signature::SEED_LEN {
+        return Ok((atoms::error(), atoms::invalid()).encode(env));
+    }
+    let Some(&sig_label) = refmd_protocol::wire::label::signature::ALL
+        .iter()
+        .find(|candidate| candidate.as_bytes() == label.as_slice())
+    else {
+        return Ok((atoms::error(), atoms::invalid()).encode(env));
+    };
+    if messages.is_empty() {
+        return Ok((atoms::ok(), Vec::<Term<'a>>::new()).encode(env));
+    }
+    let seed_vec = seed.as_slice().to_vec();
+    let msg_vecs: Vec<Vec<u8>> = messages.iter().map(|m| m.as_slice().to_vec()).collect();
+
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get().clamp(1, 8))
+        .unwrap_or(4)
+        .min(msg_vecs.len());
+    let chunk_size = msg_vecs.len().div_ceil(workers);
+    let mut chunks_out: Vec<Result<Vec<Vec<u8>>, ()>> = Vec::with_capacity(workers);
+
+    std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(workers);
+        let mut spawn_failed = false;
+        for chunk in msg_vecs.chunks(chunk_size) {
+            let seed_ref = &seed_vec;
+            match std::thread::Builder::new()
+                .stack_size(4 * 1024 * 1024)
+                .spawn_scoped(scope, move || {
+                    let sk = signature::SigningKey::from_seed(SignatureSuite::MlDsa87, seed_ref)
+                        .map_err(|_| ())?;
+                    let mut out = Vec::with_capacity(chunk.len());
+                    for msg in chunk {
+                        let raw_sig = sk.sign(sig_label.as_bytes(), msg).map_err(|_| ())?;
+                        let encoded = wire::encode(&Signature {
+                            suite: SignatureSuite::MlDsa87,
+                            value: raw_sig,
+                        });
+                        out.push(encoded);
+                    }
+                    Ok(out)
+                }) {
+                Ok(handle) => handles.push(handle),
+                Err(_) => {
+                    spawn_failed = true;
+                    break;
+                }
+            }
+        }
+        for h in handles {
+            chunks_out.push(h.join().unwrap_or(Err(())));
+        }
+        if spawn_failed {
+            chunks_out.push(Err(()));
+        }
+    });
+
+    let mut terms = Vec::with_capacity(msg_vecs.len());
+    for chunk_res in chunks_out {
+        let Ok(sigs) = chunk_res else {
+            return Ok((atoms::error(), atoms::invalid()).encode(env));
+        };
+        for sig_bytes in sigs {
+            terms.push(binary(env, &sig_bytes));
+        }
+    }
+    Ok((atoms::ok(), terms).encode(env))
+}
+
 rustler::init!("Elixir.Refmd.Protocol");

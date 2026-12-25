@@ -10,7 +10,7 @@ publish.workspace = true
 crate-type = ["cdylib"]
 
 [dependencies]
-refmd-protocol = { path = "../../crates/protocol" }
+refmd-protocol = { path = "../../crates/protocol", features = ["checkpoint"] }
 rustler.workspace = true
 
 [lints]

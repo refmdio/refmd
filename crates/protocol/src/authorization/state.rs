@@ -108,22 +108,22 @@ impl ShareLink {
 /// The authorization state after an entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorkspaceState {
-    workspace: Id,
-    sequence: u64,
-    last: Hash,
-    members: BTreeMap<Id, Member>,
-    roles: BTreeMap<Id, Role>,
-    links: BTreeMap<Id, ShareLink>,
-    epoch: u64,
-    epoch_checks: BTreeMap<u64, Hash>,
-    removal_pending: bool,
-    last_removal: Option<u64>,
-    last_device_revoked_replacement: Option<u64>,
-    audit_keys: BTreeMap<u32, KemPublicKey>,
-    audit_pending: bool,
-    settings: WorkspaceSettings,
-    account_sequences: BTreeMap<Id, u64>,
-    deleted: bool,
+    pub(crate) workspace: Id,
+    pub(crate) sequence: u64,
+    pub(crate) last: Hash,
+    pub(crate) members: BTreeMap<Id, Member>,
+    pub(crate) roles: BTreeMap<Id, Role>,
+    pub(crate) links: BTreeMap<Id, ShareLink>,
+    pub(crate) epoch: u64,
+    pub(crate) epoch_checks: BTreeMap<u64, Hash>,
+    pub(crate) removal_pending: bool,
+    pub(crate) last_removal: Option<u64>,
+    pub(crate) last_device_revoked_replacement: Option<u64>,
+    pub(crate) audit_keys: BTreeMap<u32, KemPublicKey>,
+    pub(crate) audit_pending: bool,
+    pub(crate) settings: WorkspaceSettings,
+    pub(crate) account_sequences: BTreeMap<Id, u64>,
+    pub(crate) deleted: bool,
 }
 
 /// The principal that signed an entry, as verified.

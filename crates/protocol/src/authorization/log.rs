@@ -6,9 +6,9 @@ use super::state::{Accounts, EntryError, WorkspaceState};
 use crate::wire::{AuthorizationRef, Hash};
 
 /// The states of a workspace after each verified entry.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AuthorizationLog {
-    states: Vec<WorkspaceState>,
+    pub(crate) states: Vec<WorkspaceState>,
 }
 
 impl AuthorizationLog {

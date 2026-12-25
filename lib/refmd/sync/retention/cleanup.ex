@@ -4,7 +4,7 @@ defmodule Refmd.Sync.Retention.Cleanup do
   import Ecto.Query
 
   alias Refmd.{Protocol, Repo, Storage}
-  alias Refmd.Sync.{ObjectType, Scopes}
+  alias Refmd.Sync.{ObjectType, Scopes, ScopeStore}
 
   require ObjectType
 
@@ -240,6 +240,8 @@ defmodule Refmd.Sync.Retention.Cleanup do
       |> Repo.exists?()
 
     if referenced? do
+      Scopes.stop(:account, account)
+
       from(o in "objects",
         where:
           o.scope_kind == "account" and o.scope_id == ^account and
@@ -247,6 +249,7 @@ defmodule Refmd.Sync.Retention.Cleanup do
       )
       |> Repo.delete_all()
 
+      ScopeStore.delete_checkpoint(:account, account)
       Refmd.Sync.Quotas.recount_scope(:account, account)
     else
       from(o in "objects", where: o.scope_kind == "account" and o.scope_id == ^account)

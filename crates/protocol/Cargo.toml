@@ -6,6 +6,9 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+checkpoint = []
+
 [dependencies]
 aes-gcm = { workspace = true, features = ["aes", "alloc"] }
 base64ct.workspace = true

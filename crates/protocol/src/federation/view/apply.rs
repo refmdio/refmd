@@ -42,6 +42,23 @@ impl FederatedWorkspaceView {
         }
     }
 
+    /// Replays a slice of previously accepted stored objects onto the view in
+    /// linear `O(N)` time, snapshotting the view once up front so any rejection
+    /// rolls back the entire slice without per-object deep cloning.
+    pub fn replay_stored_objects(&mut self, objects: &[Object]) -> Result<(), (usize, Rejection)> {
+        if objects.is_empty() {
+            return Ok(());
+        }
+        let saved = self.clone();
+        for (index, object) in objects.iter().enumerate() {
+            if let Err(rejection) = self.admit(object) {
+                *self = saved;
+                return Err((index, rejection));
+            }
+        }
+        Ok(())
+    }
+
     /// Evaluates and atomically applies a submission. On any rejection the view
     /// is completely rolled back. Non-mutating submissions (or pure v2 content
     /// submissions that only insert into `self.sequences`) skip deep-cloning

@@ -96,9 +96,9 @@ impl Device {
 
 /// A certificate with the sequence number of the record that contains it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Certified {
-    certificate: DeviceCertificate,
-    sequence: u64,
+pub(crate) struct Certified {
+    pub(crate) certificate: DeviceCertificate,
+    pub(crate) sequence: u64,
 }
 
 /// A generation and the public key it names.
@@ -114,22 +114,22 @@ pub struct GenerationKey {
 /// and thereby rejects any log that does not extend what it verified before.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AccountLog {
-    account: Id,
-    identity_key: SignaturePublicKey,
-    sequence: u64,
-    last: Hash,
-    authority_generation: u32,
-    certification_key: SignaturePublicKey,
-    devices: BTreeMap<Id, Device>,
-    certificates: BTreeMap<Hash, Certified>,
-    encryption_key: Option<GenerationKey>,
-    encryption_key_at: u64,
-    recovery_key: Option<GenerationKey>,
-    authority_at: u64,
+    pub(crate) account: Id,
+    pub(crate) identity_key: SignaturePublicKey,
+    pub(crate) sequence: u64,
+    pub(crate) last: Hash,
+    pub(crate) authority_generation: u32,
+    pub(crate) certification_key: SignaturePublicKey,
+    pub(crate) devices: BTreeMap<Id, Device>,
+    pub(crate) certificates: BTreeMap<Hash, Certified>,
+    pub(crate) encryption_key: Option<GenerationKey>,
+    pub(crate) encryption_key_at: u64,
+    pub(crate) recovery_key: Option<GenerationKey>,
+    pub(crate) authority_at: u64,
     /// Sequence numbers of records that revoked full devices.
-    full_revocations: Vec<u64>,
+    pub(crate) full_revocations: Vec<u64>,
     /// Optional canonical home server name declared for federation routing.
-    home_server: Option<String>,
+    pub(crate) home_server: Option<String>,
 }
 
 impl AccountLog {

@@ -325,4 +325,41 @@ defmodule Refmd.Protocol do
   @doc "Extracts account IDs referenced by authorization or key-delivery objects in an encoded `Submission`."
   @spec submission_referenced_accounts(binary()) :: [id()]
   def submission_referenced_accounts(_submission), do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc "Returns the current binary format version for serialized scope view checkpoints."
+  @spec checkpoint_format_version() :: pos_integer()
+  def checkpoint_format_version(), do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc "Serializes an account view into binary checkpoint bytes."
+  @spec account_view_to_checkpoint(account_view()) :: binary()
+  def account_view_to_checkpoint(_view), do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc "Restores an account view for `account` from binary checkpoint bytes."
+  @spec account_view_from_checkpoint(id(), binary()) ::
+          {:ok, account_view()} | {:error, :invalid}
+  def account_view_from_checkpoint(_account, _bytes), do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc "Serializes a federated workspace view into binary checkpoint bytes."
+  @spec federated_workspace_view_to_checkpoint(federated_workspace_view()) :: binary()
+  def federated_workspace_view_to_checkpoint(_view), do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc "Restores a federated workspace view for `workspace` from binary checkpoint bytes and current account views."
+  @spec federated_workspace_view_from_checkpoint(id(), binary(), [account_view()]) ::
+          {:ok, federated_workspace_view()} | {:error, :invalid}
+  def federated_workspace_view_from_checkpoint(_workspace, _bytes, _accounts),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc "Replays stored `{object_type, bytes}` objects onto a federated workspace view."
+  @spec federated_workspace_view_replay_stored(
+          federated_workspace_view(),
+          [{non_neg_integer(), binary()}]
+        ) :: :ok | {:error, rejection()}
+  def federated_workspace_view_replay_stored(_view, _objects),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc false
+  @spec mldsa87_sign_batch(binary(), binary(), [binary()]) ::
+          {:ok, [binary()]} | {:error, :invalid}
+  def mldsa87_sign_batch(_seed, _label, _messages),
+    do: :erlang.nif_error(:nif_not_loaded)
 end

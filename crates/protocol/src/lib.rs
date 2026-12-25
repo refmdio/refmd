@@ -9,6 +9,8 @@
 pub mod acceptance;
 pub mod account;
 pub mod authorization;
+#[cfg(all(feature = "checkpoint", not(hax)))]
+pub mod checkpoint;
 pub mod content;
 pub mod federation;
 pub mod keys;

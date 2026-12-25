@@ -89,10 +89,10 @@ pub struct Admitted {
 
 /// The accepted key items of a resource and the versions they produce. The
 /// header of a batch, with its signature, is shared by all its items.
-#[derive(Clone, Debug)]
-struct ResourceEntry {
-    items: Vec<(Arc<ResourceKeyBatch>, ResourceKeyItem)>,
-    versions: ResourceKeyVersions,
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ResourceEntry {
+    pub(crate) items: Vec<(Arc<ResourceKeyBatch>, ResourceKeyItem)>,
+    pub(crate) versions: ResourceKeyVersions,
 }
 
 /// A change made while evaluating a submission, to undo it on rejection.
@@ -107,20 +107,20 @@ enum Undo {
 }
 
 /// The verified logs and key items of one workspace.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorkspaceView {
-    log: AuthorizationLog,
-    directory: Verified,
-    resources: BTreeMap<Id, ResourceEntry>,
+    pub(crate) log: AuthorizationLog,
+    pub(crate) directory: Verified,
+    pub(crate) resources: BTreeMap<Id, ResourceEntry>,
     /// For each resource, the link and key version of every item of accepted
     /// link keys. Each link key record is accepted once, when it is admitted;
     /// its acceptance depends only on the logs, which never change it later.
-    link_items: BTreeMap<Id, Vec<(Id, u64)>>,
-    sequences: BTreeMap<(Id, Hash, u64), Hash>,
-    track_sequences: bool,
+    pub(crate) link_items: BTreeMap<Id, Vec<(Id, u64)>>,
+    pub(crate) sequences: BTreeMap<(Id, Hash, u64), Hash>,
+    pub(crate) track_sequences: bool,
     /// Whether resource key excerpts are admitted, for a guest's view of the
     /// objects its link channel delivers (sync, section 9.3).
-    excerpts: bool,
+    pub(crate) excerpts: bool,
 }
 
 impl WorkspaceView {

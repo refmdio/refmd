@@ -179,16 +179,20 @@ defmodule Refmd.Sync.ScopeStore do
     |> Repo.all()
   end
 
-  @doc "All account IDs referenced by objects in `workspace` (optionally after `after_position`)."
-  def workspace_account_ids(workspace, after_position \\ nil) do
+  @doc "All account IDs referenced by authorization entries in `workspace` after `after_position`."
+  def workspace_account_ids(workspace, after_position \\ 0) do
+    auth_types = ObjectType.authorization_types()
+
     base =
       from(o in "objects",
-        where: o.scope_kind == "workspace" and o.scope_id == ^workspace,
+        where:
+          o.scope_kind == "workspace" and o.scope_id == ^workspace and
+            o.object_type in ^auth_types,
         select: o.account_ids
       )
 
     query =
-      if is_integer(after_position) do
+      if is_integer(after_position) and after_position > 0 do
         from(o in base, where: o.position > ^after_position)
       else
         base
@@ -198,6 +202,96 @@ defmodule Refmd.Sync.ScopeStore do
     |> Repo.all()
     |> List.flatten()
     |> MapSet.new()
+  end
+
+  @doc "Loads the persisted binary view checkpoint for `{kind, id}`, or `nil`."
+  def load_checkpoint(kind, id) do
+    from(c in "scope_checkpoints",
+      where: c.scope_kind == ^to_string(kind) and c.scope_id == ^id,
+      select: %{
+        position: c.position,
+        format_version: c.format_version,
+        account_ids: c.account_ids,
+        bytes: c.bytes
+      }
+    )
+    |> Repo.one()
+  end
+
+  @doc """
+  Upserts a binary view checkpoint for `{kind, id}` at `position`, guarded so a
+  stale checkpoint never overwrites if the scope row was deleted, truncated
+  below `position`, or already holds a newer valid checkpoint.
+  """
+  def put_checkpoint(kind, id, position, account_ids, bytes)
+      when is_integer(position) and position > 0 and is_list(account_ids) and is_binary(bytes) do
+    version = Protocol.checkpoint_format_version()
+
+    Repo.query!(
+      """
+      INSERT INTO scope_checkpoints (
+        scope_kind, scope_id, position, format_version, account_ids, bytes, updated_at
+      )
+      SELECT $1, $2, $3, $4, $5::bytea[], $6, (NOW() AT TIME ZONE 'utc')
+      FROM scopes AS s
+      WHERE s.kind = $1 AND s.scope_id = $2 AND s.last_position >= $3
+      ON CONFLICT (scope_kind, scope_id) DO UPDATE SET
+        position = EXCLUDED.position,
+        format_version = EXCLUDED.format_version,
+        account_ids = EXCLUDED.account_ids,
+        bytes = EXCLUDED.bytes,
+        updated_at = EXCLUDED.updated_at
+      WHERE scope_checkpoints.position <= EXCLUDED.position
+         OR scope_checkpoints.format_version <> EXCLUDED.format_version
+         OR scope_checkpoints.position > (
+              SELECT s2.last_position FROM scopes AS s2
+              WHERE s2.kind = EXCLUDED.scope_kind AND s2.scope_id = EXCLUDED.scope_id
+            )
+      """,
+      [to_string(kind), id, position, version, account_ids, bytes]
+    )
+
+    :ok
+  end
+
+  @doc """
+  Advances an existing checkpoint's `position` in place without re-writing
+  `bytes` when only non-state-mutating content objects advanced `last_position`.
+  Requires `c.position >= min_position` so an externally rewound checkpoint row
+  is never advanced past un-applied state mutations. Returns `:ok` if updated,
+  or `:missing` if no eligible checkpoint row exists.
+  """
+  def advance_checkpoint_position(kind, id, position, min_position \\ 1)
+      when is_integer(position) and position > 0 and is_integer(min_position) and min_position > 0 do
+    version = Protocol.checkpoint_format_version()
+
+    result =
+      Repo.query!(
+        """
+        UPDATE scope_checkpoints AS c
+        SET position = $3, updated_at = (NOW() AT TIME ZONE 'utc')
+        FROM scopes AS s
+        WHERE c.scope_kind = $1 AND c.scope_id = $2
+          AND s.kind = $1 AND s.scope_id = $2
+          AND s.last_position >= $3
+          AND c.format_version = $4
+          AND c.position <= $3
+          AND c.position >= $5
+        """,
+        [to_string(kind), id, position, version, min_position]
+      )
+
+    if result.num_rows > 0, do: :ok, else: :missing
+  end
+
+  @doc "Deletes the stored checkpoint row for `{kind, id}`, if any."
+  def delete_checkpoint(kind, id) do
+    from(c in "scope_checkpoints",
+      where: c.scope_kind == ^to_string(kind) and c.scope_id == ^id
+    )
+    |> Repo.delete_all()
+
+    :ok
   end
 
   @doc "Verifies attachment manifest chunk presence (local) or chunk-count bounds (federated)."

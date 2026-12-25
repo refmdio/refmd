@@ -29,27 +29,27 @@ pub use grants::{verify_federated_invite, verify_federated_invite_against_state}
 
 /// Unified workspace view backed by [`AuthorizationDag`] and [`ResourceKeyDag`],
 /// with a frozen legacy v1 view shim for pre-upgrade v1 workspaces.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FederatedWorkspaceView {
-    dag: AuthorizationDag,
-    current_state: ResolvedWorkspaceState,
-    directory: Verified,
+    pub(crate) dag: AuthorizationDag,
+    pub(crate) current_state: ResolvedWorkspaceState,
+    pub(crate) directory: Verified,
     /// Present only for workspaces created as legacy v1 while they have not yet
     /// crossed the one-way `ProtocolUpgrade` ratchet.
-    legacy_v1: Option<LegacyV1View>,
-    resource_dags: BTreeMap<Id, ResourceKeyDag>,
+    pub(crate) legacy_v1: Option<LegacyV1View>,
+    pub(crate) resource_dags: BTreeMap<Id, ResourceKeyDag>,
     /// Legacy v1 resource key_check lookup: `(resource, version) -> key_check`.
-    legacy_resource_key_checks: BTreeMap<(Id, u64), Hash>,
+    pub(crate) legacy_resource_key_checks: BTreeMap<(Id, u64), Hash>,
     /// Content deduplication table: `(resource, signer_certificate, sequence) -> sha384(object)`.
-    sequences: BTreeMap<(Id, Hash, u64), Hash>,
-    track_sequences: bool,
-    excerpts: bool,
+    pub(crate) sequences: BTreeMap<(Id, Hash, u64), Hash>,
+    pub(crate) track_sequences: bool,
+    pub(crate) excerpts: bool,
     /// Resources permanently purged by a signed `ResourcePurgeTombstone`.
-    purged_resources: BTreeSet<Id>,
+    pub(crate) purged_resources: BTreeSet<Id>,
     /// Accepted trash event hashes per resource for causal parent validation.
-    trash_events: BTreeMap<Id, BTreeSet<Hash>>,
+    pub(crate) trash_events: BTreeMap<Id, BTreeSet<Hash>>,
     /// Maximal (frontier) trash event hashes per resource.
-    trash_event_heads: BTreeMap<Id, BTreeSet<Hash>>,
+    pub(crate) trash_event_heads: BTreeMap<Id, BTreeSet<Hash>>,
 }
 
 /// Resolved signer details for a v2 object.

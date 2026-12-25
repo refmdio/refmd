@@ -10,11 +10,11 @@ use crate::account::{AccountLog, AccountRecord, LogError};
 use crate::wire::Id;
 
 /// The verified account log of one account and its recovery backup sequence.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AccountView {
-    account: Id,
-    log: Option<AccountLog>,
-    backup_sequence: Option<u64>,
+    pub(crate) account: Id,
+    pub(crate) log: Option<AccountLog>,
+    pub(crate) backup_sequence: Option<u64>,
 }
 
 impl AccountView {

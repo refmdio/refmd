@@ -21,7 +21,7 @@ pub trait Directory: Accounts {
 }
 
 /// A directory held in memory.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Verified {
     pub accounts: BTreeMap<Id, AccountLog>,
     pub guests: BTreeMap<Hash, GuestCertificate>,
