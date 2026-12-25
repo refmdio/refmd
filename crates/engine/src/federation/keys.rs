@@ -318,9 +318,13 @@ impl Engine {
     /// immediate follow-up writes before sync reference its hash and key.
     pub(crate) fn pending_auth_head(&self, workspace: Id) -> Result<Option<Hash>, Error> {
         let mut latest = None;
-        for queued in outbox::pending(self.store().connection(), Scope::Workspace(workspace))? {
+        for queued in
+            outbox::pending_control(self.store().connection(), Scope::Workspace(workspace))?
+        {
             for object in &queued.submission.objects {
-                if let Ok(AnyObject::AuthorizationEntryV2(entry)) = object.parse() {
+                if object.object_type == ObjectType::AuthorizationEntryV2
+                    && let Ok(AnyObject::AuthorizationEntryV2(entry)) = object.parse()
+                {
                     latest = Some(authorization_entry_hash_v2(&entry));
                 }
             }
@@ -333,9 +337,13 @@ impl Engine {
     pub(crate) fn active_workspace_key(&self, workspace: Id) -> Result<Option<KeyPair>, Error> {
         // Prefer a locally queued v2 workspace key (creation or upgrade in outbox).
         let mut queued_key_id = None;
-        for queued in outbox::pending(self.store().connection(), Scope::Workspace(workspace))? {
+        for queued in
+            outbox::pending_control(self.store().connection(), Scope::Workspace(workspace))?
+        {
             for object in &queued.submission.objects {
-                if let Ok(AnyObject::AuthorizationEntryV2(entry)) = object.parse() {
+                if object.object_type == ObjectType::AuthorizationEntryV2
+                    && let Ok(AnyObject::AuthorizationEntryV2(entry)) = object.parse()
+                {
                     match &entry.tbs.operation {
                         OperationV2::CreateWorkspace(c) => queued_key_id = Some(c.key_id),
                         OperationV2::ReplaceWorkspaceKey(r) => queued_key_id = Some(r.key_id),
@@ -419,9 +427,12 @@ impl Engine {
             }
         }
         // Also deduplicate against pending deliveries already queued in outbox.
-        for queued in outbox::pending(self.store().connection(), Scope::Workspace(workspace))? {
+        for queued in
+            outbox::pending_control(self.store().connection(), Scope::Workspace(workspace))?
+        {
             for object in &queued.submission.objects {
-                if let Ok(AnyObject::WorkspaceKeyDeliveryV2(d)) = object.parse()
+                if object.object_type == ObjectType::WorkspaceKeyDeliveryV2
+                    && let Ok(AnyObject::WorkspaceKeyDeliveryV2(d)) = object.parse()
                     && d.tbs.context.workspace_key_id == wk_id
                 {
                     delivered.insert((

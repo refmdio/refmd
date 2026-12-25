@@ -105,14 +105,16 @@ impl Hooks for Backend {
                     .await;
                 let now = cx.background_executor().now().duration_since(start);
                 for (plugin, task) in schedule.due(now, &manager.tasks()) {
+                    let executor = cx.background_executor().clone();
                     let reply = manager.request(
                         &plugin,
                         "task.run",
                         serde_json::json!({ "task": task }),
                         Vec::new(),
                         super::plugins::TASK_LIMIT,
+                        &executor,
                     );
-                    let _ = super::plugins::wait(reply, cx.background_executor().clone()).await;
+                    let _ = super::plugins::wait(reply, executor).await;
                     if manager.take_wrote()
                         && this
                             .update(cx, |this, cx| {

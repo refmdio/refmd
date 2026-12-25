@@ -90,7 +90,7 @@ fn hex(id: Id) -> String {
 }
 
 /// Tables that hold a workspace's data in a `workspace` column.
-const WORKSPACE_TABLES: [&str; 17] = [
+const WORKSPACE_TABLES: [&str; 18] = [
     "documents",
     "document_states",
     "document_updates",
@@ -109,6 +109,7 @@ const WORKSPACE_TABLES: [&str; 17] = [
     "document_tags",
     "document_links",
     "plugin_data_cache",
+    "document_query_cache",
 ];
 
 /// Tables of the audit log, created on first use.

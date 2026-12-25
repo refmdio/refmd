@@ -11,10 +11,10 @@ use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use futures::StreamExt as _;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use futures::channel::oneshot;
 use refmd_engine::session::auth::decode_id;
@@ -65,9 +65,10 @@ struct Job {
     reply: oneshot::Sender<Result<Value, PluginError>>,
 }
 
-/// The thread of a running plugin.
+/// The dedicated worker task of a running plugin.
 struct Worker {
-    jobs: Sender<Job>,
+    jobs: UnboundedSender<Job>,
+    _task: gpui_kit::Task<()>,
 }
 
 type Workers = Rc<RefCell<HashMap<String, Worker>>>;
@@ -277,6 +278,7 @@ impl PluginManager {
         params: Value,
         documents: Vec<String>,
         limit: Duration,
+        executor: &gpui_kit::BackgroundExecutor,
     ) -> oneshot::Receiver<Result<Value, PluginError>> {
         let (reply, receiver) = oneshot::channel();
         let job = Job {
@@ -297,7 +299,7 @@ impl PluginManager {
         if !workers.contains_key(id) {
             match self.runtime() {
                 Ok(runtime) => {
-                    workers.insert(id.to_owned(), self.spawn(runtime, &plugin));
+                    workers.insert(id.to_owned(), self.spawn(runtime, &plugin, executor));
                 }
                 Err(error) => {
                     let _ = job.reply.send(Err(error));
@@ -305,18 +307,23 @@ impl PluginManager {
                 }
             }
         }
-        if let Err(failed) = workers[id].jobs.send(job) {
+        if let Err(failed) = workers[id].jobs.unbounded_send(job) {
             workers.remove(id);
             let _ = failed
-                .0
+                .into_inner()
                 .reply
                 .send(Err(PluginError::failed("the plugin stopped")));
         }
         receiver
     }
 
-    fn spawn(&self, runtime: Arc<Runtime>, plugin: &Installed) -> Worker {
-        let (jobs, receiver) = channel::<Job>();
+    fn spawn(
+        &self,
+        runtime: Arc<Runtime>,
+        plugin: &Installed,
+        executor: &gpui_kit::BackgroundExecutor,
+    ) -> Worker {
+        let (jobs, mut receiver) = unbounded::<Job>();
         let engine = Arc::downgrade(&self.engine);
         let notices = self.notices.clone();
         let wrote = self.wrote.clone();
@@ -341,11 +348,12 @@ impl PluginManager {
             .iter()
             .filter_map(|workspace| decode_id(workspace))
             .collect();
-        let _ = std::thread::Builder::new()
+        let task = executor
+            .dedicated()
             .name(format!("refmd-plugin-{}", plugin.manifest.id))
-            .spawn(move || {
+            .spawn(move |_local| async move {
                 let mut instance: Option<Instance<HostServices>> = None;
-                while let Ok(job) = receiver.recv() {
+                while let Some(job) = receiver.next().await {
                     if instance.is_none() {
                         let started = start(
                             &runtime,
@@ -420,7 +428,7 @@ impl PluginManager {
                     let _ = job.reply.send(result);
                 }
             });
-        Worker { jobs }
+        Worker { jobs, _task: task }
     }
 }
 
@@ -524,8 +532,11 @@ impl crate::shared::plugins::PluginHost for PluginManager {
         documents: Vec<String>,
         cx: &gpui_kit::App,
     ) -> crate::shared::plugins::PluginReply {
-        let reply = PluginManager::request(self, plugin, method, params, documents, TIME_LIMIT);
-        Box::pin(wait(reply, cx.background_executor().clone()))
+        let executor = cx.background_executor().clone();
+        let reply = PluginManager::request(
+            self, plugin, method, params, documents, TIME_LIMIT, &executor,
+        );
+        Box::pin(wait(reply, executor))
     }
 
     fn take_wrote(&self) -> bool {
@@ -582,22 +593,18 @@ impl crate::shared::plugins::PluginHost for PluginManager {
     }
 }
 
-/// How often a pending reply or notification is looked for. Plugins run on
-/// their own threads, which do not wake the interface's tasks.
-const POLL: Duration = Duration::from_millis(15);
-
 /// The reply to a request, once the plugin's thread has given it.
 pub async fn wait(
-    mut reply: oneshot::Receiver<Result<Value, PluginError>>,
+    reply: oneshot::Receiver<Result<Value, PluginError>>,
     executor: gpui_kit::BackgroundExecutor,
 ) -> Result<Value, PluginError> {
-    loop {
-        match reply.try_recv() {
-            Ok(Some(result)) => return result,
-            Ok(None) => executor.timer(POLL).await,
-            Err(_) => return Err(PluginError::failed("the plugin stopped")),
-        }
-    }
+    executor
+        .spawn(async move {
+            reply
+                .await
+                .unwrap_or_else(|_| Err(PluginError::failed("the plugin stopped")))
+        })
+        .await
 }
 
 /// The notifications plugins have shown since the last call.

@@ -97,53 +97,62 @@ impl Engine {
     }
 
     pub(super) fn load_workspaces(&mut self) -> Result<(), Error> {
-        let mut statement = self.store.connection().prepare(
-            "SELECT scope_id, object FROM objects WHERE scope_kind = 1 AND status = 1 ORDER BY scope_id, position",
-        )?;
-        let rows = statement.query_map([], |row| {
-            Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Vec<u8>>(1)?))
-        })?;
-        let mut objects: Vec<(Id, Vec<u8>)> = Vec::new();
-        for row in rows {
-            let (workspace, object) = row?;
-            objects.push((
-                Id(workspace
+        {
+            let Self {
+                store,
+                accounts,
+                workspaces,
+                ..
+            } = self;
+            let mut statement = store.connection().prepare(
+                "SELECT scope_id, object FROM objects WHERE scope_kind = 1 AND status = 1 ORDER BY scope_id, position",
+            )?;
+            let mut rows = statement.query([])?;
+            while let Some(row) = rows.next()? {
+                let raw_workspace = row.get_ref(0)?.as_blob().map_err(|err| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        0,
+                        rusqlite::types::Type::Blob,
+                        Box::new(err),
+                    )
+                })?;
+                let raw_object = row.get_ref(1)?.as_blob().map_err(|err| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        1,
+                        rusqlite::types::Type::Blob,
+                        Box::new(err),
+                    )
+                })?;
+                let workspace = Id(raw_workspace
                     .try_into()
-                    .map_err(|_| Error::Internal("workspace id"))?),
-                object,
-            ));
-        }
-        drop(statement);
-        for (workspace, object) in objects {
-            let object = decode(&object)?;
-            let submission = Submission {
-                objects: vec![object],
-            };
-            match self.workspaces.get_mut(&workspace) {
-                Some(view) => {
-                    let _ = view.apply(&submission);
+                    .map_err(|_| Error::Internal("workspace id"))?);
+                let object: refmd_protocol::sync::Object = decode(raw_object)?;
+                match workspaces.get_mut(&workspace) {
+                    Some(view) => {
+                        let _ = view.replay_object(&object);
+                    }
+                    None => match object.parse() {
+                        Ok(AnyObject::AuthorizationEntry(entry))
+                            if entry.tbs.workspace == workspace =>
+                        {
+                            if let Ok(view) =
+                                FederatedWorkspaceView::create_legacy_v1(&entry, accounts.clone())
+                            {
+                                workspaces.insert(workspace, view);
+                            }
+                        }
+                        Ok(AnyObject::AuthorizationEntryV2(entry))
+                            if entry.tbs.workspace == workspace =>
+                        {
+                            if let Ok(view) =
+                                FederatedWorkspaceView::create_v2(&entry, accounts.clone())
+                            {
+                                workspaces.insert(workspace, view);
+                            }
+                        }
+                        _ => {}
+                    },
                 }
-                None => match submission.objects[0].parse() {
-                    Ok(AnyObject::AuthorizationEntry(entry))
-                        if entry.tbs.workspace == workspace =>
-                    {
-                        if let Ok(view) =
-                            FederatedWorkspaceView::create_legacy_v1(&entry, self.accounts.clone())
-                        {
-                            self.workspaces.insert(workspace, view);
-                        }
-                    }
-                    Ok(AnyObject::AuthorizationEntryV2(entry))
-                        if entry.tbs.workspace == workspace =>
-                    {
-                        if let Ok(view) =
-                            FederatedWorkspaceView::create_v2(&entry, self.accounts.clone())
-                        {
-                            self.workspaces.insert(workspace, view);
-                        }
-                    }
-                    _ => {}
-                },
             }
         }
         // Re-apply persisted poisoned resource key quarantine rows into memory
@@ -390,5 +399,68 @@ impl Engine {
             &metadata.ciphertext,
         )?
         .to_vec())
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use refmd_protocol::federation::{ContentHeaderV2, seal_update_batch_v2};
+    use refmd_protocol::sync::{AnyObject, Rejection, Submission};
+
+    use crate::Engine;
+    use crate::document::KIND_MARKDOWN;
+    use crate::store::{DatabaseKey, Store};
+    use crate::testing::LocalServer;
+
+    #[test]
+    fn reopen_preserves_sequence_tracking_and_rejects_equivocated_update_batch() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("reopen_seq.db");
+        let db_key = DatabaseKey::generate().unwrap();
+        let mut server = LocalServer::default();
+
+        let (workspace, doc) = {
+            let mut engine = Engine::open(Store::open(&db_path, &db_key).unwrap()).unwrap();
+            engine.create_account(1).unwrap();
+            server.sync(&mut engine).unwrap();
+            let ws = engine.create_workspace("SeqTrack", 2).unwrap();
+            server.sync(&mut engine).unwrap();
+            let d = engine
+                .create_document(ws, "Doc", KIND_MARKDOWN, None, 3)
+                .unwrap();
+            engine
+                .set_document_text(ws, d, "initial content", 4)
+                .unwrap();
+            server.sync(&mut engine).unwrap();
+            (ws, d)
+        };
+
+        // Reopen Engine from SQLite and craft an equivocated UpdateBatchV2
+        // reusing sequence = 1 (which create_document already used).
+        let mut reopened = Engine::open(Store::open(&db_path, &db_key).unwrap()).unwrap();
+        let (device, signer) = reopened.content_signer(workspace).unwrap();
+        let (rk_id, rk) = reopened
+            .reusable_resource_key(workspace, doc)
+            .unwrap()
+            .expect("active resource key");
+        let equivocated = seal_update_batch_v2(
+            ContentHeaderV2 {
+                workspace,
+                resource: doc,
+                resource_key_id: rk_id,
+                signer,
+                sequence: 1,
+            },
+            b"forged-equivocation",
+            &rk,
+            &device.signing,
+            999,
+        )
+        .unwrap();
+        let view = reopened.workspace_mut(&workspace).unwrap();
+        let result = view.apply(&Submission {
+            objects: vec![AnyObject::UpdateBatchV2(equivocated).to_object()],
+        });
+        assert_eq!(result, Err((0, Rejection::Duplicate)));
     }
 }

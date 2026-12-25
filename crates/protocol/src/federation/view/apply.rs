@@ -19,11 +19,71 @@ use crate::wire::label::signature as sig_label;
 use crate::wire::{Hash, Id};
 
 impl FederatedWorkspaceView {
+    /// Replays a single previously accepted object onto the view without
+    /// allocating a [`Submission`] wrapper.
+    ///
+    /// Pure v2 non-view-changing objects (`self.is_v2() && !changes_view() &&
+    /// is_v2()`) skip cloning the view because [`Self::admit`] never mutates
+    /// `self.sequences` (or any authoritative state) before returning `Err`.
+    /// All `changes_view()` and legacy-v1 objects snapshot and restore `self`
+    /// on `Err` so a rejected DAG entry (such as a concurrently-removed
+    /// member's `AuthorizationEntryV2`) can never pollute `self.dag`.
+    pub fn replay_object(&mut self, object: &Object) -> Result<Admitted, Rejection> {
+        if self.is_v2() && !object.object_type.changes_view() && object.object_type.is_v2() {
+            return self.admit(object);
+        }
+        let saved = self.clone();
+        match self.admit(object) {
+            Ok(admitted) => Ok(admitted),
+            Err(rejection) => {
+                *self = saved;
+                Err(rejection)
+            }
+        }
+    }
+
     /// Evaluates and atomically applies a submission. On any rejection the view
-    /// is completely rolled back. Non-mutating submissions (with sequence
-    /// tracking disabled) skip deep-cloning the view.
+    /// is completely rolled back. Non-mutating submissions (or pure v2 content
+    /// submissions that only insert into `self.sequences`) skip deep-cloning
+    /// the view.
     pub fn apply(&mut self, submission: &Submission) -> Result<Vec<Admitted>, (usize, Rejection)> {
-        let needs_snapshot = submission.changes_view() || self.track_sequences;
+        let v2_content_only = self.is_v2()
+            && !submission.changes_view()
+            && submission
+                .objects
+                .iter()
+                .all(|object| object.object_type.is_v2());
+        if v2_content_only {
+            let mut admitted = Vec::with_capacity(submission.objects.len());
+            let mut inserted_sequences: Vec<(Id, Hash, u64)> = Vec::new();
+            for (index, object) in submission.objects.iter().enumerate() {
+                match self.admit(object) {
+                    Ok(item) => {
+                        if self.track_sequences
+                            && !item.existing
+                            && let (Some(&resource), Some(cert), Some(seq)) = (
+                                item.summary.resources.first(),
+                                item.summary.signer_certificate,
+                                item.summary.header_sequence,
+                            )
+                        {
+                            inserted_sequences.push((resource, cert, seq));
+                        }
+                        admitted.push(item);
+                    }
+                    Err(rejection) => {
+                        for key in inserted_sequences {
+                            self.sequences.remove(&key);
+                        }
+                        return Err((index, rejection));
+                    }
+                }
+            }
+            return Ok(admitted);
+        }
+
+        let needs_snapshot =
+            submission.changes_view() || self.track_sequences || (self.excerpts && !self.is_v2());
         let saved = needs_snapshot.then(|| self.clone());
         let mut admitted = Vec::with_capacity(submission.objects.len());
         for (index, object) in submission.objects.iter().enumerate() {
@@ -614,5 +674,341 @@ impl FederatedWorkspaceView {
             signing_key: cert.signing_key,
             principal: SignerPrincipal::Member { permissions },
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+    use crate::account::DeviceKind;
+    use crate::federation::{
+        AuthorizationEntryContentV2, AuthorizationRefV2, ContentHeaderV2, CreateWorkspaceV2,
+        EncryptedMetadataV2, ResourceKeysV2, SignerV2, WorkspaceKeyContextId,
+        WorkspaceKeyIdContext, WorkspaceSettingsV2, build_resource_key_item_v2,
+        seal_update_batch_v2, workspace_key_id, workspace_metadata_key_v2,
+    };
+    use crate::testing::TestAccount;
+    use crate::wire::label::aead;
+    use crate::wire::ops::{encrypt_v2, signed};
+
+    #[test]
+    fn replay_object_and_v2_content_apply_preserve_sequence_tracking_and_atomic_rollback() {
+        let mut acct = TestAccount::new();
+        let dev = acct.device(DeviceKind::Full);
+        let log = acct.log();
+        let ws = Id([0x91; 16]);
+        let res = Id([0x92; 16]);
+        let wk = [0x41; 32];
+        let rk = [0x52; 32];
+
+        let wk_id = workspace_key_id(
+            &WorkspaceKeyIdContext {
+                workspace: ws,
+                auth_parents: vec![],
+                key_parents: vec![],
+                author_certificate: dev.certificate,
+            },
+            &wk,
+        );
+        let meta_ctx = WorkspaceKeyContextId {
+            workspace: ws,
+            workspace_key_id: wk_id,
+        };
+        let meta_key = workspace_metadata_key_v2(&wk, &meta_ctx).unwrap();
+        let private_settings = EncryptedMetadataV2 {
+            workspace_key_id: wk_id,
+            ciphertext: encrypt_v2(
+                meta_key.as_slice(),
+                aead::WORKSPACE_METADATA_V2,
+                &meta_ctx,
+                b"test",
+                &dev.certificate,
+                0,
+            )
+            .unwrap(),
+        };
+        let create = signed(
+            &dev.key,
+            sig_label::AUTHORIZATION_ENTRY_V2,
+            AuthorizationEntryContentV2 {
+                workspace: ws,
+                parents: vec![],
+                auth_parents: vec![],
+                author_account: acct.account,
+                author_account_sequence: log.sequence(),
+                author_certificate: dev.certificate,
+                created: 1,
+                operation: OperationV2::CreateWorkspace(CreateWorkspaceV2 {
+                    owner_fingerprint: log.fingerprint(),
+                    roles: vec![],
+                    settings: WorkspaceSettingsV2 {
+                        trash_retention_days: 30,
+                        history_retention_days: 30,
+                        private_settings,
+                    },
+                    key_id: wk_id,
+                }),
+            },
+        )
+        .unwrap();
+        let h0 = authorization_entry_hash_v2(&create);
+        let mut view = FederatedWorkspaceView::create_v2(
+            &create,
+            BTreeMap::from([(acct.account, log.clone())]),
+        )
+        .unwrap();
+
+        let signer = SignerV2 {
+            authorization: AuthorizationRefV2 { heads: vec![h0] },
+            account_sequence: log.sequence(),
+            certificate: dev.certificate,
+        };
+        let rk_item =
+            build_resource_key_item_v2(ws, res, wk_id, &wk, &rk, &[], &dev.certificate, 0, 0)
+                .unwrap();
+        let rk_id = rk_item.key_id;
+        let rk_obj = AnyObject::ResourceKeysV2(
+            ResourceKeysV2::sign(ws, wk_id, signer.clone(), vec![rk_item], &dev.key).unwrap(),
+        )
+        .to_object();
+        view.replay_object(&rk_obj).unwrap();
+
+        let mk_update = |sequence: u64, body: &[u8], generation: u32| {
+            let batch = seal_update_batch_v2(
+                ContentHeaderV2 {
+                    workspace: ws,
+                    resource: res,
+                    resource_key_id: rk_id,
+                    signer: signer.clone(),
+                    sequence,
+                },
+                body,
+                &rk,
+                &dev.key,
+                generation,
+            )
+            .unwrap();
+            AnyObject::UpdateBatchV2(batch).to_object()
+        };
+
+        let u1_a = mk_update(1, b"first", 0);
+        let u1_b = mk_update(1, b"equivocated", 1);
+        let u2_a = mk_update(2, b"second", 2);
+        let u2_b = mk_update(2, b"second-conflict", 3);
+
+        // 1. replay_object records sequence=1 and rejects equivocated sequence=1.
+        let admitted_u1 = view.replay_object(&u1_a).unwrap();
+        assert!(!admitted_u1.existing);
+        assert!(view.replay_object(&u1_a).unwrap().existing);
+        assert_eq!(view.replay_object(&u1_b), Err(Rejection::Duplicate));
+
+        // 2. Multi-object content apply rolls back newly inserted sequence=2 when
+        //    a later object in the same submission fails, while preserving sequence=1.
+        let failed = view.apply(&Submission {
+            objects: vec![u2_a.clone(), u2_b.clone()],
+        });
+        assert_eq!(failed, Err((1, Rejection::Duplicate)));
+        // Sequence 1 is still tracked:
+        assert_eq!(view.replay_object(&u1_b), Err(Rejection::Duplicate));
+        // Sequence 2 was rolled back cleanly so u2_b can now be admitted fresh:
+        let admitted_u2 = view
+            .apply(&Submission {
+                objects: vec![u2_b],
+            })
+            .unwrap();
+        assert!(!admitted_u2[0].existing);
+        assert_eq!(
+            view.apply(&Submission {
+                objects: vec![u2_a],
+            }),
+            Err((0, Rejection::Duplicate))
+        );
+    }
+
+    #[test]
+    fn replay_object_rolls_back_dag_heads_when_concurrently_removed_member_entry_is_forbidden() {
+        use crate::authorization::RemoveMember;
+        use crate::federation::{AddMemberV2, RoleDefinitionV2, derive_role_id};
+
+        let mut owner_acct = TestAccount::new();
+        let owner_dev = owner_acct.device(DeviceKind::Full);
+        let owner_log = owner_acct.log();
+
+        let mut bob_acct = TestAccount::new();
+        let bob_dev = bob_acct.device(DeviceKind::Full);
+        let bob_log = bob_acct.log();
+
+        let ws = Id([0xA7; 16]);
+        let wk = [0x61; 32];
+        let wk_id = workspace_key_id(
+            &WorkspaceKeyIdContext {
+                workspace: ws,
+                auth_parents: vec![],
+                key_parents: vec![],
+                author_certificate: owner_dev.certificate,
+            },
+            &wk,
+        );
+        let meta_ctx = WorkspaceKeyContextId {
+            workspace: ws,
+            workspace_key_id: wk_id,
+        };
+        let meta_key = workspace_metadata_key_v2(&wk, &meta_ctx).unwrap();
+        let enc_meta = |plaintext: &[u8], generation: u32| EncryptedMetadataV2 {
+            workspace_key_id: wk_id,
+            ciphertext: encrypt_v2(
+                meta_key.as_slice(),
+                aead::WORKSPACE_METADATA_V2,
+                &meta_ctx,
+                plaintext,
+                &owner_dev.certificate,
+                generation,
+            )
+            .unwrap(),
+        };
+
+        let admin_salt = [0x11; 16];
+        let admin_role = derive_role_id(ws, owner_acct.account, owner_dev.certificate, admin_salt);
+        let create = signed(
+            &owner_dev.key,
+            sig_label::AUTHORIZATION_ENTRY_V2,
+            AuthorizationEntryContentV2 {
+                workspace: ws,
+                parents: vec![],
+                auth_parents: vec![],
+                author_account: owner_acct.account,
+                author_account_sequence: owner_log.sequence(),
+                author_certificate: owner_dev.certificate,
+                created: 1,
+                operation: OperationV2::CreateWorkspace(CreateWorkspaceV2 {
+                    owner_fingerprint: owner_log.fingerprint(),
+                    roles: vec![RoleDefinitionV2 {
+                        role: admin_role,
+                        salt: admin_salt,
+                        name: enc_meta(b"Admin", 0),
+                        permissions: Permissions::ALL,
+                    }],
+                    settings: WorkspaceSettingsV2 {
+                        trash_retention_days: 30,
+                        history_retention_days: 30,
+                        private_settings: enc_meta(b"ws", 1),
+                    },
+                    key_id: wk_id,
+                }),
+            },
+        )
+        .unwrap();
+        let h0 = authorization_entry_hash_v2(&create);
+
+        let mut view = FederatedWorkspaceView::create_v2(
+            &create,
+            BTreeMap::from([
+                (owner_acct.account, owner_log.clone()),
+                (bob_acct.account, bob_log.clone()),
+            ]),
+        )
+        .unwrap();
+
+        // Owner adds Bob with `admin_role` (`Permissions::ALL`).
+        let add_bob = signed(
+            &owner_dev.key,
+            sig_label::AUTHORIZATION_ENTRY_V2,
+            AuthorizationEntryContentV2 {
+                workspace: ws,
+                parents: vec![h0],
+                auth_parents: vec![h0],
+                author_account: owner_acct.account,
+                author_account_sequence: owner_log.sequence(),
+                author_certificate: owner_dev.certificate,
+                created: 2,
+                operation: OperationV2::AddMember(AddMemberV2 {
+                    account: bob_acct.account,
+                    identity_fingerprint: bob_log.fingerprint(),
+                    role: admin_role,
+                    home_server: None,
+                    address: None,
+                }),
+            },
+        )
+        .unwrap();
+        let h_add = authorization_entry_hash_v2(&add_bob);
+        view.replay_object(&AnyObject::AuthorizationEntryV2(add_bob).to_object())
+            .unwrap();
+
+        // Owner removes Bob at `h_remove` (referencing `h_add`).
+        let remove_bob = signed(
+            &owner_dev.key,
+            sig_label::AUTHORIZATION_ENTRY_V2,
+            AuthorizationEntryContentV2 {
+                workspace: ws,
+                parents: vec![h_add],
+                auth_parents: vec![h_add],
+                author_account: owner_acct.account,
+                author_account_sequence: owner_log.sequence(),
+                author_certificate: owner_dev.certificate,
+                created: 3,
+                operation: OperationV2::RemoveMember(RemoveMember {
+                    account: bob_acct.account,
+                }),
+            },
+        )
+        .unwrap();
+        let h_remove = authorization_entry_hash_v2(&remove_bob);
+        view.replay_object(&AnyObject::AuthorizationEntryV2(remove_bob).to_object())
+            .unwrap();
+
+        let heads_before = view.dag().all_heads();
+        let current_heads_before = view.dag().current_heads();
+        assert_eq!(heads_before, vec![h_remove]);
+
+        // Concurrently (referencing `h_add`), Bob signed a valid `DefineRole`
+        // entry `bob_entry`, which passes `dag.insert_v2` signature/parent checks
+        // and is then rejected as `Rejection::Forbidden` by state resolution.
+        let bob_role_salt = [0x22; 16];
+        let bob_role = derive_role_id(ws, bob_acct.account, bob_dev.certificate, bob_role_salt);
+        let bob_role_name = EncryptedMetadataV2 {
+            workspace_key_id: wk_id,
+            ciphertext: encrypt_v2(
+                meta_key.as_slice(),
+                aead::WORKSPACE_METADATA_V2,
+                &meta_ctx,
+                b"BobRole",
+                &bob_dev.certificate,
+                0,
+            )
+            .unwrap(),
+        };
+        let bob_entry = signed(
+            &bob_dev.key,
+            sig_label::AUTHORIZATION_ENTRY_V2,
+            AuthorizationEntryContentV2 {
+                workspace: ws,
+                parents: vec![h_add],
+                auth_parents: vec![h_add],
+                author_account: bob_acct.account,
+                author_account_sequence: bob_log.sequence(),
+                author_certificate: bob_dev.certificate,
+                created: 4,
+                operation: OperationV2::DefineRole(RoleDefinitionV2 {
+                    role: bob_role,
+                    salt: bob_role_salt,
+                    name: bob_role_name,
+                    permissions: Permissions::NONE,
+                }),
+            },
+        )
+        .unwrap();
+        let h_bob = authorization_entry_hash_v2(&bob_entry);
+        let bob_obj = AnyObject::AuthorizationEntryV2(bob_entry).to_object();
+
+        assert_eq!(view.replay_object(&bob_obj), Err(Rejection::Forbidden));
+        assert!(
+            view.dag().node(&h_bob).is_none(),
+            "rejected DAG node must be rolled back on replay_object Err"
+        );
+        assert_eq!(view.dag().all_heads(), heads_before);
+        assert_eq!(view.dag().current_heads(), current_heads_before);
     }
 }

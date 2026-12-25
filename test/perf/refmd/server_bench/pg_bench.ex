@@ -179,7 +179,7 @@ defmodule Refmd.Perf.ServerBench.PgBench do
         _ =
           from(o in "objects",
             where: o.scope_kind == "workspace" and o.object_type in [16, 32],
-            where: fragment("? = ANY(?)", ^seeded_acct, o.account_ids),
+            where: fragment("? @> ?", o.account_ids, type(^[seeded_acct], {:array, :binary})),
             distinct: true,
             select: o.scope_id
           )

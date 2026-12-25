@@ -73,7 +73,9 @@ defmodule Refmd.Perf.ServerBench.Helpers do
         %{
           seq_scan: Enum.any?(nodes, &(&1["Node Type"] == "Seq Scan")),
           scan_node: (obj_node && obj_node["Node Type"]) || "unknown",
-          index_name: (obj_node && obj_node["Index Name"]) || "none",
+          index_name:
+            (obj_node && obj_node["Index Name"]) || Enum.find_value(nodes, & &1["Index Name"]) ||
+              "none",
           rows_filtered: Enum.sum(Enum.map(nodes, &Map.get(&1, "Rows Removed by Filter", 0)))
         }
     end

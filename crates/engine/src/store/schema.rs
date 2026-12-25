@@ -103,8 +103,12 @@ CREATE TABLE outbox (
     scope_id BLOB NOT NULL,
     submission BLOB NOT NULL,
     created_at INTEGER NOT NULL,
-    intent BLOB
+    intent BLOB,
+    is_control INTEGER NOT NULL DEFAULT 1
 ) STRICT;
+
+CREATE INDEX outbox_by_scope ON outbox (scope_kind, scope_id, id);
+CREATE INDEX outbox_control_by_scope ON outbox (scope_kind, scope_id, id) WHERE is_control = 1;
 
 -- Requests to the server about resources, such as moving one to the trash,
 -- which wait until the server replies (sync, section 8.4).
@@ -253,11 +257,43 @@ CREATE TABLE IF NOT EXISTS plugin_data_cache (
 );
 ";
 
+/// Read-through cache of parsed front matter, tags, timestamps, and body byte
+/// length per document so `documents.query` (`plugin_query`) avoids loading
+/// Loro snapshots and re-parsing unchanged documents.
+pub(crate) const DOCUMENT_QUERY_CACHE_SQL: &str = "
+CREATE TABLE IF NOT EXISTS document_query_cache (
+    workspace BLOB NOT NULL,
+    resource BLOB NOT NULL,
+    front_matter TEXT NOT NULL,
+    tags TEXT NOT NULL,
+    created_ms INTEGER,
+    modified_ms INTEGER,
+    body_len INTEGER NOT NULL,
+    PRIMARY KEY (workspace, resource)
+) STRICT;
+";
+
 /// Ensures tables added to existing `SCHEMA_VERSION` stores exist, queueing
 /// a re-index if reference tables were freshly created.
 fn ensure_auxiliary_tables(connection: &Connection) -> rusqlite::Result<()> {
     connection.execute_batch(AUDIT_TABLES_SQL)?;
     connection.execute_batch(PLUGIN_DATA_CACHE_SQL)?;
+    connection.execute_batch(DOCUMENT_QUERY_CACHE_SQL)?;
+    let has_is_control: bool = connection.query_row(
+        "SELECT count(*) > 0 FROM pragma_table_info('outbox') WHERE name = 'is_control'",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_is_control {
+        connection.execute(
+            "ALTER TABLE outbox ADD COLUMN is_control INTEGER NOT NULL DEFAULT 1",
+            [],
+        )?;
+    }
+    connection.execute_batch(
+        "CREATE INDEX IF NOT EXISTS outbox_by_scope ON outbox (scope_kind, scope_id, id);
+         CREATE INDEX IF NOT EXISTS outbox_control_by_scope ON outbox (scope_kind, scope_id, id) WHERE is_control = 1;",
+    )?;
     let existed: bool = connection.query_row(
         "SELECT count(*) > 0 FROM sqlite_master WHERE type = 'table' AND name = 'document_links'",
         [],
@@ -330,6 +366,7 @@ pub(super) fn prepare(connection: &mut Connection) -> Result<(), StoreError> {
             transaction.execute_batch(REFERENCE_TABLES_SQL)?;
             transaction.execute_batch(AUDIT_TABLES_SQL)?;
             transaction.execute_batch(PLUGIN_DATA_CACHE_SQL)?;
+            transaction.execute_batch(DOCUMENT_QUERY_CACHE_SQL)?;
             transaction.execute_batch(V2_FEDERATION_TABLES_SQL)?;
             transaction.execute(
                 "INSERT OR REPLACE INTO settings (name, value) VALUES ('inline_tags_indexed_v1', X'01')",

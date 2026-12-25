@@ -230,8 +230,10 @@ defmodule Refmd.Sync.Retention.Cleanup do
         join: s in "scopes",
         on: s.kind == o.scope_kind and s.scope_id == o.scope_id,
         where:
-          o.scope_kind == "workspace" and is_nil(s.deleted_at) and
-            fragment("? = ANY(?)", ^account, o.account_ids),
+          o.scope_kind == "workspace" and
+            o.object_type in ^ObjectType.authorization_types() and
+            is_nil(s.deleted_at) and
+            fragment("? @> ?", o.account_ids, type(^[account], {:array, :binary})),
         limit: 1,
         select: 1
       )

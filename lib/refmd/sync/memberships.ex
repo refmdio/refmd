@@ -26,7 +26,7 @@ defmodule Refmd.Sync.Memberships do
 
     from(o in "objects",
       where: o.scope_kind == "workspace" and o.object_type in ^auth_types,
-      where: fragment("? = ANY(?)", ^account, o.account_ids),
+      where: fragment("? @> ?", o.account_ids, type(^[account], {:array, :binary})),
       distinct: true,
       select: o.scope_id
     )

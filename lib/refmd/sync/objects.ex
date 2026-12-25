@@ -70,7 +70,7 @@ defmodule Refmd.Sync.Objects do
       where: o.scope_kind == "workspace" and o.scope_id == ^workspace,
       where:
         o.object_type in ^auth_types and
-          fragment("? = ANY(?)", ^account, o.account_ids),
+          fragment("? @> ?", o.account_ids, type(^[account], {:array, :binary})),
       select: 1,
       limit: 1
     )
@@ -220,7 +220,7 @@ defmodule Refmd.Sync.Objects do
       where:
         o.scope_kind == "workspace" and
           o.object_type in ^auth_types and
-          fragment("? = ANY(?)", ^account, o.account_ids),
+          fragment("? @> ?", o.account_ids, type(^[account], {:array, :binary})),
       distinct: true,
       select: o.scope_id
     )

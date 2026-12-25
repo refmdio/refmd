@@ -8,7 +8,7 @@ use refmd_protocol::federation::{
     build_resource_key_item_v2, open_update_batch_v2, seal_update_batch_v2,
 };
 use refmd_protocol::keys::{ResourceVersion, crdt_peer};
-use refmd_protocol::sync::{AnyObject, Submission};
+use refmd_protocol::sync::{AnyObject, ObjectType, Submission};
 use refmd_protocol::wire::Timestamp;
 use refmd_protocol::wire::label::aead;
 use refmd_protocol::wire::{Hash, Id};
@@ -734,6 +734,9 @@ pub(crate) fn save(
     if !content_changed && !meta_changed {
         return Ok(());
     }
+    connection
+        .prepare_cached("DELETE FROM document_query_cache WHERE workspace = ?1 AND resource = ?2")?
+        .execute(params![key.0, key.1])?;
     if content_changed {
         let compact = match &document.stored {
             None => true,
@@ -823,6 +826,9 @@ fn write_snapshot(
     connection
         .prepare_cached("DELETE FROM document_updates WHERE workspace = ?1 AND resource = ?2")?
         .execute(key)?;
+    connection
+        .prepare_cached("DELETE FROM document_query_cache WHERE workspace = ?1 AND resource = ?2")?
+        .execute(key)?;
     let meta = match &document.stored {
         Some(stored) => stored.meta.clone(),
         // A document stored for the first time gets its metadata row with
@@ -864,6 +870,7 @@ pub(crate) fn forget(connection: &Connection, workspace: Id, resource: Id) -> ru
         "document_states",
         "document_updates",
         "plugin_data_cache",
+        "document_query_cache",
         "search_pending",
     ] {
         connection.execute(
@@ -1081,9 +1088,12 @@ impl Engine {
 
         // 1. Check for a locally queued ResourceKeysV2 in outbox for the current `wk_id` first.
         let mut queued_rk = None;
-        for queued in outbox::pending(self.store().connection(), Scope::Workspace(workspace))? {
+        for queued in
+            outbox::pending_control(self.store().connection(), Scope::Workspace(workspace))?
+        {
             for object in &queued.submission.objects {
-                if let Ok(AnyObject::ResourceKeysV2(batch)) = object.parse()
+                if object.object_type == ObjectType::ResourceKeysV2
+                    && let Ok(AnyObject::ResourceKeysV2(batch)) = object.parse()
                     && batch.batch.tbs.workspace_key_id == wk_id
                 {
                     for item in &batch.items {
@@ -1236,9 +1246,13 @@ impl Engine {
         resource: Id,
     ) -> Result<Option<KeyPair>, Error> {
         let mut queued_rk = None;
-        for queued in outbox::pending(self.store().connection(), Scope::Workspace(workspace))? {
+        for queued in
+            outbox::pending_control(self.store().connection(), Scope::Workspace(workspace))?
+        {
             for object in &queued.submission.objects {
-                if let Ok(AnyObject::ResourceKeysV2(batch)) = object.parse() {
+                if object.object_type == ObjectType::ResourceKeysV2
+                    && let Ok(AnyObject::ResourceKeysV2(batch)) = object.parse()
+                {
                     for item in &batch.items {
                         if item.resource == resource {
                             queued_rk = Some(item.key_id);
