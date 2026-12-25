@@ -84,7 +84,9 @@ pub struct Editing<B: Hooks> {
     /// Whether the stored layout and keymap have been read; nothing is
     /// saved before, so that they are not overwritten.
     layout_loaded: bool,
-    save_layout: Option<Task<()>>,
+    pub(crate) last_saved_layout: Option<String>,
+    pub(crate) last_saved_workspace_layouts: Option<String>,
+    pub(crate) save_layout: Option<Task<()>>,
     /// The selection last sent, and the timer of the next message.
     sent: Option<(Document, (usize, usize))>,
     send: Option<Task<()>>,
@@ -132,6 +134,8 @@ impl<B: Hooks> Default for Editing<B> {
             peers: Peers::default(),
             shortcuts: None,
             layout_loaded: false,
+            last_saved_layout: None,
+            last_saved_workspace_layouts: None,
             save_layout: None,
             sent: None,
             send: None,

@@ -241,20 +241,32 @@ impl<B: Hooks> Workbench<B> {
     }
 
     pub(crate) fn update_results(&mut self, cx: &mut Context<Self>) {
-        let query = self.search.read(cx).value().trim().to_owned();
+        self.search_gen = self.search_gen.wrapping_add(1);
+        let search_gen = self.search_gen;
+        let had_research = self.research.take().is_some();
+        let raw_query = self.search.read(cx).value();
+        let query = raw_query.trim().to_owned();
         if query.is_empty() {
-            if !self.results.is_empty() || self.unindexed != 0 || self.research.is_some() {
+            if !self.results.is_empty() || self.unindexed != 0 || had_research {
                 self.results.clear();
+                self.results_gen = self.results_gen.wrapping_add(1);
                 self.unindexed = 0;
-                self.research = None;
+                *self.shell.search_rows_cache.borrow_mut() = None;
+                self.shell.search_list.reset(0);
                 cx.notify();
             }
             return;
         }
+        let expected_query = query.clone();
         let reply = self.backend.search(query);
-        settle(self, cx, reply, |this, result, cx| {
+        settle(self, cx, reply, move |this, result, cx| {
+            let current_raw = this.search.read(cx).value();
+            if this.search_gen != search_gen || current_raw.trim() != expected_query {
+                return;
+            }
             // While documents wait to be indexed, results may be incomplete;
             // the search runs again as indexing goes on.
+            let prev_unindexed = this.unindexed;
             this.unindexed = this.backend.unindexed_documents();
             this.research = (this.unindexed > 0).then(|| {
                 cx.spawn(async move |this, cx| {
@@ -274,7 +286,7 @@ impl<B: Hooks> Workbench<B> {
                     )
                 })
                 .collect();
-            this.results = result
+            let new_results: Vec<(crate::shared::model::SearchItem, SharedString)> = result
                 .unwrap_or_default()
                 .into_iter()
                 .map(|hit| {
@@ -282,7 +294,14 @@ impl<B: Hooks> Workbench<B> {
                     (hit, name)
                 })
                 .collect();
-            cx.notify();
+            if this.results != new_results {
+                this.results = new_results;
+                this.results_gen = this.results_gen.wrapping_add(1);
+                let _ = this.ensure_search_rows(&current_raw, this.shell.narrow);
+                cx.notify();
+            } else if this.unindexed != prev_unindexed {
+                cx.notify();
+            }
         });
     }
 
@@ -646,6 +665,714 @@ mod tests {
             *backend.doc_calls.borrow(),
             vec![WS_B],
             "workspaces() settling after documents() must not fire a second documents() RPC"
+        );
+    }
+
+    struct SidebarPerfBackend {
+        documents_list: RefCell<Vec<DocumentItem>>,
+        texts: RefCell<std::collections::BTreeMap<ItemId, String>>,
+        search_hits: RefCell<Vec<SearchItem>>,
+        search_calls: Cell<usize>,
+        unindexed: Cell<u64>,
+        settings: RefCell<std::collections::BTreeMap<String, String>>,
+        setting_writes: RefCell<Vec<(String, String)>>,
+        hold_layout_setting: Cell<bool>,
+        pending_layout_setting: RefCell<Option<oneshot::Sender<Option<String>>>>,
+        fail_set_setting: Cell<bool>,
+    }
+
+    impl SidebarPerfBackend {
+        fn new() -> Rc<Self> {
+            Rc::new(Self {
+                documents_list: RefCell::new(Vec::new()),
+                texts: RefCell::new(std::collections::BTreeMap::new()),
+                search_hits: RefCell::new(Vec::new()),
+                search_calls: Cell::new(0),
+                unindexed: Cell::new(0),
+                settings: RefCell::new(std::collections::BTreeMap::new()),
+                setting_writes: RefCell::new(Vec::new()),
+                hold_layout_setting: Cell::new(false),
+                pending_layout_setting: RefCell::new(None),
+                fail_set_setting: Cell::new(false),
+            })
+        }
+    }
+
+    impl Backend for SidebarPerfBackend {
+        fn label(&self) -> SharedString {
+            "sidebar-perf.example".into()
+        }
+
+        fn features(&self) -> Features {
+            Features::default()
+        }
+
+        fn workspaces(&self) -> Reply<Vec<WorkspaceItem>> {
+            Box::pin(futures::future::ready(Ok(vec![ws_item(
+                WS_A, "Alpha", true,
+            )])))
+        }
+
+        fn documents(&self, _: ItemId) -> Reply<Vec<DocumentItem>> {
+            Box::pin(futures::future::ready(Ok(self
+                .documents_list
+                .borrow()
+                .clone())))
+        }
+
+        fn document_text(&self, _: ItemId, resource: ItemId) -> Reply<String> {
+            Box::pin(futures::future::ready(Ok(self
+                .texts
+                .borrow()
+                .get(&resource)
+                .cloned()
+                .unwrap_or_default())))
+        }
+
+        fn search(&self, query: String) -> Reply<Vec<SearchItem>> {
+            self.search_calls.set(self.search_calls.get() + 1);
+            let q = query.to_lowercase();
+            let hits: Vec<SearchItem> = self
+                .search_hits
+                .borrow()
+                .iter()
+                .filter(|hit| {
+                    hit.title.to_lowercase().contains(&q)
+                        || hit
+                            .snippet
+                            .as_ref()
+                            .is_some_and(|s| s.to_lowercase().contains(&q))
+                })
+                .cloned()
+                .collect();
+            Box::pin(futures::future::ready(Ok(hits)))
+        }
+
+        fn unindexed_documents(&self) -> u64 {
+            self.unindexed.get()
+        }
+
+        fn setting(&self, name: &str) -> Reply<Option<String>> {
+            if name == crate::shared::layout::SETTING && self.hold_layout_setting.get() {
+                let (tx, rx) = oneshot::channel();
+                *self.pending_layout_setting.borrow_mut() = Some(tx);
+                return Box::pin(async move { rx.await.map_err(|_| "dropped".to_owned()) });
+            }
+            Box::pin(futures::future::ready(Ok(self
+                .settings
+                .borrow()
+                .get(name)
+                .cloned())))
+        }
+
+        fn set_setting(&self, name: &str, value: String) -> Reply<()> {
+            if self.fail_set_setting.get()
+                && (name == crate::shared::layout::SETTING
+                    || name == crate::shared::layout::WORKSPACE_LAYOUTS_SETTING)
+            {
+                return Box::pin(futures::future::ready(Err("disk write failed".to_owned())));
+            }
+            self.settings
+                .borrow_mut()
+                .insert(name.to_owned(), value.clone());
+            self.setting_writes
+                .borrow_mut()
+                .push((name.to_owned(), value));
+            Box::pin(futures::future::ready(Ok(())))
+        }
+
+        fn create_workspace(&self, _: String) -> Reply<ItemId> {
+            Box::pin(futures::future::ready(Ok(WS_A)))
+        }
+
+        fn create_document(
+            &self,
+            _: ItemId,
+            _: String,
+            _: String,
+            _: Option<ItemId>,
+        ) -> Reply<ItemId> {
+            Box::pin(futures::future::ready(Ok(ItemId([9; 16]))))
+        }
+
+        fn set_text(&self, _: ItemId, resource: ItemId, text: String) -> Reply<()> {
+            self.texts.borrow_mut().insert(resource, text);
+            Box::pin(futures::future::ready(Ok(())))
+        }
+
+        fn rename(&self, _: ItemId, _: ItemId, _: String) -> Reply<()> {
+            Box::pin(futures::future::ready(Ok(())))
+        }
+
+        fn take_events(&self) -> Option<LocalBoxStream<'static, BackendEvent>> {
+            None
+        }
+    }
+
+    impl crate::shared::manage::Manage for SidebarPerfBackend {}
+    impl crate::shared::comments::Comments for SidebarPerfBackend {}
+    impl Hooks for SidebarPerfBackend {
+        type Extra = ();
+        fn extra(_: &mut gpui_kit::Window, _: &mut gpui_kit::Context<Workbench<Self>>) {}
+    }
+
+    #[gpui_kit::test]
+    fn virtualized_search_renders_visible_200_results_opens_hit_and_cancels_stale_research(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+            crate::bind_keys(cx);
+        });
+        let backend = SidebarPerfBackend::new();
+        {
+            let mut docs = backend.documents_list.borrow_mut();
+            let mut texts = backend.texts.borrow_mut();
+            let mut hits = backend.search_hits.borrow_mut();
+            for i in 0..200u16 {
+                let mut bytes = [0u8; 16];
+                bytes[0..2].copy_from_slice(&(i + 1).to_be_bytes());
+                let id = ItemId(bytes);
+                let title = if i == 2 {
+                    "Note Special Target 002".to_owned()
+                } else {
+                    format!("Note Result {i:03}")
+                };
+                docs.push(DocumentItem {
+                    resource: id,
+                    title: title.clone(),
+                    kind: refmd_model::KIND_MARKDOWN.to_owned(),
+                    parent: None,
+                    trashed: None,
+                });
+                texts.insert(id, format!("# {title}\n\nBody content for {i}"));
+                hits.push(SearchItem {
+                    workspace: WS_A,
+                    resource: id,
+                    title,
+                    snippet: (i % 2 == 0).then(|| format!("Matched snippet line for {i}")),
+                    line: (i % 2 == 0).then_some(3),
+                });
+            }
+        }
+        backend.unindexed.set(4);
+
+        let (handle, workbench) = crate::shared::open_test_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    Default::default(),
+                    size(px(1200.), px(720.)),
+                ))),
+                ..Default::default()
+            },
+            cx,
+            {
+                let backend = backend.clone();
+                move |window, cx| cx.new(|cx| Workbench::new(backend, window, cx))
+            },
+        )
+        .expect("open test window");
+        cx.run_until_parked();
+
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("view-search", cx);
+            window.render_frame(cx);
+            workbench.update(cx, |wb, cx| {
+                wb.search
+                    .update(cx, |inp, cx| inp.set_value("Note", window, cx));
+                wb.update_results(cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+
+        // 200 results loaded, top rows are rendered, far off-screen row 199 is virtualized out.
+        assert_eq!(cx.read(|cx| workbench.read(cx).results.len()), 200);
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.find(("search-result", 0usize)).visible());
+            assert!(window.find(("search-result", 2usize)).visible());
+            assert!(
+                window.try_find(("search-result", 199usize)).is_none(),
+                "off-screen search hit 199 must not be mounted before scrolling"
+            );
+        })
+        .unwrap();
+
+        // Scroll down to row 50, then let the 1s `research` timer fire while results
+        // are unchanged (`unindexed` drops from 4 -> 2): `search_list` scroll offset
+        // MUST NOT reset back to 0!
+        cx.update_window(handle, |_, window, cx| {
+            workbench.update(cx, |wb, cx| {
+                wb.shell.search_list.scroll_to(gpui_kit::ListOffset {
+                    item_ix: 50,
+                    offset_in_item: px(0.),
+                });
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(window.find(("search-result", 50usize)).visible());
+            assert!(window.try_find(("search-result", 0usize)).is_none());
+        })
+        .unwrap();
+        assert_eq!(
+            cx.read(|cx| {
+                workbench
+                    .read(cx)
+                    .shell
+                    .search_list
+                    .logical_scroll_top()
+                    .item_ix
+            }),
+            50
+        );
+        let calls_before_poll = backend.search_calls.get();
+        backend.unindexed.set(2);
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(1200));
+        cx.run_until_parked();
+        assert!(
+            backend.search_calls.get() > calls_before_poll,
+            "1s research timer must poll search while unindexed > 0"
+        );
+        assert_eq!(cx.read(|cx| workbench.read(cx).unindexed), 2);
+        assert_eq!(
+            cx.read(|cx| {
+                workbench
+                    .read(cx)
+                    .shell
+                    .search_list
+                    .logical_scroll_top()
+                    .item_ix
+            }),
+            50,
+            "unchanged research poll must preserve search_list scroll offset without resetting"
+        );
+
+        // Narrowing query updates cached rows and ListState item count cleanly.
+        cx.update_window(handle, |_, window, cx| {
+            workbench.update(cx, |wb, cx| {
+                wb.search
+                    .update(cx, |inp, cx| inp.set_value("Special Target", window, cx));
+                wb.update_results(cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| workbench.read(cx).results.len()), 1);
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.find(("search-result", 0usize)).visible());
+            assert!(window.try_find(("search-result", 1usize)).is_none());
+        })
+        .unwrap();
+
+        // Clearing the query cancels the 1s `research` background timer so no extra search runs.
+        let calls_before_clear = backend.search_calls.get();
+        cx.update_window(handle, |_, window, cx| {
+            workbench.update(cx, |wb, cx| {
+                wb.search
+                    .update(cx, |inp, cx| inp.set_value("", window, cx));
+                wb.update_results(cx);
+            });
+        })
+        .unwrap();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(3));
+        cx.run_until_parked();
+        assert_eq!(
+            backend.search_calls.get(),
+            calls_before_clear,
+            "clearing search query must cancel pending 1s research timer"
+        );
+
+        // Search 200 hits again (with unindexed > 0) and click hit #2 to open its document;
+        // `open_hit` must call `update_results` so `unindexed`, `research`, and `search_list` reset cleanly.
+        backend.unindexed.set(3);
+        cx.update_window(handle, |_, window, cx| {
+            workbench.update(cx, |wb, cx| {
+                wb.search
+                    .update(cx, |inp, cx| inp.set_value("Note", window, cx));
+                wb.update_results(cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.click(("search-result", 2usize), cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+
+        assert_eq!(cx.read(|cx| workbench.read(cx).unindexed), 0);
+        assert_eq!(
+            cx.read(|cx| workbench.read(cx).shell.search_list.item_count()),
+            0
+        );
+        let calls_after_open_hit = backend.search_calls.get();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(2));
+        cx.run_until_parked();
+        assert_eq!(
+            backend.search_calls.get(),
+            calls_after_open_hit,
+            "open_hit must cancel pending research timer"
+        );
+
+        let mut expected_bytes = [0u8; 16];
+        expected_bytes[0..2].copy_from_slice(&3u16.to_be_bytes());
+        let expected_doc = ItemId(expected_bytes);
+        let opened_doc = cx.read(|cx| workbench.read(cx).editor().map(|ed| ed.read(cx).resource()));
+        assert_eq!(opened_doc, Some(expected_doc));
+    }
+
+    #[gpui_kit::test]
+    fn virtualized_outline_renders_visible_headings_and_jumps_to_clicked_line(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui_kit::test::TestWindowExt as _;
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+            crate::bind_keys(cx);
+        });
+        let backend = SidebarPerfBackend::new();
+        let doc_id = ItemId([0x42; 16]);
+        let mut markdown = String::new();
+        for i in 0..140usize {
+            let hashes = if i % 3 == 0 {
+                "#"
+            } else if i % 3 == 1 {
+                "##"
+            } else {
+                "###"
+            };
+            markdown.push_str(&format!(
+                "{hashes} Section Heading {i:03}\nParagraph {i}.\n\n"
+            ));
+        }
+        backend.documents_list.borrow_mut().push(DocumentItem {
+            resource: doc_id,
+            title: "Large Outline Doc".to_owned(),
+            kind: refmd_model::KIND_MARKDOWN.to_owned(),
+            parent: None,
+            trashed: None,
+        });
+        backend.texts.borrow_mut().insert(doc_id, markdown.clone());
+
+        let (handle, workbench) = crate::shared::open_test_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    Default::default(),
+                    size(px(1200.), px(720.)),
+                ))),
+                ..Default::default()
+            },
+            cx,
+            {
+                let backend = backend.clone();
+                move |window, cx| cx.new(|cx| Workbench::new(backend, window, cx))
+            },
+        )
+        .expect("open test window");
+        cx.run_until_parked();
+
+        cx.update_window(handle, |_, window, cx| {
+            workbench.update(cx, |wb, cx| {
+                wb.set_open_mode(crate::shared::layout::OpenMode::Plain, cx);
+                wb.open_document(doc_id, window, cx);
+                wb.show_right_view(crate::shared::shell::RightView::Outline, cx);
+            });
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.find("outline").visible());
+            assert!(window.find(("outline-heading", 0usize)).visible());
+            assert!(window.find(("outline-heading", 3usize)).visible());
+            assert!(
+                window.try_find(("outline-heading", 139usize)).is_none(),
+                "off-screen heading 139 must be virtualized out of the DOM/element tree"
+            );
+            window.click(("outline-heading", 3usize), cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+
+        // Heading 3 is at 0-indexed line 9 (3 lines per section: heading, paragraph, blank).
+        let expected_offset = markdown
+            .lines()
+            .take(9)
+            .map(|line| line.len() + 1)
+            .sum::<usize>();
+        let cursor_offset = cx.read(|cx| {
+            workbench
+                .read(cx)
+                .editor()
+                .unwrap()
+                .read(cx)
+                .cursor_offset(cx)
+        });
+        assert_eq!(cursor_offset, expected_offset);
+    }
+
+    #[gpui_kit::test]
+    fn persist_layout_skips_unchanged_layout_and_writes_when_changed(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+            crate::bind_keys(cx);
+        });
+        let backend = SidebarPerfBackend::new();
+        let doc_a = doc_item(1, "Alpha");
+        let doc_b = doc_item(2, "Beta");
+        backend
+            .documents_list
+            .borrow_mut()
+            .extend([doc_a.clone(), doc_b.clone()]);
+        backend
+            .texts
+            .borrow_mut()
+            .insert(doc_a.resource, "Alpha body".to_owned());
+        backend
+            .texts
+            .borrow_mut()
+            .insert(doc_b.resource, "Beta body".to_owned());
+
+        let (handle, workbench) = crate::shared::open_test_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    Default::default(),
+                    size(px(1200.), px(720.)),
+                ))),
+                ..Default::default()
+            },
+            cx,
+            {
+                let backend = backend.clone();
+                move |window, cx| cx.new(|cx| Workbench::new(backend, window, cx))
+            },
+        )
+        .expect("open test window");
+        cx.run_until_parked();
+        backend.setting_writes.borrow_mut().clear();
+
+        // 1. Opening Alpha changes layout -> after 300ms debounce, writes ui.layout & ui.workspace_layouts once.
+        cx.update_window(handle, |_, window, cx| {
+            workbench.update(cx, |wb, cx| {
+                wb.set_open_mode(crate::shared::layout::OpenMode::Plain, cx);
+                wb.open_document(doc_a.resource, window, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        backend.setting_writes.borrow_mut().clear();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(350));
+        cx.run_until_parked();
+
+        let layout_writes = || -> Vec<String> {
+            backend
+                .setting_writes
+                .borrow()
+                .iter()
+                .filter(|(k, _)| {
+                    k == crate::shared::layout::SETTING
+                        || k == crate::shared::layout::WORKSPACE_LAYOUTS_SETTING
+                })
+                .map(|(k, _)| k.clone())
+                .collect()
+        };
+        assert_eq!(
+            layout_writes(),
+            vec![
+                crate::shared::layout::SETTING.to_owned(),
+                crate::shared::layout::WORKSPACE_LAYOUTS_SETTING.to_owned(),
+            ]
+        );
+
+        // 2. Reopening already-open Alpha produces identical JSON -> zero set_setting writes!
+        backend.setting_writes.borrow_mut().clear();
+        cx.update_window(handle, |_, window, cx| {
+            workbench.update(cx, |wb, cx| {
+                wb.open_document(doc_a.resource, window, cx);
+                wb.layout_changed(cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(500));
+        cx.run_until_parked();
+        assert!(
+            layout_writes().is_empty(),
+            "reopening already-open tab with unchanged layout JSON must skip set_setting"
+        );
+
+        // 3. Opening Beta in a new tab changes layout -> writes after debounce.
+        cx.update_window(handle, |_, window, cx| {
+            workbench.update(cx, |wb, cx| {
+                wb.open_in_new_tab(doc_b.resource, window, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(350));
+        cx.run_until_parked();
+        assert_eq!(
+            layout_writes(),
+            vec![
+                crate::shared::layout::SETTING.to_owned(),
+                crate::shared::layout::WORKSPACE_LAYOUTS_SETTING.to_owned(),
+            ]
+        );
+
+        // 4. Cold-booting a second Workbench from those stored settings and reopening Beta skips redundant writes!
+        backend.setting_writes.borrow_mut().clear();
+        let (handle2, workbench2) = crate::shared::open_test_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    Default::default(),
+                    size(px(1200.), px(720.)),
+                ))),
+                ..Default::default()
+            },
+            cx,
+            {
+                let backend = backend.clone();
+                move |window, cx| cx.new(|cx| Workbench::new(backend, window, cx))
+            },
+        )
+        .expect("open second test window");
+        cx.run_until_parked();
+        backend.setting_writes.borrow_mut().clear();
+
+        cx.update_window(handle2, |_, window, cx| {
+            workbench2.update(cx, |wb, cx| {
+                wb.set_open_mode(crate::shared::layout::OpenMode::Plain, cx);
+                wb.open_document(doc_b.resource, window, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(500));
+        cx.run_until_parked();
+        assert!(
+            layout_writes().is_empty(),
+            "reopening restored active tab after cold boot must skip redundant layout writes"
+        );
+
+        // 5. Failed `set_setting` rolls back `last_saved_*` so the next layout save retries and succeeds.
+        backend.fail_set_setting.set(true);
+        cx.update_window(handle2, |_, window, cx| {
+            workbench2.update(cx, |wb, cx| {
+                wb.close_tab(wb.editing.layout.focused, 1, window, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(350));
+        cx.run_until_parked();
+        assert!(
+            layout_writes().is_empty(),
+            "failed set_setting must not record successful write"
+        );
+        assert!(
+            cx.read(|cx| workbench2.read(cx).editing.last_saved_layout.is_none()),
+            "failed set_setting must clear last_saved_layout so retries are not skipped"
+        );
+
+        backend.fail_set_setting.set(false);
+        cx.update_window(handle2, |_, _, cx| {
+            workbench2.update(cx, |wb, cx| wb.layout_changed(cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(350));
+        cx.run_until_parked();
+        assert_eq!(
+            layout_writes(),
+            vec![
+                crate::shared::layout::SETTING.to_owned(),
+                crate::shared::layout::WORKSPACE_LAYOUTS_SETTING.to_owned(),
+            ],
+            "retry after set_setting failure must persist both layout settings"
+        );
+
+        // 6. Early tab opened BEFORE `setting("layout")` settles (even if `check_open_documents`
+        // runs before `layout_loaded`) is persisted once `layout_loaded` becomes true!
+        backend.setting_writes.borrow_mut().clear();
+        backend.hold_layout_setting.set(true);
+        let (handle3, workbench3) = crate::shared::open_test_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    Default::default(),
+                    size(px(1200.), px(720.)),
+                ))),
+                ..Default::default()
+            },
+            cx,
+            {
+                let backend = backend.clone();
+                move |window, cx| cx.new(|cx| Workbench::new(backend, window, cx))
+            },
+        )
+        .expect("open third test window");
+        cx.run_until_parked();
+
+        // While `setting("layout")` is still in flight (`layout_loaded == false`),
+        // open `doc_b` in a new tab and run `check_open_documents` (as `BackendEvent::Changed` would).
+        cx.update_window(handle3, |_, window, cx| {
+            workbench3.update(cx, |wb, cx| {
+                wb.set_open_mode(crate::shared::layout::OpenMode::Plain, cx);
+                wb.open_document(doc_a.resource, window, cx);
+                wb.open_in_new_tab(doc_b.resource, window, cx);
+                wb.check_open_documents(window, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert!(
+            layout_writes().is_empty(),
+            "nothing must be written before layout_loaded becomes true"
+        );
+
+        // Now deliver the delayed `setting("layout")` reply from storage.
+        let tx = backend
+            .pending_layout_setting
+            .borrow_mut()
+            .take()
+            .expect("pending layout setting request");
+        let _ = tx.send(None);
+        backend.hold_layout_setting.set(false);
+        cx.run_until_parked();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(350));
+        cx.run_until_parked();
+
+        let expected_early_json = cx.read(|cx| workbench3.read(cx).editing.layout.to_json());
+        assert_eq!(
+            backend
+                .settings
+                .borrow()
+                .get(crate::shared::layout::SETTING),
+            Some(&expected_early_json),
+            "early-opened tabs before layout_loaded must be persisted once layout_loaded completes"
         );
     }
 }

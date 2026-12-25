@@ -7,7 +7,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::{
-    LeftView, LinksCache, OutlineCache, RightView, SIDEBAR, outline, same_shared_str,
+    LeftView, LinksCache, OutlineCache, OutlineRow, RightView, SIDEBAR, outline, same_shared_str,
     window_controls,
 };
 use crate::i18n::tr;
@@ -549,28 +549,46 @@ impl<B: Hooks> Workbench<B> {
             let ed = editor.read(cx);
             ((ed.workspace(), ed.resource()), ed.body().read(cx).value())
         };
-        let headings = {
-            let hit = self
-                .shell
-                .outline_cache
-                .borrow()
-                .as_ref()
-                .filter(|c| c.doc == doc && same_shared_str(&c.text, &text))
-                .map(|c| std::rc::Rc::clone(&c.headings));
+        let (lowest, rows) = {
+            let (hit, prev_doc) = {
+                let borrow = self.shell.outline_cache.borrow();
+                let prev_doc = borrow.as_ref().map(|c| c.doc);
+                let hit = borrow
+                    .as_ref()
+                    .filter(|c| c.doc == doc && same_shared_str(&c.text, &text))
+                    .map(|c| (c.lowest, std::rc::Rc::clone(&c.rows)));
+                (hit, prev_doc)
+            };
             match hit {
                 Some(cached) => cached,
                 None => {
-                    let parsed: std::rc::Rc<[super::Heading]> = outline(&text).into();
+                    let parsed = outline(&text);
+                    let lowest = parsed.iter().map(|h| h.level).min().unwrap_or(1);
+                    let rows: std::rc::Rc<[OutlineRow]> = parsed
+                        .into_iter()
+                        .map(|h| OutlineRow {
+                            level: h.level,
+                            line: h.line,
+                            text: SharedString::from(h.text),
+                        })
+                        .collect::<Vec<_>>()
+                        .into();
+                    if prev_doc != Some(doc) {
+                        self.shell
+                            .outline_scroll
+                            .scroll_to_item(0, ScrollStrategy::Top);
+                    }
                     *self.shell.outline_cache.borrow_mut() = Some(OutlineCache {
                         doc,
                         text,
-                        headings: std::rc::Rc::clone(&parsed),
+                        lowest,
+                        rows: std::rc::Rc::clone(&rows),
                     });
-                    parsed
+                    (lowest, rows)
                 }
             }
         };
-        if headings.is_empty() {
+        if rows.is_empty() {
             return div()
                 .p_4()
                 .text_sm()
@@ -579,53 +597,68 @@ impl<B: Hooks> Workbench<B> {
                 .into_any_element();
         }
         let narrow = self.shell.narrow;
-        let lowest = headings
-            .iter()
-            .map(|heading| heading.level)
-            .min()
-            .unwrap_or(1);
-        v_flex()
+        let wb = cx.entity().downgrade();
+        let count = rows.len();
+        div()
             .id("outline")
             .role(Role::List)
             .aria_label(tr("shell.outline"))
+            .test_support()
             .size_full()
-            .when(narrow, |this| this.px_3().py_2().gap(px(2.)))
-            .when(!narrow, |this| this.px_2().py_2())
-            .overflow_y_scroll()
-            .children(headings.iter().enumerate().map(|(index, heading)| {
-                let editor = editor.clone();
-                let line = heading.line;
-                let heading_text = heading.text.clone();
-                let wb = cx.entity().downgrade();
-                div()
-                    .id(("outline-heading", index))
-                    .role(Role::ListItem)
-                    .aria_label(SharedString::from(heading_text.clone()))
-                    .test_support()
-                    .h(if narrow { rems(2.625) } else { rems(1.5625) })
-                    .flex()
-                    .items_center()
-                    .pl(rems(
-                        (if narrow { 0.75 } else { 0.5 })
-                            + (if narrow { 1.125 } else { 1.0625 })
-                                * (heading.level - lowest) as f32,
-                    ))
-                    .pr_2()
-                    .rounded(if narrow { rems(0.625) } else { rems(0.5) })
-                    .text_size(if narrow { rems(0.9375) } else { rems(0.8125) })
-                    .hover(|this| this.bg(cx.theme().sidebar_accent))
-                    .child(div().truncate().child(heading_text))
-                    .on_click(move |_, window, cx| {
-                        editor.update(cx, |editor, cx| editor.go_to_line(line, window, cx));
-                        if narrow {
-                            wb.update(cx, |this, cx| {
-                                this.shell.right_open = false;
-                                cx.notify();
+            .child(
+                uniform_list("outline-list", count, move |range, _window, cx| {
+                    let accent = cx.theme().sidebar_accent;
+                    range
+                        .filter_map(|index| {
+                            let heading = rows.get(index)?;
+                            let editor = editor.clone();
+                            let wb = wb.clone();
+                            let line = heading.line;
+                            let heading_text = heading.text.clone();
+                            let item = div()
+                                .id(("outline-heading", index))
+                                .role(Role::ListItem)
+                                .aria_label(heading_text.clone())
+                                .test_support()
+                                .w_full()
+                                .h(if narrow { rems(2.625) } else { rems(1.5625) })
+                                .flex()
+                                .items_center()
+                                .pl(rems(
+                                    (if narrow { 0.75 } else { 0.5 })
+                                        + (if narrow { 1.125 } else { 1.0625 })
+                                            * (heading.level - lowest) as f32,
+                                ))
+                                .pr_2()
+                                .rounded(if narrow { rems(0.625) } else { rems(0.5) })
+                                .text_size(if narrow { rems(0.9375) } else { rems(0.8125) })
+                                .hover(move |this| this.bg(accent))
+                                .child(div().truncate().child(heading_text))
+                                .on_click(move |_, window, cx| {
+                                    editor.update(cx, |editor, cx| {
+                                        editor.go_to_line(line, window, cx)
+                                    });
+                                    if narrow {
+                                        wb.update(cx, |this, cx| {
+                                            this.shell.right_open = false;
+                                            cx.notify();
+                                        })
+                                        .ok();
+                                    }
+                                });
+                            Some(if narrow {
+                                div().w_full().pb(px(2.)).child(item).into_any_element()
+                            } else {
+                                item.into_any_element()
                             })
-                            .ok();
-                        }
-                    })
-            }))
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .track_scroll(&self.shell.outline_scroll)
+                .size_full()
+                .when(narrow, |this| this.px_3().py_2())
+                .when(!narrow, |this| this.px_2().py_2()),
+            )
             .into_any_element()
     }
 

@@ -300,7 +300,7 @@ impl<B: Hooks> Workbench<B> {
         self.select_workspace_in(workspace, window, cx);
         self.search
             .update(cx, |search, cx| search.set_value("", window, cx));
-        self.results.clear();
+        self.update_results(cx);
         let resource = hit.resource;
         let reply = self.backend.documents(workspace);
         settle_in(self, window, cx, reply, move |this, result, window, cx| {

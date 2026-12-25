@@ -125,10 +125,34 @@ pub(crate) struct CountsCache {
     pub counts: (usize, usize),
 }
 
+pub(crate) struct OutlineRow {
+    pub level: usize,
+    pub line: usize,
+    pub text: SharedString,
+}
+
 pub(crate) struct OutlineCache {
     pub doc: (ItemId, ItemId),
     pub text: SharedString,
-    pub headings: std::rc::Rc<[Heading]>,
+    pub lowest: usize,
+    pub rows: std::rc::Rc<[OutlineRow]>,
+}
+
+pub(crate) struct SearchRow {
+    pub hit: super::model::SearchItem,
+    pub title: SharedString,
+    pub match_positions: Vec<usize>,
+    pub workspace: SharedString,
+    pub snippet_label: Option<SharedString>,
+    pub aria_label: SharedString,
+}
+
+pub(crate) struct SearchRowsCache {
+    pub results_fingerprint: u64,
+    pub query: SharedString,
+    pub narrow: bool,
+    pub language: crate::i18n::Language,
+    pub rows: std::rc::Rc<[SearchRow]>,
 }
 
 pub(crate) struct LinksCache {
@@ -202,6 +226,9 @@ pub struct Shell {
     pub(crate) outline_cache: std::cell::RefCell<Option<OutlineCache>>,
     pub(crate) links_cache: std::cell::RefCell<Option<LinksCache>>,
     pub(crate) tree_rows_cache: std::cell::RefCell<Option<TreeRowsCache>>,
+    pub(crate) search_rows_cache: std::cell::RefCell<Option<SearchRowsCache>>,
+    pub(crate) search_list: ListState,
+    pub(crate) outline_scroll: UniformListScrollHandle,
 }
 
 impl Default for Shell {
@@ -231,6 +258,9 @@ impl Default for Shell {
             outline_cache: std::cell::RefCell::new(None),
             links_cache: std::cell::RefCell::new(None),
             tree_rows_cache: std::cell::RefCell::new(None),
+            search_rows_cache: std::cell::RefCell::new(None),
+            search_list: ListState::new(0, ListAlignment::Top, px(120.)),
+            outline_scroll: UniformListScrollHandle::new(),
         }
     }
 }

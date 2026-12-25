@@ -86,6 +86,9 @@ impl<B: Hooks> Render for Workbench<B> {
             self.search.update(cx, |search, cx| {
                 search.set_placeholder(tr("workbench.search"), window, cx)
             });
+            if !self.search.read(cx).value().trim().is_empty() {
+                self.update_results(cx);
+            }
         }
         // The theme's own colors again, once no protected surface is shown.
         crate::shared::theme_parts::release_protected_controls(window, cx);

@@ -599,12 +599,104 @@ impl<B: Hooks> Workbench<B> {
         self.open_document(resource, window, cx);
     }
 
+    fn search_results_fingerprint(&self) -> u64 {
+        use std::hash::{Hash as _, Hasher as _};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        self.results_gen.hash(&mut hasher);
+        self.results.len().hash(&mut hasher);
+        for (hit, ws) in &self.results {
+            (
+                hit.workspace,
+                hit.resource,
+                hit.line,
+                &hit.title,
+                hit.snippet.as_deref(),
+                ws.as_ref(),
+            )
+                .hash(&mut hasher);
+        }
+        hasher.finish()
+    }
+
+    /// Memoizes precomputed search row display data (display title, fuzzy match
+    /// highlight indices, formatted line/snippet subtitle, and aria label) and
+    /// synchronizes [`Shell::search_list`] when results, query, language, or density change.
+    pub(crate) fn ensure_search_rows(
+        &self,
+        query: &SharedString,
+        narrow: bool,
+    ) -> std::rc::Rc<[super::SearchRow]> {
+        let fp = self.search_results_fingerprint();
+        let language = crate::i18n::current();
+        let row_height_hint = if narrow { px(52.) } else { px(42.) };
+        {
+            let mut cache = self.shell.search_rows_cache.borrow_mut();
+            if let Some(cached) = cache.as_mut()
+                && cached.results_fingerprint == fp
+                && cached.language == language
+                && super::same_shared_str(&cached.query, query)
+            {
+                if cached.narrow != narrow
+                    || self.shell.search_list.item_count() != cached.rows.len()
+                {
+                    cached.narrow = narrow;
+                    self.shell
+                        .search_list
+                        .reset_with_uniform_height(cached.rows.len(), row_height_hint);
+                }
+                return std::rc::Rc::clone(&cached.rows);
+            }
+        }
+        let non_tag_query: Vec<&str> = query
+            .split_whitespace()
+            .filter(|t| !t.starts_with('#') && !t.starts_with("!#"))
+            .collect();
+        let parsed = refmd_model::fuzzy::Query::parse_case_insensitive(&non_tag_query.join(" "));
+        let rows: std::rc::Rc<[super::SearchRow]> = self
+            .results
+            .iter()
+            .map(|(hit, workspace)| {
+                let title_str = display_title(&hit.title);
+                let match_positions = parsed
+                    .match_text(&title_str)
+                    .map(|m| m.positions)
+                    .unwrap_or_default();
+                let snippet_label = hit.snippet.as_ref().map(|snip| match hit.line {
+                    Some(line) => SharedString::from(format!("L{line}: {snip}")),
+                    None => SharedString::from(snip.clone()),
+                });
+                let aria_label: SharedString = format!("{title_str}, {workspace}").into();
+                super::SearchRow {
+                    hit: hit.clone(),
+                    title: SharedString::from(title_str),
+                    match_positions,
+                    workspace: workspace.clone(),
+                    snippet_label,
+                    aria_label,
+                }
+            })
+            .collect::<Vec<_>>()
+            .into();
+        self.shell
+            .search_list
+            .reset_with_uniform_height(rows.len(), row_height_hint);
+        *self.shell.search_rows_cache.borrow_mut() = Some(super::SearchRowsCache {
+            results_fingerprint: fp,
+            query: query.clone(),
+            narrow,
+            language,
+            rows: std::rc::Rc::clone(&rows),
+        });
+        rows
+    }
+
     /// Search across the workspace's documents, with its results.
     pub(super) fn render_search(&self, cx: &mut Context<Self>) -> AnyElement {
         let this = cx.entity().downgrade();
         let query = self.search.read(cx).value();
-        let count = self.results.len();
         let narrow = self.shell.narrow;
+        let rows = self.ensure_search_rows(&query, narrow);
+        let count = rows.len();
         let search_input = if narrow {
             Input::new(&self.search)
                 .id("search")
@@ -633,12 +725,14 @@ impl<B: Hooks> Workbench<B> {
                     .id("search-results")
                     .flex_1()
                     .min_h_0()
+                    .w_full()
                     .when(narrow, |this| this.px_3().gap_1())
                     .when(!narrow, |this| this.px_2().gap_0p5())
-                    .overflow_y_scroll()
+                    .overflow_hidden()
                     .when(!query.trim().is_empty(), |results| {
                         results.child(
                             div()
+                                .flex_none()
                                 .px_2()
                                 .py_1()
                                 .when(narrow, |this| this.text_sm())
@@ -655,6 +749,7 @@ impl<B: Hooks> Workbench<B> {
                         results.child(
                             div()
                                 .id("search-indexing")
+                                .flex_none()
                                 .role(Role::Status)
                                 .aria_label(SharedString::from(text.clone()))
                                 .test_support()
@@ -664,84 +759,89 @@ impl<B: Hooks> Workbench<B> {
                                 .child(text),
                         )
                     })
-                    .children({
-                        let non_tag_query: Vec<&str> = query
-                            .split_whitespace()
-                            .filter(|t| !t.starts_with('#') && !t.starts_with("!#"))
-                            .collect();
-                        let parsed = refmd_model::fuzzy::Query::parse_case_insensitive(
-                            &non_tag_query.join(" "),
-                        );
-                        let muted = cx.theme().muted_foreground;
-                        self.results
-                            .iter()
-                            .enumerate()
-                            .map(move |(index, (hit, workspace))| {
-                                let hit = hit.clone();
-                                let this = this.clone();
-                                let title = display_title(&hit.title);
-                                let positions = parsed
-                                    .match_text(&title)
-                                    .map(|m| m.positions)
-                                    .unwrap_or_default();
-                                let snippet_label: Option<SharedString> = hit.snippet.as_ref().map(|snip| {
-                                    match hit.line {
-                                        Some(line) => SharedString::from(format!("L{line}: {snip}")),
-                                        None => SharedString::from(snip.clone()),
-                                    }
-                                });
-                                let name: SharedString = format!("{title}, {workspace}").into();
-                                Button::new(("search-result", index))
-                                    .ghost()
-                                    .w_full()
-                                    .h_auto()
-                                    .py_1()
-                                    .accessibility_label(name)
-                                    .child(
-                                        v_flex()
-                                            .w_full()
-                                            .min_w_0()
-                                            .gap(px(2.))
-                                            .child(
-                                                h_flex()
-                                                    .w_full()
-                                                    .min_w_0()
-                                                    .gap_2()
-                                                    .items_center()
-                                                    .child(
-                                                        div().flex_1().min_w_0().truncate().child(
-                                                            crate::shared::quick_open::highlighted_text(
-                                                                title, &positions, cx,
-                                                            ),
-                                                        ),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .flex_none()
-                                                            .text_xs()
-                                                            .text_color(muted)
-                                                            .child(workspace.clone()),
-                                                    ),
-                                            )
-                                            .when_some(snippet_label, |col, snip| {
-                                                col.child(
-                                                    div()
+                    .when(!rows.is_empty(), |results| {
+                        let list_state = self.shell.search_list.clone();
+                        results.child(
+                            div().flex_1().min_h_0().w_full().child(
+                                list(list_state, move |index, _window, cx| {
+                                    let Some(row) = rows.get(index) else {
+                                        return div().into_any_element();
+                                    };
+                                    let hit = row.hit.clone();
+                                    let this = this.clone();
+                                    let muted = cx.theme().muted_foreground;
+                                    div()
+                                        .w_full()
+                                        .pb(if narrow { px(4.) } else { px(2.) })
+                                        .child(
+                                            Button::new(("search-result", index))
+                                                .ghost()
+                                                .w_full()
+                                                .h_auto()
+                                                .py_1()
+                                                .accessibility_label(row.aria_label.clone())
+                                                .child(
+                                                    v_flex()
                                                         .w_full()
                                                         .min_w_0()
-                                                        .truncate()
-                                                        .text_xs()
-                                                        .text_color(muted)
-                                                        .child(snip),
+                                                        .gap(px(2.))
+                                                        .child(
+                                                            h_flex()
+                                                                .w_full()
+                                                                .min_w_0()
+                                                                .gap_2()
+                                                                .items_center()
+                                                                .child(
+                                                                    div()
+                                                                        .flex_1()
+                                                                        .min_w_0()
+                                                                        .truncate()
+                                                                        .child(
+                                                                            crate::shared::quick_open::highlighted_text(
+                                                                                row.title.clone(),
+                                                                                &row.match_positions,
+                                                                                cx,
+                                                                            ),
+                                                                        ),
+                                                                )
+                                                                .child(
+                                                                    div()
+                                                                        .flex_none()
+                                                                        .text_xs()
+                                                                        .text_color(muted)
+                                                                        .child(row.workspace.clone()),
+                                                                ),
+                                                        )
+                                                        .when_some(
+                                                            row.snippet_label.clone(),
+                                                            |col, snip| {
+                                                                col.child(
+                                                                    div()
+                                                                        .w_full()
+                                                                        .min_w_0()
+                                                                        .truncate()
+                                                                        .text_xs()
+                                                                        .text_color(muted)
+                                                                        .child(snip),
+                                                                )
+                                                            },
+                                                        ),
                                                 )
-                                            }),
-                                    )
-                                    .when(narrow, |row| row.min_h(px(44.)).text_size(px(15.)))
-                                    .on_click(move |_, window, cx| {
-                                        this.update(cx, |this, cx| this.open_hit(&hit, window, cx))
-                                            .ok();
-                                    })
-                            })
-                            .collect::<Vec<_>>()
+                                                .when(narrow, |btn| {
+                                                    btn.min_h(px(44.)).text_size(px(15.))
+                                                })
+                                                .on_click(move |_, window, cx| {
+                                                    this.update(cx, |this, cx| {
+                                                        this.open_hit(&hit, window, cx)
+                                                    })
+                                                    .ok();
+                                                }),
+                                        )
+                                        .into_any_element()
+                                })
+                                .size_full(),
+                            ),
+                        )
                     }),
             )
             .into_any_element()

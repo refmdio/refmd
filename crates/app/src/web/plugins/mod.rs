@@ -50,7 +50,7 @@ const MAX_RENDER_CACHE: usize = 64;
 
 /// Idle duration (ms) after which a stateless renderer plugin worker is
 /// terminated so the browser can reclaim its V8 isolate and WASM linear memory.
-const RENDERER_IDLE_MS: i32 = 30_000;
+const RENDERER_IDLE_MS: i32 = 180_000;
 
 /// What the page keeps of a plugin while it runs.
 #[derive(Default)]

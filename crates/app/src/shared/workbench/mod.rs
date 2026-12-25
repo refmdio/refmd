@@ -110,6 +110,8 @@ pub struct Workbench<B: Hooks> {
     pub(crate) graph_sub: Option<Subscription>,
     pub search: Entity<InputState>,
     pub results: Vec<(SearchItem, SharedString)>,
+    pub(crate) search_gen: u64,
+    pub(crate) results_gen: u64,
     /// How many changed documents wait to be indexed, as of the last search;
     /// while any do, the search runs again every second.
     pub unindexed: u64,
@@ -300,6 +302,8 @@ impl<B: Hooks> Workbench<B> {
             graph_sub: None,
             search,
             results: Vec::new(),
+            search_gen: 0,
+            results_gen: 0,
             unindexed: 0,
             research: None,
             name,
@@ -684,13 +688,17 @@ impl<B: Hooks> Workbench<B> {
                 self.editing.workspace_layouts.insert(ws, current);
             }
         }
+        self.editing.save_layout = None;
+        let layout_json = self.editing.layout.to_json();
+        let ws_json = super::layout::workspace_layouts_to_json(&self.editing.workspace_layouts);
+        self.editing.last_saved_layout = Some(layout_json.clone());
+        self.editing.last_saved_workspace_layouts = Some(ws_json.clone());
         let r1 = self
             .backend
-            .set_setting(super::layout::SETTING, self.editing.layout.to_json());
-        let r2 = self.backend.set_setting(
-            super::layout::WORKSPACE_LAYOUTS_SETTING,
-            super::layout::workspace_layouts_to_json(&self.editing.workspace_layouts),
-        );
+            .set_setting(super::layout::SETTING, layout_json);
+        let r2 = self
+            .backend
+            .set_setting(super::layout::WORKSPACE_LAYOUTS_SETTING, ws_json);
         (r1, r2)
     }
 

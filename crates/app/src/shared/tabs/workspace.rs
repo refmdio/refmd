@@ -60,6 +60,9 @@ impl<B: Hooks> Workbench<B> {
                     cx,
                     ws_layouts_reply,
                     |this, result, window, cx| {
+                        if let Ok(Some(ref text)) = result {
+                            this.editing.last_saved_workspace_layouts = Some(text.clone());
+                        }
                         if let Ok(Some(text)) = result {
                             for (ws, mut stored) in layout::workspace_layouts_from_json(&text) {
                                 stored.retain_workspace(ws);
@@ -70,6 +73,9 @@ impl<B: Hooks> Workbench<B> {
                         }
                         let reply = this.backend.setting(layout::SETTING);
                         settle_in(this, window, cx, reply, |this, result, window, cx| {
+                            if let Ok(Some(ref text)) = result {
+                                this.editing.last_saved_layout = Some(text.clone());
+                            }
                             if let Ok(Some(text)) = result
                             && let Some(mut stored) = Layout::from_json(&text)
                             // Nothing was opened before it arrived.
@@ -115,6 +121,23 @@ impl<B: Hooks> Workbench<B> {
                                 }
                             }
                             this.editing.layout_loaded = true;
+                            let current_json = this.editing.layout.to_json();
+                            let layout_needs_persist = (this.editing.last_saved_layout.is_some()
+                                || !this.editing.layout.is_empty())
+                                && this.editing.last_saved_layout.as_deref()
+                                    != Some(current_json.as_str());
+                            let ws_needs_persist =
+                                this.editing.last_saved_workspace_layouts.is_some()
+                                    && this.editing.last_saved_workspace_layouts.as_deref()
+                                        != Some(
+                                            layout::workspace_layouts_to_json(
+                                                &this.editing.workspace_layouts,
+                                            )
+                                            .as_str(),
+                                        );
+                            if layout_needs_persist || ws_needs_persist {
+                                this.layout_changed(cx);
+                            }
                             cx.notify();
                         });
                     },

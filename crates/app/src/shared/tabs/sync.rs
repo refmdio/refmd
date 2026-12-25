@@ -12,7 +12,44 @@ use crate::shared::rendered::RenderedEditor;
 use crate::shared::workbench::{Hooks, Workbench};
 
 impl<B: Hooks> Workbench<B> {
-    /// Saves the layout and per-workspace layouts after a short pause.
+    /// Writes `ui.layout` and `ui.workspace_layouts` only when their serialized
+    /// JSON differs from the last persisted snapshot, rolling back the cached
+    /// baseline if `set_setting` fails so subsequent saves retry.
+    pub(crate) fn persist_layout(&mut self, cx: &mut Context<Self>) {
+        self.editing.save_layout = None;
+        let layout_json = self.editing.layout.to_json();
+        if self.editing.last_saved_layout.as_deref() != Some(layout_json.as_str()) {
+            self.editing.last_saved_layout = Some(layout_json.clone());
+            let attempted = layout_json.clone();
+            let reply = self.backend.set_setting(layout::SETTING, layout_json);
+            crate::shared::backend::settle(self, cx, reply, move |this, result, _| {
+                if result.is_err()
+                    && this.editing.last_saved_layout.as_deref() == Some(attempted.as_str())
+                {
+                    this.editing.last_saved_layout = None;
+                }
+            });
+        }
+        let ws_json = layout::workspace_layouts_to_json(&self.editing.workspace_layouts);
+        if self.editing.last_saved_workspace_layouts.as_deref() != Some(ws_json.as_str()) {
+            self.editing.last_saved_workspace_layouts = Some(ws_json.clone());
+            let attempted_ws = ws_json.clone();
+            let ws_reply = self
+                .backend
+                .set_setting(layout::WORKSPACE_LAYOUTS_SETTING, ws_json);
+            crate::shared::backend::settle(self, cx, ws_reply, move |this, result, _| {
+                if result.is_err()
+                    && this.editing.last_saved_workspace_layouts.as_deref()
+                        == Some(attempted_ws.as_str())
+                {
+                    this.editing.last_saved_workspace_layouts = None;
+                }
+            });
+        }
+    }
+
+    /// Saves the layout and per-workspace layouts after a short pause when
+    /// either serialized JSON actually changed.
     pub(crate) fn layout_changed(&mut self, cx: &mut Context<Self>) {
         if let Some(ws) = self.workspace {
             let mut current = self.editing.layout.clone();
@@ -26,18 +63,18 @@ impl<B: Hooks> Workbench<B> {
         if !self.editing.layout_loaded {
             return;
         }
+        let layout_json = self.editing.layout.to_json();
+        let ws_json = layout::workspace_layouts_to_json(&self.editing.workspace_layouts);
+        if self.editing.last_saved_layout.as_deref() == Some(layout_json.as_str())
+            && self.editing.last_saved_workspace_layouts.as_deref() == Some(ws_json.as_str())
+        {
+            self.editing.save_layout = None;
+            return;
+        }
         self.editing.save_layout = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SAVE_LAYOUT_DELAY).await;
             this.update(cx, |this, cx| {
-                let reply = this
-                    .backend
-                    .set_setting(layout::SETTING, this.editing.layout.to_json());
-                crate::shared::backend::settle(this, cx, reply, |_, _, _| {});
-                let ws_reply = this.backend.set_setting(
-                    layout::WORKSPACE_LAYOUTS_SETTING,
-                    layout::workspace_layouts_to_json(&this.editing.workspace_layouts),
-                );
-                crate::shared::backend::settle(this, cx, ws_reply, |_, _, _| {});
+                this.persist_layout(cx);
             })
             .ok();
         }));
