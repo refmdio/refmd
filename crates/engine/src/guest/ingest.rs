@@ -61,6 +61,9 @@ impl GuestEngine {
                 Ok(())
             })?;
         }
+        let min_advance =
+            (!batch.caught_up).then_some(crate::engine::bootstrap::INGEST_CHECKPOINT_INTERVAL);
+        self.maybe_save_checkpoint(min_advance)?;
         changes.extend(self.receive_keys()?);
         Ok(changes)
     }

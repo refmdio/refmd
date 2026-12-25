@@ -544,3 +544,399 @@ fn search_ten_thousand_documents() {
     }
     report("  of which reading the rows (all_documents)", all);
 }
+
+/// Steady-state `Engine::open` on a 20,000-object v2 workspace store
+/// (`ResourceKeysV2` + `UpdateBatchV2` + `SnapshotV2` with full ML-DSA-87
+/// signature wire sizes), verifying both uncheckpointed first-open migration
+/// (`Engine::open_with_progress`) and checkpointed O(1) reopen latency plus
+/// zero full table scans in SQLite `EXPLAIN QUERY PLAN`.
+#[test]
+fn reopen_twenty_thousand_objects() {
+    use refmd_protocol::federation::{
+        ContentHeaderV2, ResourceKeysV2, SnapshotContentV2, UpdateBatchContentV2,
+        build_resource_key_item_v2,
+    };
+    use refmd_protocol::suite::{SignatureSuite, signature};
+    use refmd_protocol::sync::{AnyObject, ObjectType};
+    use refmd_protocol::wire::{Hash, Signed, encode};
+
+    const TOTAL_OBJECTS: usize = 20_000;
+    const RESOURCE_COUNT: usize = 2_000;
+    const RESOURCES_PER_KEY_BATCH: usize = 100;
+
+    let directory = tempfile::tempdir().unwrap();
+    let db_path = directory.path().join("reopen_20k.db");
+    let mut server = LocalServer::default();
+    let (mut alice, _account, db_key) = person(&mut server, &db_path);
+    let workspace = alice.create_workspace("Scale20k", now()).unwrap();
+    server.sync(&mut alice).unwrap();
+
+    // Create one real signed document + edit + profile + comment + attachment
+    // so we can extract a valid v2 signer, workspace key, AEAD ciphertext header,
+    // and 4,627-byte ML-DSA-87 signature AND benchmark realistic hot queries!
+    alice.set_display_name("Alice Scale", now()).unwrap();
+    let seed_doc = alice
+        .create_document(workspace, "Seed Doc", KIND_MARKDOWN, None, now())
+        .unwrap();
+    alice
+        .set_document_text(workspace, seed_doc, "Seed body for 20k benchmark.", now())
+        .unwrap();
+    alice
+        .post_comment(
+            workspace,
+            seed_doc,
+            None,
+            Some(0..9),
+            "Scale comment",
+            now(),
+        )
+        .unwrap();
+    let _ = alice
+        .add_named_attachment(workspace, seed_doc, "note.txt", b"hello attachment", now())
+        .unwrap();
+    let pending_chunks = alice.pending_chunks().unwrap();
+    for ch in pending_chunks {
+        alice
+            .chunk_uploaded(ch.workspace, ch.attachment, ch.index, now())
+            .unwrap();
+    }
+    alice.maintain_workspace(workspace, now()).unwrap();
+    server.sync(&mut alice).unwrap();
+
+    let base_cursor = alice.cursor(Scope::Workspace(workspace)).unwrap();
+    let head = alice.workspace(&workspace).unwrap().dag().current_heads();
+    let wk_id = *alice
+        .workspace(&workspace)
+        .unwrap()
+        .current_state()
+        .active_workspace_keys
+        .iter()
+        .next()
+        .unwrap();
+    let wk = alice
+        .load_workspace_key(workspace, wk_id)
+        .unwrap()
+        .expect("active workspace key");
+    let acct_id = alice.account().unwrap().unwrap();
+    let acct_seq = alice.account_log(&acct_id).unwrap().sequence();
+    let (template_sig, template_ct, signer_cert) = {
+        let raw: Vec<u8> = alice
+            .store()
+            .connection()
+            .query_row(
+                "SELECT object FROM objects WHERE scope_kind = 1 AND scope_id = ?1 AND object_type = ?2 LIMIT 1",
+                rusqlite::params![
+                    workspace.0.as_slice(),
+                    ObjectType::UpdateBatchV2.value() as i64
+                ],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let obj: refmd_protocol::sync::Object = refmd_protocol::wire::decode(&raw).unwrap();
+        let Ok(AnyObject::UpdateBatchV2(ub)) = obj.parse() else {
+            panic!("expected UpdateBatchV2");
+        };
+        (
+            ub.signature,
+            ub.tbs.ciphertext,
+            ub.tbs.header.signer.certificate,
+        )
+    };
+    let signer = refmd_protocol::federation::SignerV2 {
+        authorization: head,
+        account_sequence: acct_seq,
+        certificate: signer_cert,
+    };
+
+    // Build deterministic resource IDs and content-addressed ResourceKeyItemV2s.
+    let helper_sk = signature::SigningKey::generate(SignatureSuite::MlDsa87).unwrap();
+    let rk_secret = [0x5a; 32];
+    let mut resources: Vec<(Id, Hash)> = Vec::with_capacity(RESOURCE_COUNT);
+    let mut key_batches: Vec<refmd_protocol::sync::Object> =
+        Vec::with_capacity(RESOURCE_COUNT / RESOURCES_PER_KEY_BATCH);
+
+    for chunk_idx in 0..(RESOURCE_COUNT / RESOURCES_PER_KEY_BATCH) {
+        let mut items = Vec::with_capacity(RESOURCES_PER_KEY_BATCH);
+        for offset in 0..RESOURCES_PER_KEY_BATCH {
+            let idx = chunk_idx * RESOURCES_PER_KEY_BATCH + offset;
+            let mut id_bytes = [0u8; 16];
+            id_bytes[0..8].copy_from_slice(&(idx as u64 + 1).to_le_bytes());
+            id_bytes[8..16].copy_from_slice(&0x20_000_u64.to_le_bytes());
+            let res_id = Id(id_bytes);
+            let item = build_resource_key_item_v2(
+                workspace,
+                res_id,
+                wk_id,
+                &wk,
+                &rk_secret,
+                &[],
+                &signer_cert,
+                idx as u32,
+                0,
+            )
+            .unwrap();
+            resources.push((res_id, item.key_id));
+            items.push(item);
+        }
+        let mut rk_batch =
+            ResourceKeysV2::sign(workspace, wk_id, signer.clone(), items, &helper_sk).unwrap();
+        rk_batch.batch.signature = template_sig.clone();
+        key_batches.push(AnyObject::ResourceKeysV2(rk_batch).to_object());
+    }
+
+    let existing_count: usize = alice
+        .store()
+        .connection()
+        .query_row(
+            "SELECT count(*) FROM objects WHERE scope_kind = 1 AND scope_id = ?1",
+            [workspace.0.as_slice()],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap() as usize;
+    let remaining_content = TOTAL_OBJECTS - existing_count - key_batches.len();
+
+    let mut update_ct = template_ct.clone();
+    update_ct.ciphertext = vec![0xa5u8; 768];
+    let mut snapshot_ct = template_ct;
+    snapshot_ct.ciphertext = vec![0x5au8; 2048];
+    let mut pos = base_cursor;
+
+    // Seed all remaining objects in one transaction and clear `workspace_checkpoints`
+    // so we first measure the uncheckpointed 20,000-object migration open!
+    alice
+        .store_mut()
+        .transaction(|tx| -> Result<(), refmd_engine::Error> {
+            let mut ins = tx.prepare(
+                "INSERT INTO objects
+                   (scope_kind, scope_id, position, part, object_type, stored_at, resource, status, unread, object)
+                 VALUES (1, ?1, ?2, 0, ?3, 1700000000000, ?4, 1, 0, ?5)",
+            )?;
+            for kb in &key_batches {
+                pos += 1;
+                ins.execute(rusqlite::params![
+                    workspace.0.as_slice(),
+                    pos as i64,
+                    kb.object_type.value() as i64,
+                    Option::<&[u8]>::None,
+                    encode(kb),
+                ])?;
+            }
+            for i in 0..remaining_content {
+                pos += 1;
+                let (res_id, rk_id) = resources[i % resources.len()];
+                let seq = (i / resources.len()) as u64 + 1;
+                let header = ContentHeaderV2 {
+                    workspace,
+                    resource: res_id,
+                    resource_key_id: rk_id,
+                    signer: signer.clone(),
+                    sequence: seq,
+                };
+                let obj = if i % 10 == 9 {
+                    let snap: refmd_protocol::federation::SnapshotV2 = Signed {
+                        tbs: SnapshotContentV2 {
+                            header,
+                            covers: Vec::new(),
+                            ciphertext: snapshot_ct.clone(),
+                        },
+                        signature: template_sig.clone(),
+                    };
+                    AnyObject::SnapshotV2(snap).to_object()
+                } else {
+                    let upd: refmd_protocol::federation::UpdateBatchV2 = Signed {
+                        tbs: UpdateBatchContentV2 {
+                            header,
+                            ciphertext: update_ct.clone(),
+                        },
+                        signature: template_sig.clone(),
+                    };
+                    AnyObject::UpdateBatchV2(upd).to_object()
+                };
+                ins.execute(rusqlite::params![
+                    workspace.0.as_slice(),
+                    pos as i64,
+                    obj.object_type.value() as i64,
+                    Some(res_id.0.as_slice()),
+                    encode(&obj),
+                ])?;
+            }
+            tx.execute(
+                "UPDATE cursors SET position = ?1 WHERE scope_kind = 1 AND scope_id = ?2",
+                rusqlite::params![pos as i64, workspace.0.as_slice()],
+            )?;
+            tx.execute("DELETE FROM workspace_checkpoints", [])?;
+            Ok(())
+        })
+        .unwrap();
+    drop(alice);
+
+    // 1. Measure uncheckpointed first open (replays all 20,000 objects and writes checkpoint).
+    let mut progress_log = Vec::new();
+    let (migrated_engine, uncheckpointed_took) = time(|| {
+        Engine::open_with_progress(Store::open(&db_path, &db_key).unwrap(), |pct| {
+            progress_log.push(pct);
+        })
+        .unwrap()
+    });
+    assert_eq!(*progress_log.last().unwrap(), 100);
+    assert!(
+        progress_log.len() >= 10,
+        "expected smooth progress milestones across 20k replay, got {progress_log:?}"
+    );
+
+    // Verify SQLite EXPLAIN QUERY PLAN for every startup query uses index/PK (0 full table scans!).
+    {
+        let conn = migrated_engine.store().connection();
+        let total_rows: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM objects WHERE scope_kind = 1 AND scope_id = ?1",
+                [workspace.0.as_slice()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(total_rows as usize, TOTAL_OBJECTS);
+
+        let startup_queries: &[(&str, &str, &[&str])] = &[
+            (
+                "loose_workspace_discovery_cte",
+                "WITH RECURSIVE ws(id) AS (
+                    SELECT (SELECT scope_id FROM objects WHERE scope_kind = 1 ORDER BY scope_id LIMIT 1)
+                    UNION ALL
+                    SELECT (SELECT scope_id FROM objects WHERE scope_kind = 1 AND scope_id > ws.id ORDER BY scope_id LIMIT 1)
+                    FROM ws WHERE ws.id IS NOT NULL
+                ) SELECT id FROM ws WHERE id IS NOT NULL",
+                &["scope_kind=", "scope_id>"],
+            ),
+            (
+                "delta_covering_count",
+                "SELECT count(*) FROM objects WHERE scope_kind = 1 AND scope_id = X'00' AND position > 20000",
+                &["scope_kind=", "scope_id=", "position>"],
+            ),
+            (
+                "pending_guard",
+                "SELECT 1 FROM objects INDEXED BY objects_pending WHERE scope_kind = 1 AND scope_id = X'00' AND status = 0 AND position <= 20000 LIMIT 1",
+                &["objects_pending", "scope_kind=", "scope_id="],
+            ),
+            (
+                "ahead_of_cursor_guard",
+                "SELECT 1 FROM objects WHERE scope_kind = 1 AND scope_id = X'00' AND position > 20000 LIMIT 1",
+                &["scope_kind=", "scope_id=", "position>"],
+            ),
+            (
+                "delta_replay_stream",
+                "SELECT object FROM objects WHERE scope_kind = 1 AND scope_id = X'00' AND status = 1 AND position > 20000 ORDER BY position, part",
+                &["scope_kind=", "scope_id=", "position>"],
+            ),
+            (
+                "type_filtered_scope_lookup",
+                "SELECT position, object, status FROM objects WHERE scope_kind = 1 AND scope_id = X'00' AND object_type = 30 ORDER BY position, part",
+                &["objects_by_scope_type_pos_all", "scope_kind=", "scope_id=", "object_type="],
+            ),
+            (
+                "resource_filtered_comments_lookup",
+                "SELECT position, part, object FROM objects WHERE scope_kind = 1 AND scope_id = X'00' AND resource = X'01' AND object_type IN (16, 44) AND status = 1",
+                &["objects_by_resource_type_pos", "scope_kind=", "scope_id=", "resource=", "object_type=", "status="],
+            ),
+        ];
+        for (label, sql, required) in startup_queries {
+            let (is_bad, plan) = sqlite_plan_has_scan(conn, sql, required);
+            assert!(
+                !is_bad,
+                "query {label} failed index/sort plan check: {plan}"
+            );
+        }
+    }
+    assert_eq!(
+        migrated_engine
+            .workspace(&workspace)
+            .unwrap()
+            .active_resource_key_ids(&resources[0].0)
+            .len(),
+        1
+    );
+    drop(migrated_engine);
+
+    // 2. Measure steady-state checkpointed `Engine::open` on the 20,000-object store!
+    drop(open_engine(&db_path, &db_key)); // 1 warmup
+    let mut reopen_samples = Vec::with_capacity(7);
+    for _ in 0..7 {
+        let (eng, took) = time(|| open_engine(&db_path, &db_key));
+        assert_eq!(eng.workspaces().unwrap().len(), 1);
+        assert_eq!(
+            eng.document_text(workspace, seed_doc).unwrap(),
+            "Seed body for 20k benchmark."
+        );
+        assert_eq!(
+            eng.workspace(&workspace)
+                .unwrap()
+                .active_resource_key_ids(&resources[RESOURCE_COUNT - 1].0)
+                .len(),
+            1
+        );
+        reopen_samples.push(took);
+        drop(eng);
+    }
+    let db_bytes = std::fs::metadata(&db_path).map(|m| m.len()).unwrap_or(0);
+    let checkpointed_p50_ms = emit_metric(
+        "engine.reopen_store_20k_objects",
+        "Engine::open() steady-state reopen on 20,000-object v2 store (checkpointed)",
+        reopen_samples,
+        None,
+        serde_json::json!({
+            "objects": TOTAL_OBJECTS,
+            "resources": RESOURCE_COUNT,
+            "db_bytes": db_bytes,
+            "uncheckpointed_first_open_ms": (ms(uncheckpointed_took) * 100.0).round() / 100.0,
+        }),
+    );
+    println!(
+        "20,000-object Engine::open ({:.1} MiB SQLCipher DB): uncheckpointed {:.2} ms -> checkpointed p50 {:.2} ms ({:.1}x speedup)",
+        db_bytes as f64 / 1_048_576.0,
+        ms(uncheckpointed_took),
+        checkpointed_p50_ms,
+        ms(uncheckpointed_took) / checkpointed_p50_ms.max(0.01)
+    );
+
+    // 3. Combined hot query sweep against the 20,000-object store (`engine.queries_20k_objects`):
+    //    `workspaces` + `person_name` + `notifications` + `comments` + `audit_log` +
+    //    `workspace_attachments` + `missing_accounts`.
+    let query_engine = open_engine(&db_path, &db_key);
+    for _ in 0..2 {
+        assert_eq!(query_engine.workspaces().unwrap().len(), 1);
+        assert_eq!(
+            query_engine.person_name(acct_id).as_deref(),
+            Some("Alice Scale")
+        );
+        let _ = query_engine.notifications().unwrap();
+        assert_eq!(query_engine.comments(workspace, seed_doc).unwrap().len(), 1);
+        let _ = query_engine.audit_log(workspace).unwrap();
+        assert_eq!(
+            query_engine.workspace_attachments(workspace).unwrap().len(),
+            1
+        );
+        assert!(query_engine.missing_accounts(workspace).unwrap().is_empty());
+    }
+    let mut query_samples = Vec::with_capacity(15);
+    for _ in 0..15 {
+        let (_, took) = time(|| {
+            std::hint::black_box(query_engine.workspaces().unwrap());
+            std::hint::black_box(query_engine.person_name(acct_id));
+            std::hint::black_box(query_engine.notifications().unwrap());
+            std::hint::black_box(query_engine.comments(workspace, seed_doc).unwrap());
+            std::hint::black_box(query_engine.audit_log(workspace).unwrap());
+            std::hint::black_box(query_engine.workspace_attachments(workspace).unwrap());
+            std::hint::black_box(query_engine.missing_accounts(workspace).unwrap());
+        });
+        query_samples.push(took);
+    }
+    emit_metric(
+        "engine.queries_20k_objects",
+        "Hot query sweep (workspaces+names+notifications+comments+audit+attachments+missing_accounts) on 20k-object store",
+        query_samples,
+        None,
+        serde_json::json!({
+            "objects": TOTAL_OBJECTS,
+            "resources": RESOURCE_COUNT,
+        }),
+    );
+}

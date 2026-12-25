@@ -57,24 +57,36 @@ impl GuestEngine {
         let text = document::load(connection, self.workspace, resource, &self.certificate_hash)?;
         let mut events: Vec<(AnyCommentEvent, bool)> = Vec::new();
         let (kind, id) = Scope::Workspace(self.workspace).key();
-        let mut statement = connection.prepare(
-            "SELECT object FROM objects
-             WHERE scope_kind = ?1 AND scope_id = ?2 AND status = ?3
-               AND object_type IN (?4, ?5)
-             ORDER BY position, part",
+        let mut statement = connection.prepare_cached(
+            "SELECT position, part, object FROM objects
+             WHERE scope_kind = ?1 AND scope_id = ?2 AND resource = ?3
+               AND object_type IN (?4, ?5) AND status = ?6",
         )?;
         let rows = statement.query_map(
             params![
                 kind,
-                id.to_vec(),
-                Status::Accepted as i64,
+                id.as_slice(),
+                resource.0.as_slice(),
                 ObjectType::CommentEvent.value() as i64,
                 ObjectType::CommentEventV2.value() as i64,
+                Status::Accepted as i64,
             ],
-            |row| row.get::<_, Vec<u8>>(0),
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, Vec<u8>>(2)?,
+                ))
+            },
         )?;
+        let mut raw_events = Vec::new();
         for row in rows {
-            let Ok(object) = decode::<Object>(&row?) else {
+            let (pos, part, bytes) = row?;
+            raw_events.push((pos, part, bytes));
+        }
+        raw_events.sort_by_key(|(pos, part, _)| (*pos, *part));
+        for (_, _, bytes) in raw_events {
+            let Ok(object) = decode::<Object>(&bytes) else {
                 continue;
             };
             match object.parse() {

@@ -181,7 +181,7 @@ impl Engine {
         workspace: Id,
     ) -> Result<Vec<WorkspaceAttachmentSummary>, Error> {
         let documents = self.documents(workspace)?;
-        let mut items = Vec::new();
+        let mut referenced = Vec::new();
         for doc in documents {
             if doc.kind == crate::document::KIND_FOLDER {
                 continue;
@@ -190,16 +190,29 @@ impl Engine {
                 continue;
             };
             for (path, attachment) in map {
-                let status = self.attachment_status(workspace, attachment).ok().flatten();
-                items.push(WorkspaceAttachmentSummary {
-                    resource: doc.resource,
-                    document_title: doc.title.clone(),
-                    attachment,
-                    path,
-                    chunks: status.map_or(0, |s| s.chunks),
-                    size: status.and_then(|s| s.size),
-                });
+                referenced.push((doc.resource, doc.title.clone(), path, attachment));
             }
+        }
+        if referenced.is_empty() {
+            return Ok(Vec::new());
+        }
+        // Load all manifests of `workspace` once up front via
+        // `objects_by_scope_type_pos` instead of scanning per attachment.
+        let manifests = self.workspace_manifest_chunk_counts(workspace)?;
+        let connection = self.store().connection();
+        let mut items = Vec::with_capacity(referenced.len());
+        for (resource, document_title, path, attachment) in referenced {
+            let status = manifests.get(&attachment).and_then(|&chunk_count| {
+                attachment_status_for(connection, workspace, attachment, chunk_count).ok()
+            });
+            items.push(WorkspaceAttachmentSummary {
+                resource,
+                document_title,
+                attachment,
+                path,
+                chunks: status.map_or(0, |s| s.chunks),
+                size: status.and_then(|s| s.size),
+            });
         }
         items.sort_by(|a, b| {
             b.size
@@ -209,6 +222,133 @@ impl Engine {
                 .then(a.path.cmp(&b.path))
         });
         Ok(items)
+    }
+
+    /// Resolves valid manifest chunk counts for all attachments in `workspace`
+    /// in a single indexed pass over `attachment_uploads`, `objects`, and `outbox`.
+    fn workspace_manifest_chunk_counts(
+        &self,
+        workspace: Id,
+    ) -> Result<std::collections::BTreeMap<Id, u32>, Error> {
+        let mut counts = std::collections::BTreeMap::new();
+        let Ok((_, own_certificate, _, _)) = self.identity() else {
+            return Ok(counts);
+        };
+        let connection = self.store().connection();
+        let view = self.workspace(&workspace);
+        let max_chunks = self.max_attachment_chunks();
+
+        let valid_chunks = |manifest: &AnyAttachmentManifest| -> Option<u32> {
+            let count = manifest.chunk_count();
+            if count > max_chunks {
+                return None;
+            }
+            if manifest.signer_certificate() == own_certificate {
+                return Some(count);
+            }
+            let view = view?;
+            let has_signer = match manifest {
+                AnyAttachmentManifest::V1(m) => view.frozen_legacy_v1().is_some_and(|legacy| {
+                    Context::new(legacy.log(), legacy.directory())
+                        .signer(&m.tbs.header.signer)
+                        .is_ok()
+                }),
+                AnyAttachmentManifest::V2(m) => {
+                    view.signer_public_key_v2(&m.tbs.header.signer).is_some()
+                }
+            };
+            has_signer.then_some(count)
+        };
+
+        // 1. Local pending uploads take first precedence (matching `find_manifest_in`).
+        {
+            let mut stmt = connection.prepare_cached(
+                "SELECT attachment, manifest FROM attachment_uploads WHERE workspace = ?1",
+            )?;
+            let rows = stmt.query_map([workspace.0.as_slice()], |row| {
+                Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Vec<u8>>(1)?))
+            })?;
+            for row in rows {
+                let (raw_att, raw_manifest) = row?;
+                if let (Ok(arr), Ok(manifest)) = (
+                    <[u8; 16]>::try_from(raw_att.as_slice()),
+                    parse_stored_upload_manifest(&raw_manifest),
+                ) && manifest.chunk_count() <= max_chunks
+                {
+                    counts.insert(Id(arr), manifest.chunk_count());
+                }
+            }
+        }
+
+        // 2. Accepted manifests in `objects` via `objects_by_scope_type_pos`,
+        //    sorted by position so the earliest accepted manifest wins.
+        {
+            let mut stmt = connection.prepare_cached(
+                "SELECT position, part, object FROM objects
+                 WHERE scope_kind = 1 AND scope_id = ?1
+                   AND object_type IN (?2, ?3) AND status = ?4",
+            )?;
+            let rows = stmt.query_map(
+                params![
+                    workspace.0.as_slice(),
+                    refmd_protocol::sync::ObjectType::AttachmentManifest.value() as i64,
+                    refmd_protocol::sync::ObjectType::AttachmentManifestV2.value() as i64,
+                    crate::engine::Status::Accepted as i64,
+                ],
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, Vec<u8>>(2)?,
+                    ))
+                },
+            )?;
+            let mut raw_rows = Vec::new();
+            for row in rows {
+                raw_rows.push(row?);
+            }
+            raw_rows.sort_by_key(|(pos, part, _)| (*pos, *part));
+            for (_, _, bytes) in raw_rows {
+                let parsed = match decode::<Object>(&bytes).and_then(|o| o.parse()) {
+                    Ok(AnyObject::AttachmentManifest(m)) => {
+                        Some((m.tbs.attachment, AnyAttachmentManifest::V1(m)))
+                    }
+                    Ok(AnyObject::AttachmentManifestV2(m)) => {
+                        Some((m.tbs.attachment, AnyAttachmentManifest::V2(m)))
+                    }
+                    _ => None,
+                };
+                if let Some((att, manifest)) = parsed
+                    && !counts.contains_key(&att)
+                    && let Some(c) = valid_chunks(&manifest)
+                {
+                    counts.insert(att, c);
+                }
+            }
+        }
+
+        // 3. Queued manifests in `outbox`.
+        for queued in outbox::pending(connection, Scope::Workspace(workspace))? {
+            for object in &queued.submission.objects {
+                let parsed = match object.parse() {
+                    Ok(AnyObject::AttachmentManifest(m)) => {
+                        Some((m.tbs.attachment, AnyAttachmentManifest::V1(m)))
+                    }
+                    Ok(AnyObject::AttachmentManifestV2(m)) => {
+                        Some((m.tbs.attachment, AnyAttachmentManifest::V2(m)))
+                    }
+                    _ => None,
+                };
+                if let Some((att, manifest)) = parsed
+                    && !counts.contains_key(&att)
+                    && let Some(c) = valid_chunks(&manifest)
+                {
+                    counts.insert(att, c);
+                }
+            }
+        }
+
+        Ok(counts)
     }
 
     /// Detaches `attachment` from `resource`'s collaborative attachment map and
@@ -834,21 +974,33 @@ pub(crate) fn find_manifest_in(
     }
     let mut found: Option<AnyAttachmentManifest> = None;
     {
-        let mut statement = connection.prepare(
-            "SELECT object FROM objects WHERE scope_kind = 1 AND scope_id = ?1
-             AND object_type IN (?2, ?3) AND status = ?4 ORDER BY position",
+        let mut statement = connection.prepare_cached(
+            "SELECT position, part, object FROM objects
+             WHERE scope_kind = 1 AND scope_id = ?1
+               AND object_type IN (?2, ?3) AND status = ?4",
         )?;
         let rows = statement.query_map(
             params![
-                workspace.0.to_vec(),
+                workspace.0.as_slice(),
                 refmd_protocol::sync::ObjectType::AttachmentManifest.value() as i64,
                 refmd_protocol::sync::ObjectType::AttachmentManifestV2.value() as i64,
                 crate::engine::Status::Accepted as i64,
             ],
-            |row| row.get::<_, Vec<u8>>(0),
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, Vec<u8>>(2)?,
+                ))
+            },
         )?;
+        let mut raw_rows = Vec::new();
         for row in rows {
-            match decode::<Object>(&row?).and_then(|object| object.parse()) {
+            raw_rows.push(row?);
+        }
+        raw_rows.sort_by_key(|(pos, part, _)| (*pos, *part));
+        for (_, _, bytes) in raw_rows {
+            match decode::<Object>(&bytes).and_then(|object| object.parse()) {
                 Ok(AnyObject::AttachmentManifest(manifest))
                     if manifest.tbs.attachment == attachment =>
                 {

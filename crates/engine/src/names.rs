@@ -40,11 +40,13 @@ pub struct AttestedAddress {
 }
 
 /// Member names opened from the stored objects: every attested address
-/// and published name, opened once for a state of the database.
+/// and published name, cached across non-name mutations via `Engine::name_generation`.
 #[derive(Default)]
 pub struct NameCache {
-    /// The connection's count of changes when the names were opened.
-    changes: Option<u64>,
+    /// `Engine::name_generation` when the names were last opened.
+    generation: Option<u64>,
+    #[cfg(test)]
+    pub(crate) refreshes: u64,
     attested: std::collections::BTreeMap<Id, AttestedAddress>,
     names: std::collections::BTreeMap<Id, String>,
 }
@@ -135,7 +137,7 @@ impl Engine {
     /// Accepted objects of `object_type` of every workspace scope, with the
     /// workspace, in order.
     fn workspace_objects(&self, object_type: u16) -> Vec<(Id, AnyObject)> {
-        let Ok(mut statement) = self.store().connection().prepare(
+        let Ok(mut statement) = self.store().connection().prepare_cached(
             "SELECT scope_id, object FROM objects
              WHERE scope_kind = 1 AND object_type = ?1 AND status = ?2 ORDER BY position",
         ) else {
@@ -160,13 +162,15 @@ impl Engine {
             .collect()
     }
 
-    /// Opens every attested address and published name again if the
-    /// database changed since they were opened.
+    /// Opens every attested address and published name again when a name-bearing
+    /// object, authorization entry, account record, or workspace key changed.
     fn refresh_names(&self) {
-        let changes = self.store().connection().total_changes();
-        if self.names.borrow().changes == Some(changes) {
+        let generation = self.name_generation.get();
+        if self.names.borrow().generation == Some(generation) {
             return;
         }
+        #[cfg(test)]
+        let next_refreshes = self.names.borrow().refreshes + 1;
         let mut attested = std::collections::BTreeMap::new();
         for (workspace, object) in
             self.workspace_objects(refmd_protocol::sync::ObjectType::AuthorizationEntry.value())
@@ -294,7 +298,9 @@ impl Engine {
             })
             .collect();
         *self.names.borrow_mut() = NameCache {
-            changes: Some(changes),
+            generation: Some(generation),
+            #[cfg(test)]
+            refreshes: next_refreshes,
             attested,
             names,
         };
@@ -531,5 +537,50 @@ mod tests {
             .find(|device| device.this_device)
             .and_then(|device| device.name);
         assert_eq!(named.as_deref(), Some("Firefox on Android"));
+    }
+
+    #[test]
+    fn name_cache_stays_hot_across_document_edits_fts_indexing_and_settings() {
+        use crate::document::KIND_MARKDOWN;
+
+        let mut server = LocalServer::default();
+        let mut alice = engine();
+        let a = alice.create_account(1).unwrap().account;
+        server.sync(&mut alice).unwrap();
+        let ws = alice.create_workspace("Team", 2).unwrap();
+        server.sync(&mut alice).unwrap();
+        alice.set_display_name("Alice", 3).unwrap();
+        server.sync(&mut alice).unwrap();
+
+        assert_eq!(alice.person_name(a).as_deref(), Some("Alice"));
+        let baseline_refreshes = alice.names.borrow().refreshes;
+        assert_eq!(baseline_refreshes, 1);
+
+        // Ordinary document creations, keystrokes, FTS indexing, and UI setting writes
+        // mutate SQLite (`total_changes()` grows) without touching member names.
+        let doc = alice
+            .create_document(ws, "Draft", KIND_MARKDOWN, None, 4)
+            .unwrap();
+        for step in 0..10u64 {
+            alice
+                .set_document_text(ws, doc, &format!("keystroke {step} #tag"), 10 + step)
+                .unwrap();
+        }
+        alice.index_documents().unwrap();
+        alice.set_ui_setting("theme", "dark", 30).unwrap();
+        server.sync(&mut alice).unwrap();
+
+        assert_eq!(alice.person_name(a).as_deref(), Some("Alice"));
+        assert_eq!(
+            alice.names.borrow().refreshes,
+            baseline_refreshes,
+            "NameCache must not thrash across document edits, FTS indexing, or settings"
+        );
+
+        // Publishing an updated profile MUST immediately invalidate and refresh NameCache.
+        alice.set_display_name("Alice Updated", 40).unwrap();
+        server.sync(&mut alice).unwrap();
+        assert_eq!(alice.person_name(a).as_deref(), Some("Alice Updated"));
+        assert_eq!(alice.names.borrow().refreshes, baseline_refreshes + 1);
     }
 }

@@ -38,6 +38,15 @@ impl Engine {
     /// is taken in; only a failure of the local store fails the batch, which
     /// then leaves nothing stored and the cursor where it was.
     pub fn ingest(&mut self, scope: Scope, batch: &ObjectBatch) -> Result<Changes, Error> {
+        self.ingest_with_checkpoint(scope, batch, true)
+    }
+
+    fn ingest_with_checkpoint(
+        &mut self,
+        scope: Scope,
+        batch: &ObjectBatch,
+        save_checkpoint: bool,
+    ) -> Result<Changes, Error> {
         let mut changes = self.in_batch(|engine| engine.take_in(scope, &batch.objects, true))?;
         changes.extend(std::mem::take(&mut self.acknowledged));
         // Once the scope has caught up, its latest state is the server's:
@@ -45,6 +54,9 @@ impl Engine {
         if batch.caught_up {
             let at = self.batch_clock;
             changes.extend(self.forget_lost(scope, at)?);
+        }
+        if save_checkpoint && let Scope::Workspace(workspace) = scope {
+            self.maybe_save_workspace_checkpoint_on_ingest(workspace, batch.caught_up)?;
         }
         Ok(changes)
     }
@@ -70,7 +82,7 @@ impl Engine {
         batch: &ObjectBatch,
         skipped: &[(u64, u16)],
     ) -> Result<(Changes, usize), Error> {
-        let changes = self.ingest(scope, batch)?;
+        let changes = self.ingest_with_checkpoint(scope, batch, skipped.is_empty())?;
         if let Some(last) = skipped.iter().map(|(position, _)| *position).max() {
             let (kind, id) = scope.key();
             let connection = self.store.connection();
@@ -88,6 +100,9 @@ impl Engine {
                 SKIPPED_OBJECTS,
                 Some(&(count + skipped.len() as u64).to_be_bytes()),
             )?;
+            if let Scope::Workspace(workspace) = scope {
+                self.maybe_save_workspace_checkpoint_on_ingest(workspace, batch.caught_up)?;
+            }
         }
         Ok((changes, skipped.len()))
     }
@@ -304,6 +319,7 @@ impl Engine {
         }
         store_record(self.store.connection(), record)?;
         self.unblocked += 1;
+        self.bump_name_generation();
         if let Some(log) = self.accounts.get(&account).cloned() {
             for view in self.workspaces.values_mut() {
                 view.update_account(log.clone());
@@ -390,6 +406,19 @@ impl Engine {
         }
         if object.object_type.changes_view() {
             self.unblocked += 1;
+        }
+        if matches!(
+            object.object_type,
+            refmd_protocol::sync::ObjectType::AuthorizationEntry
+                | refmd_protocol::sync::ObjectType::AuthorizationEntryV2
+                | refmd_protocol::sync::ObjectType::MemberProfile
+                | refmd_protocol::sync::ObjectType::MemberProfileV2
+                | refmd_protocol::sync::ObjectType::GuestProfile
+                | refmd_protocol::sync::ObjectType::GuestProfileV2
+                | refmd_protocol::sync::ObjectType::WorkspaceKeyDelivery
+                | refmd_protocol::sync::ObjectType::WorkspaceKeyDeliveryV2
+        ) {
+            self.bump_name_generation();
         }
         // Reading the content fails only for this object, unless the local
         // store fails.
@@ -651,6 +680,7 @@ impl Engine {
                 ],
             )?;
             if inserted > 0 {
+                self.bump_name_generation();
                 self.recover_earlier_epochs(workspace, context.epoch, &workspace_key)?;
             }
             return Ok(inserted > 0);

@@ -126,23 +126,44 @@ pub(crate) fn emit_scalar(
     );
 }
 
-pub(crate) fn sqlite_plan_has_scan(connection: &rusqlite::Connection, sql: &str) -> (bool, String) {
+/// Audits `EXPLAIN QUERY PLAN` for `sql`, returning `(has_bad_plan, joined_plan)`.
+///
+/// Flags a bad plan whenever:
+/// 1. `EXPLAIN QUERY PLAN` fails or produces no plan rows,
+/// 2. Any step performs a full table or full-index `SCAN ` (excluding 1-row CTE
+///    co-routine steps `SCAN CONSTANT ROW` / `SCAN ws`),
+/// 3. Any step allocates a temporary sort/group structure (`USE TEMP B-TREE`), or
+/// 4. Any expected index name or bound column predicate in `required_bindings`
+///    (such as `"object_type="`, `"resource="`, `"kind="`, `"title="`) is absent
+///    from the `SEARCH` steps (catching prefix-only PK range scans!).
+pub(crate) fn sqlite_plan_has_scan(
+    connection: &rusqlite::Connection,
+    sql: &str,
+    required_bindings: &[&str],
+) -> (bool, String) {
     let explain = format!("EXPLAIN QUERY PLAN {sql}");
     let Ok(mut stmt) = connection.prepare(&explain) else {
-        return (false, "prepare_error".into());
+        return (true, "prepare_error".into());
     };
     let rows: Vec<String> = stmt
         .query_map([], |row| row.get::<_, String>(3))
         .ok()
         .map(|it| it.filter_map(Result::ok).collect())
         .unwrap_or_default();
+    if rows.is_empty() {
+        return (true, "empty_plan".into());
+    }
     let joined = rows.join(" | ");
     let has_full_scan = rows.iter().any(|detail| {
-        detail.starts_with("SCAN ")
-            && !detail.contains("USING COVERING INDEX")
-            && !detail.contains("USING INDEX")
+        detail.starts_with("SCAN ") && detail != "SCAN CONSTANT ROW" && detail != "SCAN ws"
     });
-    (has_full_scan, joined)
+    let has_temp_btree = rows.iter().any(|detail| detail.contains("USE TEMP B-TREE"));
+    let missing_binding = required_bindings.iter().any(|req| {
+        !rows
+            .iter()
+            .any(|detail| detail.contains("SEARCH ") && detail.contains(req))
+    });
+    (has_full_scan || has_temp_btree || missing_binding, joined)
 }
 
 pub(crate) fn read_peak_rss_bytes() -> Option<u64> {

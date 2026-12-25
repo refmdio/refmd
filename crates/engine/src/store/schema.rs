@@ -84,7 +84,11 @@ CREATE TABLE objects (
     PRIMARY KEY (scope_kind, scope_id, position, part)
 ) STRICT;
 
-CREATE INDEX objects_by_resource ON objects (scope_id, resource) WHERE resource IS NOT NULL;
+CREATE INDEX objects_by_scope_type_pos ON objects (scope_kind, scope_id, object_type, status, position, part);
+CREATE INDEX objects_by_scope_type_pos_all ON objects (scope_kind, scope_id, object_type, position, part);
+CREATE INDEX objects_by_kind_type_pos ON objects (scope_kind, object_type, status, position);
+CREATE INDEX objects_by_resource_pos ON objects (scope_kind, scope_id, resource, position, part) WHERE resource IS NOT NULL;
+CREATE INDEX objects_by_resource_type_pos ON objects (scope_kind, scope_id, resource, object_type, status, position, part) WHERE resource IS NOT NULL;
 CREATE INDEX objects_unread ON objects (scope_id, position) WHERE unread = 1;
 CREATE INDEX objects_pending ON objects (scope_kind, scope_id, position) WHERE status = 0;
 
@@ -134,6 +138,8 @@ CREATE TABLE documents (
     PRIMARY KEY (workspace, resource)
 ) STRICT;
 
+CREATE INDEX documents_by_kind_title ON documents (workspace, kind, title, resource);
+
 CREATE TABLE document_states (
     workspace BLOB NOT NULL,
     resource BLOB NOT NULL,
@@ -180,6 +186,8 @@ CREATE TABLE attachment_chunks (
     PRIMARY KEY (workspace, attachment, chunk)
 ) STRICT;
 
+CREATE INDEX attachment_chunks_pending ON attachment_chunks (workspace, attachment) WHERE uploaded = 0;
+
 -- Attachments whose chunks wait to be uploaded before their manifest is
 -- submitted (sync, section 12).
 CREATE TABLE attachment_uploads (
@@ -199,6 +207,8 @@ CREATE TABLE opened_notifications (
     sender BLOB,
     stored_at INTEGER NOT NULL
 ) STRICT;
+
+CREATE INDEX opened_notifications_by_ws_stored ON opened_notifications (workspace, stored_at DESC);
 
 ";
 
@@ -273,12 +283,40 @@ CREATE TABLE IF NOT EXISTS document_query_cache (
 ) STRICT;
 ";
 
+/// Verified binary checkpoints of [`refmd_protocol::federation::FederatedWorkspaceView`]
+/// keyed by workspace ID and the gap-free `cursors.position` they cover, so
+/// `Engine::open` restores workspace views in O(1) without scanning `objects`.
+pub(crate) const WORKSPACE_CHECKPOINTS_SQL: &str = "
+CREATE TABLE IF NOT EXISTS workspace_checkpoints (
+    workspace BLOB PRIMARY KEY,
+    position INTEGER NOT NULL,
+    checkpoint BLOB NOT NULL
+) STRICT;
+";
+
+/// Indexes added in place on existing `SCHEMA_VERSION` stores so type-filtered,
+/// resource-filtered, notification-pruning, attachment-upload, and plugin-data
+/// queries run in O(log N) with zero full table scans or temp B-tree sorts.
+const QUERY_ACCELERATION_INDEXES_SQL: &str = "
+DROP INDEX IF EXISTS objects_by_resource;
+CREATE INDEX IF NOT EXISTS objects_by_scope_type_pos ON objects (scope_kind, scope_id, object_type, status, position, part);
+CREATE INDEX IF NOT EXISTS objects_by_scope_type_pos_all ON objects (scope_kind, scope_id, object_type, position, part);
+CREATE INDEX IF NOT EXISTS objects_by_kind_type_pos ON objects (scope_kind, object_type, status, position);
+CREATE INDEX IF NOT EXISTS objects_by_resource_pos ON objects (scope_kind, scope_id, resource, position, part) WHERE resource IS NOT NULL;
+CREATE INDEX IF NOT EXISTS objects_by_resource_type_pos ON objects (scope_kind, scope_id, resource, object_type, status, position, part) WHERE resource IS NOT NULL;
+CREATE INDEX IF NOT EXISTS opened_notifications_by_ws_stored ON opened_notifications (workspace, stored_at DESC);
+CREATE INDEX IF NOT EXISTS attachment_chunks_pending ON attachment_chunks (workspace, attachment) WHERE uploaded = 0;
+CREATE INDEX IF NOT EXISTS documents_by_kind_title ON documents (workspace, kind, title, resource);
+";
+
 /// Ensures tables added to existing `SCHEMA_VERSION` stores exist, queueing
 /// a re-index if reference tables were freshly created.
 fn ensure_auxiliary_tables(connection: &Connection) -> rusqlite::Result<()> {
     connection.execute_batch(AUDIT_TABLES_SQL)?;
     connection.execute_batch(PLUGIN_DATA_CACHE_SQL)?;
     connection.execute_batch(DOCUMENT_QUERY_CACHE_SQL)?;
+    connection.execute_batch(WORKSPACE_CHECKPOINTS_SQL)?;
+    connection.execute_batch(QUERY_ACCELERATION_INDEXES_SQL)?;
     let has_is_control: bool = connection.query_row(
         "SELECT count(*) > 0 FROM pragma_table_info('outbox') WHERE name = 'is_control'",
         [],
@@ -367,6 +405,7 @@ pub(super) fn prepare(connection: &mut Connection) -> Result<(), StoreError> {
             transaction.execute_batch(AUDIT_TABLES_SQL)?;
             transaction.execute_batch(PLUGIN_DATA_CACHE_SQL)?;
             transaction.execute_batch(DOCUMENT_QUERY_CACHE_SQL)?;
+            transaction.execute_batch(WORKSPACE_CHECKPOINTS_SQL)?;
             transaction.execute_batch(V2_FEDERATION_TABLES_SQL)?;
             transaction.execute(
                 "INSERT OR REPLACE INTO settings (name, value) VALUES ('inline_tags_indexed_v1', X'01')",

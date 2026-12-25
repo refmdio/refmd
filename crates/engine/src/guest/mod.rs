@@ -196,7 +196,8 @@ impl GuestEngine {
         Ok(guest)
     }
 
-    /// Replays the account records and accepted objects held.
+    /// Replays the account records, verified checkpoint (when present), and
+    /// delta accepted objects held.
     fn load(&mut self) -> Result<(), Error> {
         let mut records: BTreeMap<Id, Vec<AccountRecord>> = BTreeMap::new();
         {
@@ -210,26 +211,148 @@ impl GuestEngine {
                 records.entry(record.tbs.account).or_default().push(record);
             }
         }
-        let accepted = self.objects_with_status(Status::Accepted, None)?;
         // The records and objects were verified before they were stored, and
         // the encrypted store authenticates them, so their signatures are not
         // verified again; every other check is.
-        refmd_protocol::wire::ops::replay_verified(|| {
+        let mut replayed = 0usize;
+        refmd_protocol::wire::ops::replay_verified(|| -> Result<(), Error> {
             for (account, records) in records {
                 if let Ok(log) = AccountLog::verify(&records) {
                     self.accounts.insert(account, log);
                 }
             }
-            for (_, object) in &accepted {
-                self.admit(object);
+            let fresh_accounts: Vec<AccountLog> = self.accounts.values().cloned().collect();
+            let cp_row: Option<(i64, Vec<u8>)> = self
+                .store
+                .connection()
+                .query_row(
+                    "SELECT position, checkpoint FROM workspace_checkpoints WHERE workspace = ?1",
+                    [self.workspace.0.as_slice()],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+            let mut replay_after: Option<i64> = None;
+            if let Some((cp_pos, cp_bytes)) = cp_row {
+                match crate::engine::bootstrap::try_restore_workspace_checkpoint(
+                    self.store.connection(),
+                    self.workspace,
+                    cp_pos,
+                    &cp_bytes,
+                    &fresh_accounts,
+                )? {
+                    Some(view) => {
+                        self.view = Some(view.for_guest());
+                        replay_after = Some(cp_pos);
+                    }
+                    None => {
+                        self.store.connection().execute(
+                            "DELETE FROM workspace_checkpoints WHERE workspace = ?1",
+                            [self.workspace.0.as_slice()],
+                        )?;
+                    }
+                }
             }
-        });
+            let delta_estimate = crate::engine::bootstrap::count_workspace_index_rows_after(
+                self.store.connection(),
+                self.workspace,
+                replay_after,
+            )?;
+            if delta_estimate > 0 {
+                let delta_objects = self.accepted_objects_after(replay_after)?;
+                for object in &delta_objects {
+                    self.admit(object);
+                    replayed += 1;
+                }
+            }
+            Ok(())
+        })?;
+        if let Some(view) = self.view.as_mut() {
+            let mut stmt = self.store.connection().prepare(
+                "SELECT resource, key_id FROM resource_keys_v2 WHERE workspace = ?1 AND poisoned = 1",
+            )?;
+            let poisoned: Vec<(Vec<u8>, Vec<u8>)> = stmt
+                .query_map([self.workspace.0.as_slice()], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })?
+                .filter_map(Result::ok)
+                .collect();
+            drop(stmt);
+            for (res_bytes, kid_bytes) in poisoned {
+                if let (Ok(res), Ok(kid)) = (
+                    <[u8; 16]>::try_from(res_bytes.as_slice()).map(Id),
+                    <[u8; 48]>::try_from(kid_bytes.as_slice()).map(Hash),
+                ) {
+                    view.mark_resource_key_poisoned(&res, kid);
+                }
+            }
+        }
+        if replayed >= crate::engine::bootstrap::AUTO_CHECKPOINT_REPLAY_THRESHOLD {
+            self.maybe_save_checkpoint(None)?;
+        }
         self.receive_keys()?;
         Ok(())
     }
 
+    fn accepted_objects_after(&self, after_pos: Option<i64>) -> Result<Vec<Object>, Error> {
+        let (kind, id) = Scope::Workspace(self.workspace).key();
+        let connection = self.store.connection();
+        let mut objects = Vec::new();
+        match after_pos {
+            Some(cp_pos) => {
+                let mut stmt = connection.prepare(
+                    "SELECT object FROM objects
+                     WHERE scope_kind = ?1 AND scope_id = ?2 AND status = ?3 AND position > ?4
+                     ORDER BY position, part",
+                )?;
+                let rows = stmt.query_map(
+                    params![kind, id.as_slice(), Status::Accepted as i64, cp_pos],
+                    |row| row.get::<_, Vec<u8>>(0),
+                )?;
+                for row in rows {
+                    if let Ok(object) = decode(&row?) {
+                        objects.push(object);
+                    }
+                }
+            }
+            None => {
+                let mut stmt = connection.prepare(
+                    "SELECT object FROM objects
+                     WHERE scope_kind = ?1 AND scope_id = ?2 AND status = ?3
+                     ORDER BY position, part",
+                )?;
+                let rows = stmt.query_map(
+                    params![kind, id.as_slice(), Status::Accepted as i64],
+                    |row| row.get::<_, Vec<u8>>(0),
+                )?;
+                for row in rows {
+                    if let Ok(object) = decode(&row?) {
+                        objects.push(object);
+                    }
+                }
+            }
+        }
+        Ok(objects)
+    }
+
+    pub(super) fn maybe_save_checkpoint(&self, min_advance: Option<i64>) -> Result<bool, Error> {
+        let Some(view) = &self.view else {
+            return Ok(false);
+        };
+        crate::engine::bootstrap::maybe_save_workspace_checkpoint_in(
+            self.store.connection(),
+            self.workspace,
+            view,
+            min_advance,
+        )
+    }
+
     pub fn store(&self) -> &Store {
         &self.store
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn store_mut(&mut self) -> &mut Store {
+        &mut self.store
     }
 
     pub fn workspace(&self) -> Id {
@@ -344,22 +467,43 @@ impl GuestEngine {
         // The first value is the row identifier: excerpts of one key batch
         // share a position.
         let (kind, id) = Scope::Workspace(self.workspace).key();
-        let mut statement = self.store.connection().prepare(
-            "SELECT rowid, object FROM objects
-             WHERE scope_kind = ?1 AND scope_id = ?2 AND status = ?3
-               AND (?4 IS NULL OR object_type = ?4)
-             ORDER BY position, part",
-        )?;
-        let rows = statement.query_map(
-            params![kind, id.to_vec(), status as i64, object_type],
-            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?)),
-        )?;
+        let connection = self.store.connection();
         let mut objects = Vec::new();
-        for row in rows {
-            let (position, bytes) = row?;
-            // An object this client cannot read is skipped, not fatal.
-            if let Ok(object) = decode(&bytes) {
-                objects.push((position as u64, object));
+        match object_type {
+            Some(ty) => {
+                let mut statement = connection.prepare_cached(
+                    "SELECT rowid, object FROM objects
+                     WHERE scope_kind = ?1 AND scope_id = ?2 AND object_type = ?3 AND status = ?4
+                     ORDER BY position, part",
+                )?;
+                let rows = statement.query_map(
+                    params![kind, id.as_slice(), i64::from(ty), status as i64],
+                    |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?)),
+                )?;
+                for row in rows {
+                    let (position, bytes) = row?;
+                    // An object this client cannot read is skipped, not fatal.
+                    if let Ok(object) = decode(&bytes) {
+                        objects.push((position as u64, object));
+                    }
+                }
+            }
+            None => {
+                let mut statement = connection.prepare_cached(
+                    "SELECT rowid, object FROM objects
+                     WHERE scope_kind = ?1 AND scope_id = ?2 AND status = ?3
+                     ORDER BY position, part",
+                )?;
+                let rows = statement
+                    .query_map(params![kind, id.as_slice(), status as i64], |row| {
+                        Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?))
+                    })?;
+                for row in rows {
+                    let (position, bytes) = row?;
+                    if let Ok(object) = decode(&bytes) {
+                        objects.push((position as u64, object));
+                    }
+                }
             }
         }
         Ok(objects)
@@ -367,34 +511,40 @@ impl GuestEngine {
 
     fn content_objects(&self, resource: Id) -> Result<Vec<(u64, Object)>, Error> {
         let (kind, id) = Scope::Workspace(self.workspace).key();
-        let mut statement = self.store.connection().prepare(
-            "SELECT position, object FROM objects
-             WHERE scope_kind = ?1 AND scope_id = ?2 AND status = ?3 AND resource = ?4
-               AND object_type IN (?5, ?6, ?7, ?8)
-             ORDER BY position, part",
+        let mut statement = self.store.connection().prepare_cached(
+            "SELECT position, part, object FROM objects
+             WHERE scope_kind = ?1 AND scope_id = ?2 AND resource = ?4
+               AND object_type IN (?5, ?6, ?7, ?8) AND status = ?3",
         )?;
         let rows = statement.query_map(
             params![
                 kind,
-                id.to_vec(),
+                id.as_slice(),
                 Status::Accepted as i64,
-                resource.0.to_vec(),
+                resource.0.as_slice(),
                 UPDATE_BATCH,
                 SNAPSHOT,
                 UPDATE_BATCH_V2,
                 SNAPSHOT_V2,
             ],
-            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?)),
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, Vec<u8>>(2)?,
+                ))
+            },
         )?;
-        let mut objects = Vec::new();
+        let mut keyed = Vec::new();
         for row in rows {
-            let (position, bytes) = row?;
+            let (position, part, bytes) = row?;
             // An object this client cannot read is skipped, not fatal.
             if let Ok(object) = decode(&bytes) {
-                objects.push((position as u64, object));
+                keyed.push(((position, part), (position as u64, object)));
             }
         }
-        Ok(objects)
+        keyed.sort_by_key(|(key, _)| *key);
+        Ok(keyed.into_iter().map(|(_, item)| item).collect())
     }
 
     /// Adds a record of an account log of the workspace's principals.
@@ -466,6 +616,7 @@ impl GuestEngine {
     pub fn retry_pending(&mut self) -> Result<Changes, Error> {
         let (kind, id) = Scope::Workspace(self.workspace).key();
         let mut changes = Changes::default();
+        let mut resolved_pending = 0usize;
         loop {
             let pending = self.objects_with_status(Status::Pending, None)?;
             let mut updates = Vec::new();
@@ -478,6 +629,7 @@ impl GuestEngine {
             if updates.is_empty() {
                 break;
             }
+            resolved_pending += updates.len();
             self.store.transaction(|transaction| -> Result<(), Error> {
                 let mut stmt = transaction.prepare_cached(
                     "UPDATE objects SET status = ?1 WHERE scope_kind = ?2 AND scope_id = ?3 AND rowid = ?4",
@@ -487,6 +639,9 @@ impl GuestEngine {
                 }
                 Ok(())
             })?;
+        }
+        if resolved_pending > 0 {
+            self.maybe_save_checkpoint(None)?;
         }
         changes.extend(self.receive_keys()?);
         Ok(changes)

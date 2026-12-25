@@ -3,12 +3,16 @@
 //! bounds, account lookup and invitations (section 11.3), and attachment
 //! chunks (section 12).
 
+use std::cell::Cell;
+use std::rc::Rc;
+
+use gloo_timers::callback::Timeout;
 use js_sys::Reflect;
 use refmd_protocol::sync::ObjectBatch;
 use refmd_protocol::wire::Id;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
-use web_sys::{Request, RequestCredentials, RequestInit, Response};
+use web_sys::{AbortController, Request, RequestCredentials, RequestInit, Response};
 use zeroize::Zeroizing;
 
 use super::keys::describe;
@@ -136,6 +140,10 @@ impl Reply {
     }
 }
 
+/// Timeout (ms) applied to socket-token requests so a blackholed or captive
+/// network on page reload falls back promptly to local-first offline startup.
+pub const SOCKET_TOKEN_TIMEOUT_MS: u32 = 4_000;
+
 /// Sends a request to the page's origin with its session cookie. A 401 or
 /// 403 answer means the session has ended.
 pub async fn request(
@@ -143,7 +151,21 @@ pub async fn request(
     path_and_query: &str,
     body: Option<(&str, &[u8])>,
 ) -> Result<Reply, TokenError> {
-    let reply = send(method, path_and_query, body).await?;
+    request_with_timeout(method, path_and_query, body, None).await
+}
+
+/// Sends a request to the page's origin with its session cookie and an optional
+/// `AbortController` deadline in milliseconds. If the deadline expires before
+/// the response body completes, the fetch is aborted and mapped to
+/// `TokenError::Network("request timed out")`.
+pub async fn request_with_timeout(
+    method: &str,
+    path_and_query: &str,
+    body: Option<(&str, &[u8])>,
+    timeout_ms: Option<u32>,
+) -> Result<Reply, TokenError> {
+    let reply =
+        send_with_bearer_and_timeout(method, path_and_query, None, body, timeout_ms).await?;
     if reply.status == 401 || reply.status == 403 {
         return Err(TokenError::SignedOut);
     }
@@ -156,7 +178,7 @@ async fn send(
     path_and_query: &str,
     body: Option<(&str, &[u8])>,
 ) -> Result<Reply, TokenError> {
-    send_with_bearer(method, path_and_query, None, body).await
+    send_with_bearer_and_timeout(method, path_and_query, None, body, None).await
 }
 
 /// Sends a request to the page's origin with an optional Bearer token.
@@ -166,12 +188,39 @@ async fn send_with_bearer(
     bearer: Option<&str>,
     body: Option<(&str, &[u8])>,
 ) -> Result<Reply, TokenError> {
+    send_with_bearer_and_timeout(method, path_and_query, bearer, body, None).await
+}
+
+/// Sends a request to the page's origin with an optional Bearer token and an
+/// optional `AbortController` timeout guard (cleaned up via `clearTimeout` on drop).
+async fn send_with_bearer_and_timeout(
+    method: &str,
+    path_and_query: &str,
+    bearer: Option<&str>,
+    body: Option<(&str, &[u8])>,
+    timeout_ms: Option<u32>,
+) -> Result<Reply, TokenError> {
     let init = RequestInit::new();
     init.set_method(method);
     init.set_credentials(RequestCredentials::SameOrigin);
     if let Some((_, bytes)) = body {
         init.set_body(&js_sys::Uint8Array::from(bytes).into());
     }
+    let timed_out = Rc::new(Cell::new(false));
+    let _timeout_guard = if let Some(ms) = timeout_ms {
+        let controller = AbortController::new()?;
+        init.set_signal(Some(&controller.signal()));
+        let flag = timed_out.clone();
+        Some(Timeout::new(
+            ms,
+            std::panic::AssertUnwindSafe(move || {
+                flag.set(true);
+                controller.abort();
+            }),
+        ))
+    } else {
+        None
+    };
     let url = format!("{}{path_and_query}", origin().map_err(TokenError::Network)?);
     let request = Request::new_with_str_and_init(&url, &init)?;
     request.headers().set("Accept", "application/json")?;
@@ -183,31 +232,58 @@ async fn send_with_bearer(
     if let Some((content_type, _)) = body {
         request.headers().set("Content-Type", content_type)?;
     }
-    let response = fetch(&request).await?;
+    let response = fetch(&request).await.map_err(|err| {
+        if timed_out.get() {
+            TokenError::Network("request timed out".into())
+        } else {
+            err
+        }
+    })?;
     let status = response.status();
-    let buffer = JsFuture::from(
-        response
-            .array_buffer()
-            .map_err(|_| TokenError::Server(status))?,
-    )
+    let buffer = JsFuture::from(response.array_buffer().map_err(|_| {
+        if timed_out.get() {
+            TokenError::Network("request timed out".into())
+        } else {
+            TokenError::Server(status)
+        }
+    })?)
     .await
-    .map_err(|_| TokenError::Server(status))?;
+    .map_err(|_| {
+        if timed_out.get() {
+            TokenError::Network("request timed out".into())
+        } else {
+            TokenError::Server(status)
+        }
+    })?;
     Ok(Reply {
         status,
         body: js_sys::Uint8Array::new(&buffer).to_vec(),
     })
 }
 
-/// Obtains a socket token with the session cookie of the page's origin.
+/// Obtains a socket token with the session cookie of the page's origin, bounded
+/// by [`SOCKET_TOKEN_TIMEOUT_MS`] so an unreachable or blackholed network never
+/// stalls startup or reconnect loops.
 ///
 /// Retries once after a brief delay on `SignedOut` (401/403) so an in-flight
 /// browser DBSC cookie refresh or rolling server restart does not spuriously
 /// sign out a live tab.
 pub async fn socket_token() -> Result<SocketToken, TokenError> {
-    let reply = match request("POST", "/api/socket-token", None).await {
+    socket_token_with_timeout(Some(SOCKET_TOKEN_TIMEOUT_MS)).await
+}
+
+/// Obtains a socket token during session startup with a 4,000 ms abort bound so
+/// offline or captive-portal reloads fall back cleanly to local OPFS data.
+pub async fn socket_token_for_startup() -> Result<SocketToken, TokenError> {
+    socket_token_with_timeout(Some(SOCKET_TOKEN_TIMEOUT_MS)).await
+}
+
+/// Obtains a socket token with an explicit optional timeout in milliseconds.
+pub async fn socket_token_with_timeout(timeout_ms: Option<u32>) -> Result<SocketToken, TokenError> {
+    let reply = match request_with_timeout("POST", "/api/socket-token", None, timeout_ms).await {
         Err(TokenError::SignedOut) => {
             gloo_timers::future::TimeoutFuture::new(500).await;
-            request("POST", "/api/socket-token", None).await?
+            request_with_timeout("POST", "/api/socket-token", None, timeout_ms).await?
         }
         other => other?,
     };

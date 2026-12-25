@@ -1,7 +1,7 @@
 //! The engine of one account on one server: verified logs, workspace views,
 //! keys, and the objects exchanged with the server.
 
-mod bootstrap;
+pub(crate) mod bootstrap;
 mod documents;
 mod ingest;
 
@@ -158,9 +158,11 @@ pub struct Engine {
     /// Changes of submissions the server acknowledged, reported with the
     /// next batch taken in (`acknowledge`).
     acknowledged: Changes,
-    /// Member names opened from the stored objects, for as long as the
-    /// database does not change (names.rs).
+    /// Member names opened from the stored objects, cached until a name-bearing
+    /// object, authorization entry, account record, or workspace key changes
+    /// (`name_generation`).
     pub(crate) names: std::cell::RefCell<crate::names::NameCache>,
+    pub(crate) name_generation: std::cell::Cell<u64>,
     batch_clock: Timestamp,
     /// Counts what can let a pending object be accepted: account records and
     /// authorization entries, key batches, link keys, and guest certificates
@@ -173,6 +175,13 @@ impl Engine {
     /// Opens the engine on a store, loading the verified account logs and
     /// workspace views it holds.
     pub fn open(store: Store) -> Result<Self, Error> {
+        Self::open_with_progress(store, |_| {})
+    }
+
+    /// Opens the engine on a store like [`Self::open`], reporting monotonic
+    /// startup progress (`0..=100`) to `on_progress` as account logs and any
+    /// uncheckpointed workspace objects are replayed.
+    pub fn open_with_progress(store: Store, on_progress: impl FnMut(u8)) -> Result<Self, Error> {
         let mut engine = Self {
             store,
             accounts: BTreeMap::new(),
@@ -185,6 +194,7 @@ impl Engine {
             batch_clock: 0,
             acknowledged: Changes::default(),
             names: Default::default(),
+            name_generation: std::cell::Cell::new(1),
             unblocked: 1,
             retried: BTreeMap::new(),
         };
@@ -194,21 +204,42 @@ impl Engine {
             Error::Protocol(_) => Error::Store(crate::store::StoreError::Incompatible),
             other => other,
         };
-        engine.load_verified().map_err(incompatible)?;
+        engine
+            .load_verified_with_progress(on_progress)
+            .map_err(incompatible)?;
         Ok(engine)
     }
 
-    /// Loads the account logs and workspace views from the records and
-    /// objects stored. Each was verified before it was stored, and the store
-    /// authenticates what it holds, so their signatures are not verified
-    /// again; every other check is.
+    /// Loads the account logs and workspace views from the records,
+    /// checkpoints, and delta objects stored. Each was verified before it was
+    /// stored, and the store authenticates what it holds, so their signatures
+    /// are not verified again; every other check is.
     fn load_verified(&mut self) -> Result<(), Error> {
+        self.load_verified_with_progress(|_| {})
+    }
+
+    fn load_verified_with_progress(
+        &mut self,
+        mut on_progress: impl FnMut(u8),
+    ) -> Result<(), Error> {
+        let mut last_percent: Option<u8> = None;
+        let mut emit = |pct: u8| {
+            let clamped = pct.min(100);
+            if last_percent.is_none_or(|prev| clamped > prev) {
+                last_percent = Some(clamped);
+                on_progress(clamped);
+            }
+        };
         self.accounts.clear();
         self.workspaces.clear();
+        self.bump_name_generation();
         refmd_protocol::wire::ops::replay_verified(|| {
             self.load_accounts()?;
-            self.load_workspaces()
-        })
+            emit(5);
+            self.load_workspaces_with_progress(&mut emit)
+        })?;
+        emit(100);
+        Ok(())
     }
 
     pub fn store(&self) -> &Store {
@@ -247,6 +278,13 @@ impl Engine {
             .map_or(0, u64::from_be_bytes))
     }
 
+    /// Invalidates [`NameCache`] after a name-bearing object, authorization
+    /// entry, account record, workspace key, or forgotten workspace changes.
+    pub(crate) fn bump_name_generation(&self) {
+        self.name_generation
+            .set(self.name_generation.get().wrapping_add(1));
+    }
+
     /// Drops what the engine keeps in memory of a workspace whose data was
     /// deleted.
     pub(crate) fn drop_workspace_view(&mut self, workspace: Id) {
@@ -258,6 +296,7 @@ impl Engine {
             .retain(|(in_workspace, _)| *in_workspace != workspace);
         self.healing_snapshots
             .retain(|(in_workspace, _)| *in_workspace != workspace);
+        self.bump_name_generation();
     }
 
     /// Evicts a purged document from any active batch write-back buffer and

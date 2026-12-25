@@ -1495,6 +1495,17 @@ pub(crate) fn forget(connection: &Connection, workspace: Id, resource: Id) -> ru
 /// At most `limit` documents are indexed, if a limit is given; returns how
 /// many were.
 pub fn index_pending(connection: &Connection, limit: Option<usize>) -> Result<usize, Error> {
+    index_pending_bounded(connection, limit, None)
+}
+
+/// Indexes up to `limit` pending documents and stops once cumulative indexed
+/// body bytes reach `max_body_bytes` (always indexing at least 1 document so
+/// oversized notes make guaranteed forward progress).
+pub(crate) fn index_pending_bounded(
+    connection: &Connection,
+    limit: Option<usize>,
+    max_body_bytes: Option<usize>,
+) -> Result<usize, Error> {
     let pending: Vec<(Vec<u8>, Vec<u8>)> = {
         let mut statement =
             connection.prepare("SELECT workspace, resource FROM search_pending LIMIT ?1")?;
@@ -1511,7 +1522,15 @@ pub fn index_pending(connection: &Connection, limit: Option<usize>) -> Result<us
         .is_autocommit()
         .then(|| connection.unchecked_transaction())
         .transpose()?;
+    let mut indexed_count = 0usize;
+    let mut cumulative_body_bytes = 0usize;
     for (workspace, resource) in &pending {
+        if indexed_count > 0
+            && let Some(budget) = max_body_bytes
+            && cumulative_body_bytes >= budget
+        {
+            break;
+        }
         let key = params![workspace, resource];
         let row: Option<Option<i64>> = connection
             .query_row(
@@ -1531,9 +1550,17 @@ pub fn index_pending(connection: &Connection, limit: Option<usize>) -> Result<us
             )
             && let Some(document) = load_stored(connection, Id(workspace_id), Id(resource_id), 0)?
         {
+            let body = document.body().to_string();
+            cumulative_body_bytes = cumulative_body_bytes.saturating_add(body.len());
             connection.execute(
                 "INSERT INTO search (title, body, tags, workspace, resource) VALUES (?1, ?2, ?5, ?3, ?4)",
-                params![document.title(), document.body().to_string(), workspace, resource, crate::references::tag_text(&document)],
+                params![
+                    document.title(),
+                    body,
+                    workspace,
+                    resource,
+                    crate::references::tag_text(&document)
+                ],
             )?;
             connection.execute(
                 "UPDATE documents SET search_rowid = ?3 WHERE workspace = ?1 AND resource = ?2",
@@ -1545,11 +1572,12 @@ pub fn index_pending(connection: &Connection, limit: Option<usize>) -> Result<us
             "DELETE FROM search_pending WHERE workspace = ?1 AND resource = ?2",
             key,
         )?;
+        indexed_count += 1;
     }
     if let Some(transaction) = transaction {
         transaction.commit()?;
     }
-    Ok(pending.len())
+    Ok(indexed_count)
 }
 
 /// Recovers earlier versions of resource keys from the chain that each

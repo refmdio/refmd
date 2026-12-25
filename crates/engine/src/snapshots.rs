@@ -435,11 +435,11 @@ impl Engine {
         ];
         let (batches, bytes): (u64, u64) = connection.query_row(
             "SELECT count(*), coalesce(sum(length(object)), 0)
-             FROM objects INDEXED BY objects_by_resource
+             FROM objects INDEXED BY objects_by_resource_type_pos
              WHERE scope_id = ?1 AND resource = ?2 AND scope_kind = 1
                AND object_type IN (?3, ?4) AND status = 1
                AND position > coalesce((SELECT max(position)
-                 FROM objects INDEXED BY objects_by_resource
+                 FROM objects INDEXED BY objects_by_resource_type_pos
                  WHERE scope_id = ?1 AND resource = ?2 AND scope_kind = 1
                    AND object_type IN (?5, ?6) AND status = 1), 0)",
             key,
@@ -533,7 +533,7 @@ impl Engine {
         let connection = self.store().connection();
         let mut statement = connection.prepare(
             "SELECT object_type, status, unread, object
-             FROM objects INDEXED BY objects_by_resource
+             FROM objects INDEXED BY objects_by_resource_type_pos
              WHERE scope_id = ?1 AND resource = ?2 AND scope_kind = 1
                AND object_type IN (?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         )?;

@@ -17,8 +17,8 @@ use web_sys::{DedicatedWorkerGlobalScope, MessageEvent};
 use super::http::{self, TokenError};
 use super::keys;
 use super::messages::{
-    self, Call, Document, Hit, Reply, Request, Start, Status, WorkerMessage, Workspace, decode_id,
-    encode_id,
+    self, Call, Document, Hit, OpeningStep, Reply, Request, Start, Status, WorkerMessage,
+    Workspace, decode_id, encode_id,
 };
 use super::session::{SessionEvent, WebSession};
 use super::{guest_worker, handlers, opfs, tabs};
@@ -264,6 +264,44 @@ fn key_name(account: &Id) -> String {
     encode_id(account)
 }
 
+/// Synchronously tears down the worker's SQLite connections, OPFS access
+/// handles, BroadcastChannels, and Web Lock before closing the worker scope.
+fn shutdown_worker() {
+    SESSION.with(|slot| {
+        if let Some(session) = slot.borrow_mut().take() {
+            if let Ok(mut engine) = session.engine().try_borrow_mut() {
+                engine.store_mut().close_for_shutdown();
+            }
+            session.stop();
+            drop(session);
+        }
+    });
+    guest_worker::shutdown();
+    opfs::pause();
+    CONNECTED_TABS.with(|tabs_map| {
+        for (_, conn) in tabs_map.borrow_mut().drain() {
+            tabs::close_channel(&conn.channel);
+        }
+    });
+    TAB_PRESENCE.with(|presence| presence.borrow_mut().clear());
+    tabs::close_bus();
+    tabs::release();
+    if let Ok(global) = scope() {
+        global.close();
+    }
+}
+
+/// Reports monotonic `Engine::open_with_progress` percentages to connected
+/// tabs while an uncheckpointed store is migrating or replaying.
+fn report_opening_progress(percent: u8) {
+    let (step, percent) = if percent < 100 {
+        (OpeningStep::LoadingWorkspaces, Some(percent))
+    } else {
+        (OpeningStep::OpeningNotes, Some(100))
+    };
+    post(&WorkerMessage::OpeningProgress { step, percent });
+}
+
 /// Starts answering requests. Call once, from the worker's entry point.
 pub fn start() -> Result<(), JsValue> {
     let global = scope()?;
@@ -271,11 +309,18 @@ pub fn start() -> Result<(), JsValue> {
         let Some(text) = event.data().as_string() else {
             return;
         };
-        if let Ok(ctrl) = serde_json::from_str::<ControlMessage>(&text)
-            && ctrl.control == "elect_leader"
-        {
-            spawn_local(run_leader_election());
-            return;
+        if let Ok(ctrl) = serde_json::from_str::<ControlMessage>(&text) {
+            match ctrl.control.as_str() {
+                "elect_leader" => {
+                    spawn_local(run_leader_election());
+                    return;
+                }
+                "shutdown" => {
+                    shutdown_worker();
+                    return;
+                }
+                _ => {}
+            }
         }
         let Ok(request) = serde_json::from_str::<Request>(&text) else {
             return;
@@ -770,7 +815,7 @@ async fn start_session(wait: bool) -> Result<Start, String> {
             };
             (last, preloaded)
         }),
-        http::socket_token(),
+        http::socket_token_for_startup(),
     )
     .await;
     opfs_res?;
@@ -821,12 +866,16 @@ async fn start_session(wait: bool) -> Result<Start, String> {
     let incompatible = || Start::Incompatible {
         account: encode_id(&account),
     };
+    post(&WorkerMessage::OpeningProgress {
+        step: OpeningStep::LoadingWorkspaces,
+        percent: None,
+    });
     let store = match Store::open(&PathBuf::from(path), &key) {
         Ok(store) => store,
         Err(StoreError::Incompatible) => return Ok(incompatible()),
         Err(error) => return Err(error.to_string()),
     };
-    let engine = match Engine::open(store) {
+    let engine = match Engine::open_with_progress(store, report_opening_progress) {
         Ok(engine) => engine,
         Err(Error::Store(StoreError::Incompatible)) => return Ok(incompatible()),
         Err(error) => return Err(engine_error(error)),
@@ -1199,6 +1248,7 @@ async fn remove_local_data(account: Id) -> Result<(), String> {
     {
         return Err("the account is open".to_owned());
     }
+    opfs::install().await?;
     delete_account_files(account).await
 }
 
@@ -1206,10 +1256,13 @@ async fn remove_local_data(account: Id) -> Result<(), String> {
 /// account (docs/storage.md, section 7).
 async fn sign_out() -> Result<(), String> {
     let Some(session) = SESSION.with(|session| session.borrow_mut().take()) else {
+        tabs::release();
         return Ok(());
     };
     let account = stop_session(session).await;
-    delete_account_files(account).await?;
+    let deleted = delete_account_files(account).await;
+    tabs::release();
+    deleted?;
     post(&WorkerMessage::Status {
         status: Status::SignedOut,
     });

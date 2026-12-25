@@ -865,30 +865,39 @@ impl Engine {
 
     /// The account-scope objects stored on this device, in order.
     pub(crate) fn account_objects(&self, account: Id) -> Result<Vec<StoredAccountObject>, Error> {
-        let mut statement = self.store().connection().prepare(
-            "SELECT stored_at, object FROM objects
+        let mut statement = self.store().connection().prepare_cached(
+            "SELECT position, stored_at, object FROM objects
              WHERE scope_kind = 0 AND scope_id = ?1
-               AND (object_type BETWEEN 2 AND 8 OR object_type = ?2)
-             ORDER BY position",
+               AND object_type IN (2, 3, 4, 5, 6, 7, 8, ?2)",
         )?;
         let rows = statement.query_map(
             params![
-                account.0.to_vec(),
+                account.0.as_slice(),
                 refmd_protocol::sync::ObjectType::ScopedKeysDeliveryV2.value() as i64,
             ],
-            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?)),
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, Vec<u8>>(2)?,
+                ))
+            },
         )?;
-        let mut objects = Vec::new();
+        let mut keyed = Vec::new();
         for row in rows {
-            let (stored, bytes) = row?;
+            let (position, stored, bytes) = row?;
             if let Ok(object) = decode::<Object>(&bytes).and_then(|object| object.parse()) {
-                objects.push(StoredAccountObject {
-                    stored: stored as u64,
-                    object,
-                });
+                keyed.push((
+                    position,
+                    StoredAccountObject {
+                        stored: stored as u64,
+                        object,
+                    },
+                ));
             }
         }
-        Ok(objects)
+        keyed.sort_by_key(|(pos, _)| *pos);
+        Ok(keyed.into_iter().map(|(_, item)| item).collect())
     }
 }
 

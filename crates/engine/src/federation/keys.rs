@@ -85,6 +85,7 @@ impl Engine {
              VALUES (?1, ?2, ?3, 0)",
             params![workspace.0.as_slice(), key_id.0.as_slice(), key.as_slice()],
         )?;
+        self.bump_name_generation();
         Ok(())
     }
 
@@ -130,6 +131,7 @@ impl Engine {
              ON CONFLICT (workspace, key_id) DO UPDATE SET poisoned = 1, key = X''",
             params![workspace.0.as_slice(), key_id.0.as_slice()],
         )?;
+        self.bump_name_generation();
         Ok(())
     }
 
@@ -161,7 +163,9 @@ impl Engine {
     }
 
     /// Quarantines a poisoned v2 resource key.
-    /// Upserts a tombstone row even if the key was not previously stored.
+    /// Upserts a tombstone row even if the key was not previously stored, and
+    /// immediately updates the in-memory workspace view so active key selection
+    /// and any subsequent checkpoint exclude it right away.
     pub fn mark_resource_key_poisoned(
         &mut self,
         workspace: Id,
@@ -178,6 +182,9 @@ impl Engine {
                 key_id.0.as_slice()
             ],
         )?;
+        if let Some(view) = self.workspace_mut(&workspace) {
+            view.mark_resource_key_poisoned(&resource, key_id);
+        }
         Ok(())
     }
 

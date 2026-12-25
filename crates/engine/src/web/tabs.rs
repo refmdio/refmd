@@ -5,6 +5,7 @@
 //! holder, over a broadcast channel, to release it.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 
 use js_sys::{Function, Object, Promise, Reflect};
 use wasm_bindgen::prelude::*;
@@ -24,8 +25,8 @@ pub const TAB_CHANNEL_PREFIX: &str = "refmd-store-tab:";
 pub const TAB_CLOSE_LOCK_PREFIX: &str = "refmd-tab-close:";
 
 thread_local! {
-    /// Resolves the promise that holds the lock.
-    static HELD: RefCell<Option<Function>> = const { RefCell::new(None) };
+    /// Resolves the promises that hold named Web Locks (`name -> release`).
+    static HELD: RefCell<HashMap<String, Function>> = RefCell::new(HashMap::new());
     static BUS: RefCell<Option<JsValue>> = const { RefCell::new(None) };
 }
 
@@ -39,9 +40,14 @@ fn locks() -> Result<JsValue, String> {
     Ok(locks)
 }
 
-/// Whether this worker holds the store.
+/// Whether this worker holds the account store's `"refmd-store"` Web Lock.
 pub fn held() -> bool {
-    HELD.with(|held| held.borrow().is_some())
+    held_named(NAME)
+}
+
+/// Whether this worker currently holds the named Web Lock `name`.
+pub fn held_named(name: &str) -> bool {
+    HELD.with(|held| held.borrow().contains_key(name))
 }
 
 /// Acquires the account store's exclusive Web Lock. If `wait` is false and
@@ -53,7 +59,7 @@ pub async fn acquire(wait: bool) -> Result<bool, String> {
 /// Acquires an exclusive Web Lock with `name`. If `wait` is false and another
 /// tab holds it, returns `false` at once.
 pub async fn acquire_named(name: &str, wait: bool) -> Result<bool, String> {
-    if held() {
+    if held_named(name) {
         return Ok(true);
     }
     let locks = locks()?;
@@ -71,13 +77,16 @@ pub async fn acquire_named(name: &str, wait: bool) -> Result<bool, String> {
         let promise = Promise::new(&mut |done, _| resolve = Some(done));
         (promise, resolve.expect("executor runs at once"))
     };
+    let owned_name = name.to_owned();
     let callback = Closure::once_into_js(move |lock: JsValue| -> JsValue {
         if lock.is_null() {
             let _ = granted_resolve.call1(&JsValue::NULL, &JsValue::FALSE);
             return JsValue::UNDEFINED;
         }
         let holder = Promise::new(&mut |release, _| {
-            HELD.with(|held| *held.borrow_mut() = Some(release));
+            HELD.with(|held| {
+                held.borrow_mut().insert(owned_name.clone(), release);
+            });
         });
         let _ = granted_resolve.call1(&JsValue::NULL, &JsValue::TRUE);
         holder.into()
@@ -96,9 +105,18 @@ pub async fn acquire_named(name: &str, wait: bool) -> Result<bool, String> {
     Ok(granted.as_bool() == Some(true))
 }
 
-/// Releases the held Web Lock, if any.
+/// Releases the named Web Lock `name`, if held by this worker.
+pub fn release_named(name: &str) {
+    if let Some(release) = HELD.with(|held| held.borrow_mut().remove(name)) {
+        let _ = release.call0(&JsValue::NULL);
+    }
+}
+
+/// Releases every Web Lock currently held by this worker.
 pub fn release() {
-    if let Some(release) = HELD.with(|held| held.borrow_mut().take()) {
+    let callbacks: Vec<Function> =
+        HELD.with(|held| held.borrow_mut().drain().map(|(_, f)| f).collect());
+    for release in callbacks {
         let _ = release.call0(&JsValue::NULL);
     }
 }
@@ -121,6 +139,13 @@ pub fn bus_channel() -> Result<JsValue, String> {
     let bus = open_channel(BUS_CHANNEL)?;
     BUS.with(|slot| *slot.borrow_mut() = Some(bus.clone()));
     Ok(bus)
+}
+
+/// Closes the shared multi-tab bus `BroadcastChannel`, if open.
+pub fn close_bus() {
+    if let Some(bus) = BUS.with(|bus| bus.borrow_mut().take()) {
+        close_channel(&bus);
+    }
 }
 
 /// Posts a string message to `channel`.

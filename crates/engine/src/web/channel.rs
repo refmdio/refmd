@@ -185,6 +185,10 @@ impl Client {
                         if batch.caught_up {
                             let _ = sender.unbounded_send((scope, ScopeEvent::CaughtUp));
                         }
+                        // Yield to the worker macrotask queue after each batch so
+                        // back-to-back catch-up WebSocket frames never starve
+                        // BroadcastChannel handshakes, `"shutdown"`, or UI RPCs.
+                        gloo_timers::future::TimeoutFuture::new(0).await;
                     }
                     // The local store failed and kept nothing of the batch;
                     // later batches would leave a gap, so the scope is

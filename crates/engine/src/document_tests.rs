@@ -210,3 +210,51 @@ fn search_supports_fzf_extended_syntax_paths_tags_and_fuzzy_bodies() {
     // Fuzzy subsequence inside body text on small vaults:
     assert_eq!(titles("znbr"), vec!["Sync Protocol"]);
 }
+
+#[test]
+fn byte_bounded_search_and_background_indexing_make_forward_progress_on_large_docs() {
+    let mut server = LocalServer::default();
+    let mut engine =
+        Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap()).unwrap();
+    engine.create_account(1).unwrap();
+    server.sync(&mut engine).unwrap();
+    let workspace = engine.create_workspace("LargeIndex", 2).unwrap();
+    server.sync(&mut engine).unwrap();
+
+    // Queue 3 x 150 KiB docs and 1 x 300 KiB doc (> 256 KiB slice budget).
+    let chunk_150k = "quartz ".repeat(22_000);
+    let chunk_300k = "zephyr ".repeat(44_000);
+    for i in 0..3 {
+        let d = engine
+            .create_document(workspace, &format!("Big {i}"), KIND_MARKDOWN, None, 3)
+            .unwrap();
+        engine
+            .set_document_text(workspace, d, &chunk_150k, 3)
+            .unwrap();
+    }
+    let huge = engine
+        .create_document(workspace, "Huge 300k", KIND_MARKDOWN, None, 3)
+        .unwrap();
+    engine
+        .set_document_text(workspace, huge, &chunk_300k, 3)
+        .unwrap();
+    assert_eq!(engine.index_pending_count().unwrap(), 4);
+
+    // Pre-search synchronous indexing stops after 1st 150 KiB doc (>= 128 KiB budget).
+    let _ = engine.search("quartz").unwrap();
+    assert_eq!(engine.index_pending_count().unwrap(), 3);
+
+    // Background slices bound cumulative body bytes to 256 KiB while always
+    // advancing by at least 1 doc (including the 300 KiB note) until 0 remain.
+    let mut slices = 0usize;
+    while engine.index_in_background().unwrap() {
+        slices += 1;
+        assert!(
+            slices <= 10,
+            "background indexing must always make forward progress"
+        );
+    }
+    assert_eq!(engine.index_pending_count().unwrap(), 0);
+    assert_eq!(engine.search("zephyr").unwrap().len(), 1);
+    assert_eq!(engine.search("quartz").unwrap().len(), 3);
+}

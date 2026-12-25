@@ -195,22 +195,34 @@ impl Engine {
         let mut deliveries_v1 = Vec::new();
         let mut deliveries_v2 = Vec::new();
         {
-            let mut statement = self.store().connection().prepare(
-                "SELECT object FROM objects WHERE scope_kind = 1 AND scope_id = ?1
-                 AND object_type IN (?2, ?3) AND status = ?4 ORDER BY position",
+            let mut statement = self.store().connection().prepare_cached(
+                "SELECT position, part, object FROM objects
+                 WHERE scope_kind = 1 AND scope_id = ?1
+                   AND object_type IN (?2, ?3) AND status = ?4",
             )?;
             let rows = statement.query_map(
                 params![
-                    workspace.0.to_vec(),
+                    workspace.0.as_slice(),
                     refmd_protocol::sync::ObjectType::WorkspaceKeyDelivery.value() as i64,
                     refmd_protocol::sync::ObjectType::WorkspaceKeyDeliveryV2.value() as i64,
                     crate::engine::Status::Accepted as i64,
                 ],
-                |row| row.get::<_, Vec<u8>>(0),
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, Vec<u8>>(2)?,
+                    ))
+                },
             )?;
+            let mut raw_rows = Vec::new();
             for row in rows {
+                raw_rows.push(row?);
+            }
+            raw_rows.sort_by_key(|(pos, part, _)| (*pos, *part));
+            for (_, _, bytes) in raw_rows {
                 if let Ok(object) =
-                    refmd_protocol::wire::decode::<refmd_protocol::sync::Object>(&row?)
+                    refmd_protocol::wire::decode::<refmd_protocol::sync::Object>(&bytes)
                 {
                     match object.parse() {
                         Ok(AnyObject::WorkspaceKeyDelivery(delivery)) => {
@@ -298,10 +310,13 @@ impl Engine {
             if check != Some(&expected) {
                 break;
             }
-            connection.execute(
+            let inserted = connection.execute(
                 "INSERT OR IGNORE INTO workspace_keys (workspace, epoch, key) VALUES (?1, ?2, ?3)",
                 params![workspace.0.to_vec(), (epoch - 1) as i64, earlier.to_vec()],
             )?;
+            if inserted > 0 {
+                self.bump_name_generation();
+            }
             current = Zeroizing::new(earlier);
             epoch -= 1;
         }

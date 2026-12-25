@@ -225,24 +225,33 @@ impl GuestEngine {
             return Ok(names);
         };
         let (kind, id) = Scope::Workspace(self.workspace).key();
-        let mut statement = self.store.connection().prepare(
-            "SELECT object FROM objects
-             WHERE scope_kind = ?1 AND scope_id = ?2 AND status = ?3
-               AND object_type IN (?4, ?5)
-             ORDER BY position, part",
+        let mut statement = self.store.connection().prepare_cached(
+            "SELECT position, part, object FROM objects
+             WHERE scope_kind = ?1 AND scope_id = ?2
+               AND object_type IN (?4, ?5) AND status = ?3",
         )?;
         let rows = statement.query_map(
             params![
                 kind,
-                id.to_vec(),
+                id.as_slice(),
                 Status::Accepted as i64,
                 ObjectType::GuestProfile.value() as i64,
                 ObjectType::GuestProfileV2.value() as i64,
             ],
-            |row| row.get::<_, Vec<u8>>(0),
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, Vec<u8>>(2)?,
+                ))
+            },
         )?;
+        let mut raw_rows = Vec::new();
         for row in rows {
-            let bytes = row?;
+            raw_rows.push(row?);
+        }
+        raw_rows.sort_by_key(|(pos, part, _)| (*pos, *part));
+        for (_, _, bytes) in raw_rows {
             let Ok(object) = decode::<Object>(&bytes) else {
                 continue;
             };

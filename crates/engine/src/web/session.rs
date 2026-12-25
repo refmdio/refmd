@@ -584,6 +584,8 @@ async fn joined_loop(
                 let Some((scope, event)) = event else {
                     return Err(SyncError::Connection("the connection closed".into()));
                 };
+                let yield_macrotask =
+                    matches!(event, ScopeEvent::Ingested(_) | ScopeEvent::CaughtUp);
                 if event == ScopeEvent::CaughtUp
                     && let Some(waiting) = catching_up.as_mut()
                 {
@@ -596,6 +598,9 @@ async fn joined_loop(
                     return Ok(Exit::Revoked);
                 }
                 index_after = INDEX_IDLE;
+                if yield_macrotask {
+                    gloo_timers::future::TimeoutFuture::new(0).await;
+                }
             }
             now = status.changed().fuse() => {
                 // A socket that will not reconnect by itself, as after the

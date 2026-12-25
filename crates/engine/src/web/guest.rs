@@ -298,6 +298,7 @@ async fn joined(context: &Context, signals: &mut Signals, socket: &Socket) -> Re
                     if caught_up && context.engine.borrow().revoked() {
                         return Ok(Exit::Revoked);
                     }
+                    gloo_timers::future::TimeoutFuture::new(0).await;
                 }
                 Some(Event::Removed) => {
                     context.changed(Changes {

@@ -193,6 +193,18 @@ impl Store {
         &self.connection
     }
 
+    /// Synchronously closes the underlying database file connection by swapping
+    /// in an inert in-memory connection, releasing any OPFS synchronous access
+    /// handles immediately during worker shutdown even if `Rc` clones of the
+    /// owning engine outlive the message handler on the microtask queue.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn close_for_shutdown(&mut self) {
+        if let Ok(dummy) = Connection::open_in_memory() {
+            let old = std::mem::replace(&mut self.connection, dummy);
+            let _ = old.close();
+        }
+    }
+
     /// Copies the database to a new file at `path`, encrypted with `key`.
     /// The file must not exist yet.
     pub fn export(&self, path: &Path, key: &DatabaseKey) -> Result<(), StoreError> {

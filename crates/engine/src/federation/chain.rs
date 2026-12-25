@@ -199,10 +199,13 @@ impl Engine {
                     self.store_workspace_key(workspace, parent_id, &parent_key)?;
                 }
                 for (epoch, parent_key) in verified_v1 {
-                    self.store().connection().execute(
+                    let inserted = self.store().connection().execute(
                         "INSERT OR IGNORE INTO workspace_keys (workspace, epoch, key) VALUES (?1, ?2, ?3)",
                         params![workspace.0.to_vec(), epoch as i64, parent_key.as_slice()],
                     )?;
+                    if inserted > 0 {
+                        self.bump_name_generation();
+                    }
                     let _ = self.recover_earlier_epochs(workspace, epoch, &parent_key);
                 }
                 Ok(!already_had)

@@ -13,7 +13,7 @@ use refmd_protocol::sync::{AnyObject, Submission};
 use refmd_protocol::wire::label::{aead, signature as sig_label};
 use refmd_protocol::wire::ops::signed;
 use refmd_protocol::wire::{Hash, Id, Timestamp, decode, encode};
-use rusqlite::params;
+use rusqlite::{Connection, OptionalExtension, params};
 use zeroize::Zeroizing;
 
 use crate::account::{self, DeviceKeys};
@@ -22,6 +22,167 @@ use crate::secrets::{self, name};
 use crate::{Error, Scope, outbox};
 
 use super::{Engine, store_record};
+
+/// Minimum number of replayed workspace objects during `load_workspaces` that
+/// triggers an immediate auto-checkpoint so pre-existing large stores upgrade
+/// to O(1) startup on their very first open.
+pub(crate) const AUTO_CHECKPOINT_REPLAY_THRESHOLD: usize = 32;
+
+/// Minimum cursor advance between incremental workspace checkpoints while a
+/// catch-up stream is still in flight (`!batch.caught_up`).
+pub(crate) const INGEST_CHECKPOINT_INTERVAL: i64 = 128;
+
+/// Loose index scan recursive CTE over `objects`'s primary key
+/// `(scope_kind, scope_id, position, part)`. Touches `O(#workspaces * log N)`
+/// B-tree index keys and zero overflow/table pages regardless of total row count.
+pub(crate) const DISCOVER_WORKSPACES_LOOSE_SCAN_SQL: &str = "
+WITH RECURSIVE ws(id) AS (
+    SELECT (
+        SELECT scope_id FROM objects
+        WHERE scope_kind = 1
+        ORDER BY scope_id
+        LIMIT 1
+    )
+    UNION ALL
+    SELECT (
+        SELECT scope_id FROM objects
+        WHERE scope_kind = 1 AND scope_id > ws.id
+        ORDER BY scope_id
+        LIMIT 1
+    )
+    FROM ws
+    WHERE ws.id IS NOT NULL
+)
+SELECT id FROM ws WHERE id IS NOT NULL
+";
+
+/// Validates and decodes a stored `workspace_checkpoints` row for `workspace`.
+///
+/// Returns `Ok(Some(view))` only when:
+/// 1. `cp_pos >= 0` and `cursors` holds `cursor_pos >= cp_pos`,
+/// 2. No pending (`status = 0`) object exists in `objects` at `position <= cp_pos`, and
+/// 3. `FederatedWorkspaceView::from_checkpoint_bytes` succeeds and overlays `fresh_accounts`.
+///
+/// Any validation or checkpoint-decoding failure returns `Ok(None)` so the
+/// caller self-heals by deleting the stale checkpoint row and replaying `objects`.
+pub(crate) fn try_restore_workspace_checkpoint(
+    connection: &Connection,
+    workspace: Id,
+    cp_pos: i64,
+    cp_bytes: &[u8],
+    fresh_accounts: &[AccountLog],
+) -> Result<Option<FederatedWorkspaceView>, Error> {
+    if cp_pos < 0 {
+        return Ok(None);
+    }
+    let cursor_pos: Option<i64> = connection
+        .prepare_cached("SELECT position FROM cursors WHERE scope_kind = 1 AND scope_id = ?1")?
+        .query_row([workspace.0.as_slice()], |row| row.get(0))
+        .optional()?;
+    if !cursor_pos.is_some_and(|c| cp_pos <= c) {
+        return Ok(None);
+    }
+    let has_pending_up_to_cp = connection
+        .prepare_cached(
+            "SELECT 1 FROM objects INDEXED BY objects_pending
+             WHERE scope_kind = 1 AND scope_id = ?1 AND status = 0 AND position <= ?2
+             LIMIT 1",
+        )?
+        .exists(params![workspace.0.as_slice(), cp_pos])?;
+    if has_pending_up_to_cp {
+        return Ok(None);
+    }
+    Ok(FederatedWorkspaceView::from_checkpoint_bytes(workspace, cp_bytes, fresh_accounts).ok())
+}
+
+/// Persists a verified gap-free checkpoint of `view` at `C = cursors.position`
+/// when all three gap-free invariants hold:
+/// 1. `cursors` has `position = C` (`C >= 0`) for `(scope_kind = 1, scope_id = workspace)`,
+/// 2. Zero pending (`status = 0`) objects exist in `workspace`, and
+/// 3. Zero out-of-order objects exist ahead of `C` (`position > C`) in `workspace`.
+///
+/// Skips redundant writes when `workspace_checkpoints.position` already equals
+/// `C`, or when `min_advance` is `Some(step)` and `C - existing_pos < step`.
+pub(crate) fn maybe_save_workspace_checkpoint_in(
+    connection: &Connection,
+    workspace: Id,
+    view: &FederatedWorkspaceView,
+    min_advance: Option<i64>,
+) -> Result<bool, Error> {
+    let cursor_pos: Option<i64> = connection
+        .prepare_cached("SELECT position FROM cursors WHERE scope_kind = 1 AND scope_id = ?1")?
+        .query_row([workspace.0.as_slice()], |row| row.get(0))
+        .optional()?;
+    let Some(cursor_pos) = cursor_pos.filter(|&c| c >= 0) else {
+        return Ok(false);
+    };
+    let existing_pos: Option<i64> = connection
+        .prepare_cached("SELECT position FROM workspace_checkpoints WHERE workspace = ?1")?
+        .query_row([workspace.0.as_slice()], |row| row.get(0))
+        .optional()?;
+    if existing_pos == Some(cursor_pos) {
+        return Ok(false);
+    }
+    if let Some(step) = min_advance
+        && cursor_pos.saturating_sub(existing_pos.unwrap_or(0)) < step
+    {
+        return Ok(false);
+    }
+    let has_pending = connection
+        .prepare_cached(
+            "SELECT 1 FROM objects INDEXED BY objects_pending
+             WHERE scope_kind = 1 AND scope_id = ?1 AND status = 0
+             LIMIT 1",
+        )?
+        .exists([workspace.0.as_slice()])?;
+    if has_pending {
+        return Ok(false);
+    }
+    let has_ahead = connection
+        .prepare_cached(
+            "SELECT 1 FROM objects
+             WHERE scope_kind = 1 AND scope_id = ?1 AND position > ?2
+             LIMIT 1",
+        )?
+        .exists(params![workspace.0.as_slice(), cursor_pos])?;
+    if has_ahead {
+        return Ok(false);
+    }
+    let checkpoint = view.to_checkpoint_bytes();
+    connection.execute(
+        "INSERT INTO workspace_checkpoints (workspace, position, checkpoint)
+         VALUES (?1, ?2, ?3)
+         ON CONFLICT (workspace) DO UPDATE SET
+             position = excluded.position,
+             checkpoint = excluded.checkpoint",
+        params![workspace.0.as_slice(), cursor_pos, checkpoint],
+    )?;
+    Ok(true)
+}
+
+/// Counts rows in `objects` for `workspace` (optionally strictly after `after_pos`)
+/// using ONLY the covering primary-key index `(scope_kind, scope_id, position, part)`.
+pub(crate) fn count_workspace_index_rows_after(
+    connection: &Connection,
+    workspace: Id,
+    after_pos: Option<i64>,
+) -> Result<usize, Error> {
+    let count: i64 = match after_pos {
+        Some(pos) => connection
+            .prepare_cached(
+                "SELECT count(*) FROM objects
+                 WHERE scope_kind = 1 AND scope_id = ?1 AND position > ?2",
+            )?
+            .query_row(params![workspace.0.as_slice(), pos], |row| row.get(0))?,
+        None => connection
+            .prepare_cached(
+                "SELECT count(*) FROM objects
+                 WHERE scope_kind = 1 AND scope_id = ?1",
+            )?
+            .query_row([workspace.0.as_slice()], |row| row.get(0))?,
+    };
+    Ok(count.max(0) as usize)
+}
 
 impl Engine {
     /// Creates the account of this device (sync, section 11.1).
@@ -96,7 +257,105 @@ impl Engine {
         Ok(())
     }
 
-    pub(super) fn load_workspaces(&mut self) -> Result<(), Error> {
+    pub(super) fn load_workspaces_with_progress(
+        &mut self,
+        on_progress: &mut dyn FnMut(u8),
+    ) -> Result<(), Error> {
+        let fresh_accounts: Vec<AccountLog> = self.accounts.values().cloned().collect();
+
+        // 1. Load any persisted workspace checkpoints.
+        let mut checkpoints: BTreeMap<Id, (i64, Vec<u8>)> = BTreeMap::new();
+        {
+            let mut cp_stmt = self
+                .store
+                .connection()
+                .prepare("SELECT workspace, position, checkpoint FROM workspace_checkpoints")?;
+            let rows = cp_stmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, Vec<u8>>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, Vec<u8>>(2)?,
+                ))
+            })?;
+            for row in rows {
+                let (raw_ws, pos, bytes) = row?;
+                if let Ok(arr) = <[u8; 16]>::try_from(raw_ws.as_slice()) {
+                    checkpoints.insert(Id(arr), (pos, bytes));
+                } else {
+                    self.store.connection().execute(
+                        "DELETE FROM workspace_checkpoints WHERE workspace = ?1",
+                        [raw_ws.as_slice()],
+                    )?;
+                }
+            }
+        }
+
+        // 2. Discover all workspaces present in `objects` via loose index scan CTE
+        //    (`O(#workspaces * log N)` covering PK probes, 0 table/overflow pages).
+        let mut discovered: Vec<Id> = Vec::new();
+        {
+            let mut ws_stmt = self
+                .store
+                .connection()
+                .prepare(DISCOVER_WORKSPACES_LOOSE_SCAN_SQL)?;
+            let rows = ws_stmt.query_map([], |row| row.get::<_, Vec<u8>>(0))?;
+            for row in rows {
+                let raw_ws = row?;
+                let ws = Id(raw_ws
+                    .try_into()
+                    .map_err(|_| Error::Internal("workspace id"))?);
+                discovered.push(ws);
+            }
+        }
+
+        // Delete any orphaned checkpoints for workspaces with no `objects` rows.
+        for orphan in checkpoints
+            .keys()
+            .copied()
+            .filter(|ws| !discovered.contains(ws))
+            .collect::<Vec<_>>()
+        {
+            checkpoints.remove(&orphan);
+            self.store.connection().execute(
+                "DELETE FROM workspace_checkpoints WHERE workspace = ?1",
+                [orphan.0.as_slice()],
+            )?;
+        }
+
+        // 3. Validate checkpoints & measure covering-index delta counts per workspace.
+        let mut plans: Vec<(Id, Option<i64>, usize)> = Vec::with_capacity(discovered.len());
+        let mut total_delta_estimate = 0usize;
+        for &ws in &discovered {
+            let mut replay_after: Option<i64> = None;
+            if let Some((cp_pos, cp_bytes)) = checkpoints.remove(&ws) {
+                match try_restore_workspace_checkpoint(
+                    self.store.connection(),
+                    ws,
+                    cp_pos,
+                    &cp_bytes,
+                    &fresh_accounts,
+                )? {
+                    Some(view) => {
+                        self.workspaces.insert(ws, view);
+                        replay_after = Some(cp_pos);
+                    }
+                    None => {
+                        self.store.connection().execute(
+                            "DELETE FROM workspace_checkpoints WHERE workspace = ?1",
+                            [ws.0.as_slice()],
+                        )?;
+                    }
+                }
+            }
+            let delta_estimate =
+                count_workspace_index_rows_after(self.store.connection(), ws, replay_after)?;
+            total_delta_estimate = total_delta_estimate.saturating_add(delta_estimate);
+            plans.push((ws, replay_after, delta_estimate));
+        }
+
+        // 4. Stream and replay only delta rows (`position > cp_pos` when checkpointed).
+        let mut replayed_per_ws: Vec<(Id, usize)> = Vec::new();
+        let mut global_replayed = 0usize;
         {
             let Self {
                 store,
@@ -104,59 +363,97 @@ impl Engine {
                 workspaces,
                 ..
             } = self;
-            let mut statement = store.connection().prepare(
-                "SELECT scope_id, object FROM objects WHERE scope_kind = 1 AND status = 1 ORDER BY scope_id, position",
-            )?;
-            let mut rows = statement.query([])?;
-            while let Some(row) = rows.next()? {
-                let raw_workspace = row.get_ref(0)?.as_blob().map_err(|err| {
-                    rusqlite::Error::FromSqlConversionFailure(
-                        0,
-                        rusqlite::types::Type::Blob,
-                        Box::new(err),
-                    )
-                })?;
-                let raw_object = row.get_ref(1)?.as_blob().map_err(|err| {
-                    rusqlite::Error::FromSqlConversionFailure(
-                        1,
-                        rusqlite::types::Type::Blob,
-                        Box::new(err),
-                    )
-                })?;
-                let workspace = Id(raw_workspace
-                    .try_into()
-                    .map_err(|_| Error::Internal("workspace id"))?);
-                let object: refmd_protocol::sync::Object = decode(raw_object)?;
-                match workspaces.get_mut(&workspace) {
-                    Some(view) => {
-                        let _ = view.replay_object(&object);
+            let connection = store.connection();
+            for (workspace, replay_after, delta_estimate) in plans {
+                if delta_estimate == 0 {
+                    continue;
+                }
+                let mut ws_replayed = 0usize;
+                let mut replay_row = |raw_object: &[u8]| -> Result<(), Error> {
+                    let object: refmd_protocol::sync::Object = decode(raw_object)?;
+                    match workspaces.get_mut(&workspace) {
+                        Some(view) => {
+                            let _ = view.replay_object(&object);
+                        }
+                        None => match object.parse() {
+                            Ok(AnyObject::AuthorizationEntry(entry))
+                                if entry.tbs.workspace == workspace =>
+                            {
+                                if let Ok(view) = FederatedWorkspaceView::create_legacy_v1(
+                                    &entry,
+                                    accounts.clone(),
+                                ) {
+                                    workspaces.insert(workspace, view);
+                                }
+                            }
+                            Ok(AnyObject::AuthorizationEntryV2(entry))
+                                if entry.tbs.workspace == workspace =>
+                            {
+                                if let Ok(view) =
+                                    FederatedWorkspaceView::create_v2(&entry, accounts.clone())
+                                {
+                                    workspaces.insert(workspace, view);
+                                }
+                            }
+                            _ => {}
+                        },
                     }
-                    None => match object.parse() {
-                        Ok(AnyObject::AuthorizationEntry(entry))
-                            if entry.tbs.workspace == workspace =>
-                        {
-                            if let Ok(view) =
-                                FederatedWorkspaceView::create_legacy_v1(&entry, accounts.clone())
-                            {
-                                workspaces.insert(workspace, view);
-                            }
+                    ws_replayed += 1;
+                    global_replayed += 1;
+                    if global_replayed & 255 == 0 {
+                        let denom = total_delta_estimate.max(global_replayed).max(1);
+                        let scaled = 10 + ((global_replayed.saturating_mul(85)) / denom).min(85);
+                        on_progress(scaled as u8);
+                    }
+                    Ok(())
+                };
+
+                match replay_after {
+                    Some(cp_pos) => {
+                        let mut stmt = connection.prepare(
+                            "SELECT object FROM objects
+                             WHERE scope_kind = 1 AND scope_id = ?1 AND status = 1 AND position > ?2
+                             ORDER BY position, part",
+                        )?;
+                        let mut rows = stmt.query(params![workspace.0.as_slice(), cp_pos])?;
+                        while let Some(row) = rows.next()? {
+                            let raw_object = row.get_ref(0)?.as_blob().map_err(|err| {
+                                rusqlite::Error::FromSqlConversionFailure(
+                                    0,
+                                    rusqlite::types::Type::Blob,
+                                    Box::new(err),
+                                )
+                            })?;
+                            replay_row(raw_object)?;
                         }
-                        Ok(AnyObject::AuthorizationEntryV2(entry))
-                            if entry.tbs.workspace == workspace =>
-                        {
-                            if let Ok(view) =
-                                FederatedWorkspaceView::create_v2(&entry, accounts.clone())
-                            {
-                                workspaces.insert(workspace, view);
-                            }
+                    }
+                    None => {
+                        let mut stmt = connection.prepare(
+                            "SELECT object FROM objects
+                             WHERE scope_kind = 1 AND scope_id = ?1 AND status = 1
+                             ORDER BY position, part",
+                        )?;
+                        let mut rows = stmt.query([workspace.0.as_slice()])?;
+                        while let Some(row) = rows.next()? {
+                            let raw_object = row.get_ref(0)?.as_blob().map_err(|err| {
+                                rusqlite::Error::FromSqlConversionFailure(
+                                    0,
+                                    rusqlite::types::Type::Blob,
+                                    Box::new(err),
+                                )
+                            })?;
+                            replay_row(raw_object)?;
                         }
-                        _ => {}
-                    },
+                    }
+                }
+                if ws_replayed >= AUTO_CHECKPOINT_REPLAY_THRESHOLD {
+                    replayed_per_ws.push((workspace, ws_replayed));
                 }
             }
         }
-        // Re-apply persisted poisoned resource key quarantine rows into memory
-        // so quarantined keys never become active again after restart.
+
+        // 5. Re-apply persisted poisoned resource key quarantine rows into memory
+        //    so quarantined keys never become active again after restart.
         let mut poisoned_stmt = self.store.connection().prepare(
             "SELECT workspace, resource, key_id FROM resource_keys_v2 WHERE poisoned = 1",
         )?;
@@ -175,7 +472,40 @@ impl Engine {
                 view.mark_resource_key_poisoned(&res, kid);
             }
         }
+
+        // 6. Auto-checkpoint any workspace that replayed >= 32 objects so existing
+        //    uncheckpointed stores upgrade immediately on first open.
+        for (ws, _) in replayed_per_ws {
+            self.maybe_save_workspace_checkpoint(ws)?;
+        }
         Ok(())
+    }
+
+    /// Saves a verified gap-free checkpoint for `workspace` at `cursors.position`
+    /// when zero pending objects and zero out-of-order objects ahead of `cursor`
+    /// exist in `workspace`.
+    pub(crate) fn maybe_save_workspace_checkpoint(&mut self, workspace: Id) -> Result<bool, Error> {
+        self.maybe_save_workspace_checkpoint_with_interval(workspace, None)
+    }
+
+    pub(crate) fn maybe_save_workspace_checkpoint_on_ingest(
+        &mut self,
+        workspace: Id,
+        caught_up: bool,
+    ) -> Result<bool, Error> {
+        let min_advance = (!caught_up).then_some(INGEST_CHECKPOINT_INTERVAL);
+        self.maybe_save_workspace_checkpoint_with_interval(workspace, min_advance)
+    }
+
+    fn maybe_save_workspace_checkpoint_with_interval(
+        &mut self,
+        workspace: Id,
+        min_advance: Option<i64>,
+    ) -> Result<bool, Error> {
+        let Some(view) = self.workspaces.get(&workspace) else {
+            return Ok(false);
+        };
+        maybe_save_workspace_checkpoint_in(self.store.connection(), workspace, view, min_advance)
     }
 
     /// This device's keys, signer certificate, and account.
@@ -350,6 +680,7 @@ impl Engine {
                 Ok((entry_hash, role_map))
             },
         )?;
+        self.bump_name_generation();
         Ok((entry_hash, key_id, wk, role_map))
     }
 
@@ -462,5 +793,494 @@ mod tests {
             objects: vec![AnyObject::UpdateBatchV2(equivocated).to_object()],
         });
         assert_eq!(result, Err((0, Rejection::Duplicate)));
+    }
+
+    fn checkpoint_row(engine: &Engine, workspace: crate::Id) -> Option<(i64, Vec<u8>)> {
+        use rusqlite::OptionalExtension;
+        engine
+            .store()
+            .connection()
+            .query_row(
+                "SELECT position, checkpoint FROM workspace_checkpoints WHERE workspace = ?1",
+                [workspace.0.as_slice()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .unwrap()
+    }
+
+    #[test]
+    fn first_open_populates_checkpoint_and_reopen_preserves_full_view_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("cp_full_state.db");
+        let db_key = DatabaseKey::generate().unwrap();
+        let mut server = LocalServer::default();
+
+        let (workspace, live_doc, trashed_doc, purged_doc, poisoned_doc, poisoned_kid) = {
+            let mut engine = Engine::open(Store::open(&db_path, &db_key).unwrap()).unwrap();
+            engine.create_account(1).unwrap();
+            server.sync(&mut engine).unwrap();
+            let ws = engine.create_workspace("Checkpointed", 2).unwrap();
+            server.sync(&mut engine).unwrap();
+
+            // Create >= 32 workspace objects so auto-checkpoint threshold is exceeded.
+            let live = engine
+                .create_document(ws, "Live Doc", KIND_MARKDOWN, None, 3)
+                .unwrap();
+            for step in 0..35u64 {
+                engine
+                    .set_document_text(ws, live, &format!("revision-{step}"), 10 + step)
+                    .unwrap();
+            }
+            let trashed = engine
+                .create_document(ws, "Trashed Doc", KIND_MARKDOWN, None, 50)
+                .unwrap();
+            let purged = engine
+                .create_document(ws, "Purged Doc", KIND_MARKDOWN, None, 51)
+                .unwrap();
+            let poisoned = engine
+                .create_document(ws, "Poisoned Doc", KIND_MARKDOWN, None, 52)
+                .unwrap();
+            server.sync(&mut engine).unwrap();
+
+            engine.trash_document(ws, trashed, 60).unwrap();
+            engine.trash_document(ws, purged, 61).unwrap();
+            server.sync(&mut engine).unwrap();
+            engine.purge_document(ws, purged).unwrap();
+            server.sync(&mut engine).unwrap();
+
+            let p_kid = *engine
+                .workspace(&ws)
+                .unwrap()
+                .active_resource_key_ids(&poisoned)
+                .iter()
+                .next()
+                .unwrap();
+            engine
+                .mark_resource_key_poisoned(ws, poisoned, p_kid)
+                .unwrap();
+            assert!(
+                !engine
+                    .workspace(&ws)
+                    .unwrap()
+                    .active_resource_key_ids(&poisoned)
+                    .contains(&p_kid),
+                "in-memory view must immediately exclude poisoned resource key"
+            );
+
+            // Simulate upgrading an older uncheckpointed store by deleting the checkpoint row.
+            engine
+                .store()
+                .connection()
+                .execute("DELETE FROM workspace_checkpoints", [])
+                .unwrap();
+            assert!(checkpoint_row(&engine, ws).is_none());
+            (ws, live, trashed, purged, poisoned, p_kid)
+        };
+
+        // 1st reopen: replays >= 32 objects, emits strictly increasing progress
+        // ending at 100, and auto-populates `workspace_checkpoints`.
+        let mut progress_steps = Vec::new();
+        let first_reopen =
+            Engine::open_with_progress(Store::open(&db_path, &db_key).unwrap(), |pct| {
+                progress_steps.push(pct)
+            })
+            .unwrap();
+        assert!(!progress_steps.is_empty());
+        assert_eq!(*progress_steps.last().unwrap(), 100);
+        for pair in progress_steps.windows(2) {
+            assert!(
+                pair[0] < pair[1],
+                "progress must be strictly monotonic: {progress_steps:?}"
+            );
+        }
+        let cursor = first_reopen
+            .cursor(crate::Scope::Workspace(workspace))
+            .unwrap() as i64;
+        let (cp_pos, cp_bytes) = checkpoint_row(&first_reopen, workspace)
+            .expect("auto-checkpoint written on first open");
+        assert_eq!(cp_pos, cursor);
+        assert!(!cp_bytes.is_empty());
+        let expected_workspaces = first_reopen.workspaces().unwrap();
+        let expected_docs = first_reopen.documents(workspace).unwrap();
+        let expected_perms = first_reopen.permissions(workspace);
+        let expected_trash_heads = first_reopen
+            .workspace(&workspace)
+            .unwrap()
+            .trash_event_heads(&trashed_doc);
+        drop(first_reopen);
+
+        // 2nd reopen: restores from `workspace_checkpoints` with zero delta replay.
+        let mut second_reopen = Engine::open(Store::open(&db_path, &db_key).unwrap()).unwrap();
+        assert_eq!(second_reopen.workspaces().unwrap(), expected_workspaces);
+        assert_eq!(second_reopen.documents(workspace).unwrap(), expected_docs);
+        assert_eq!(
+            second_reopen.document_text(workspace, live_doc).unwrap(),
+            "revision-34"
+        );
+        assert_eq!(second_reopen.permissions(workspace), expected_perms);
+        let view = second_reopen.workspace(&workspace).unwrap();
+        assert!(view.is_resource_purged(&purged_doc));
+        assert_eq!(view.trash_event_heads(&trashed_doc), expected_trash_heads);
+        assert!(!view.trash_event_heads(&trashed_doc).is_empty());
+        assert!(
+            !view
+                .active_resource_key_ids(&poisoned_doc)
+                .contains(&poisoned_kid)
+        );
+
+        // Verify sequence-reuse equivocation rejection still works after checkpoint restore.
+        let (device, signer) = second_reopen.content_signer(workspace).unwrap();
+        let (rk_id, rk) = second_reopen
+            .reusable_resource_key(workspace, live_doc)
+            .unwrap()
+            .expect("active resource key");
+        let equivocated = seal_update_batch_v2(
+            ContentHeaderV2 {
+                workspace,
+                resource: live_doc,
+                resource_key_id: rk_id,
+                signer,
+                sequence: 1,
+            },
+            b"forged-after-checkpoint",
+            &rk,
+            &device.signing,
+            999,
+        )
+        .unwrap();
+        let res = second_reopen
+            .workspace_mut(&workspace)
+            .unwrap()
+            .apply(&Submission {
+                objects: vec![AnyObject::UpdateBatchV2(equivocated).to_object()],
+            });
+        assert_eq!(res, Err((0, Rejection::Duplicate)));
+    }
+
+    #[test]
+    fn three_condition_guard_protects_pending_and_out_of_order_gaps_across_reloads() {
+        let dir = tempfile::tempdir().unwrap();
+        let bob_path = dir.path().join("bob_gaps.db");
+        let bob_key = DatabaseKey::generate().unwrap();
+        let mut server = LocalServer::default();
+
+        let mut alice =
+            Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap())
+                .unwrap();
+        let alice_created = alice.create_account(1).unwrap();
+        let a_id = alice_created.account;
+        server.sync(&mut alice).unwrap();
+
+        let mut bob = Engine::open(Store::open(&bob_path, &bob_key).unwrap()).unwrap();
+        let b_id = bob.create_account(1).unwrap().account;
+        server.sync(&mut bob).unwrap();
+        for rec in bob.account_records(b_id).unwrap() {
+            alice.add_account_record(b_id, &rec).unwrap();
+        }
+
+        let ws = alice.create_workspace("GapFree", 2).unwrap();
+        server.sync(&mut alice).unwrap();
+        let editor = alice
+            .roles(ws)
+            .unwrap()
+            .into_iter()
+            .find(|(_, r, _)| r == "Editor")
+            .unwrap()
+            .0;
+        let bob_log = alice.account_log(&b_id).unwrap().clone();
+        alice.add_member(ws, &bob_log, editor, 3).unwrap();
+        let doc = alice
+            .create_document(ws, "Shared", KIND_MARKDOWN, None, 4)
+            .unwrap();
+        alice.set_document_text(ws, doc, "v1", 5).unwrap();
+        server.sync(&mut alice).unwrap();
+
+        // Bob catches up WITH Alice's initial account records so baseline checkpoint exists.
+        for rec in alice.account_records(a_id).unwrap() {
+            bob.add_account_record(a_id, &rec).unwrap();
+        }
+        server.sync(&mut bob).unwrap();
+        let base_cursor = bob.cursor(crate::Scope::Workspace(ws)).unwrap() as i64;
+        assert_eq!(checkpoint_row(&bob, ws).map(|(p, _)| p), Some(base_cursor));
+
+        // --- Guard 1: Pending object (`signer.account_sequence > known`) prevents advancing checkpoint ---
+        // Enroll a second full device on Alice's account, advancing Alice's AccountLog sequence,
+        // and edit `doc` before Bob learns Alice's new AccountRecord!
+        let mut alice2 =
+            Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap())
+                .unwrap();
+        alice2.prepare_device(a_id).unwrap();
+        server.sync(&mut alice2).unwrap();
+        alice2
+            .restore_with_recovery_key(&alice_created.recovery_key, 6)
+            .unwrap();
+        server.sync(&mut alice2).unwrap();
+        server.sync(&mut alice).unwrap();
+        alice
+            .set_document_text(ws, doc, "from-alice-ahead", 8)
+            .unwrap();
+        server.sync(&mut alice).unwrap();
+
+        // Bob catches up on workspace `ws` before learning Alice's newer AccountRecord:
+        // Alice's edit cites `signer.account_sequence > bob_known_seq`, so it enters `Status::Pending`!
+        server
+            .catch_up(&mut bob, crate::Scope::Workspace(ws))
+            .unwrap();
+        let cursor_with_pending = bob.cursor(crate::Scope::Workspace(ws)).unwrap() as i64;
+        assert!(cursor_with_pending > base_cursor);
+        assert_eq!(bob.document_text(ws, doc).unwrap(), "v1");
+        assert_eq!(
+            checkpoint_row(&bob, ws).map(|(p, _)| p),
+            Some(base_cursor),
+            "checkpoint MUST NOT advance while pending objects exist"
+        );
+
+        // Reload Bob while pending object exists, then deliver Alice's new AccountRecord + retry_pending.
+        drop(bob);
+        let mut bob = Engine::open(Store::open(&bob_path, &bob_key).unwrap()).unwrap();
+        assert_eq!(bob.document_text(ws, doc).unwrap(), "v1");
+        for rec in alice.account_records(a_id).unwrap() {
+            bob.add_account_record(a_id, &rec).unwrap();
+        }
+        bob.retry_pending(ws).unwrap();
+        assert_eq!(bob.document_text(ws, doc).unwrap(), "from-alice-ahead");
+        assert_eq!(
+            checkpoint_row(&bob, ws).map(|(p, _)| p),
+            Some(cursor_with_pending),
+            "retry_pending must save checkpoint once pending objects resolve"
+        );
+
+        // --- Guard 2: Out-of-order `acknowledge` (`position > cursor`) prevents checkpointing across gap ---
+        // Alice pushes an intermediate edit on the server that Bob hasn't caught up on yet.
+        alice.set_document_text(ws, doc, "alice-gap", 9).unwrap();
+        server
+            .flush(&mut alice, crate::Scope::Workspace(ws))
+            .unwrap();
+        // Bob locally creates a new doc and flushes (`acknowledge` stores at `position > cursor + 1`
+        // WITHOUT advancing Bob's cursor!).
+        let bob_doc = bob
+            .create_document(ws, "Bob OutOfOrder", KIND_MARKDOWN, None, 10)
+            .unwrap();
+        bob.set_document_text(ws, bob_doc, "bob-local-ack", 11)
+            .unwrap();
+        server.flush(&mut bob, crate::Scope::Workspace(ws)).unwrap();
+        assert_eq!(
+            bob.cursor(crate::Scope::Workspace(ws)).unwrap() as i64,
+            cursor_with_pending,
+            "flush/acknowledge does not advance cursor"
+        );
+        // Even if `maybe_save_workspace_checkpoint` is called explicitly, `position > cursor` blocks it.
+        assert!(!bob.maybe_save_workspace_checkpoint(ws).unwrap());
+        assert_eq!(
+            checkpoint_row(&bob, ws).map(|(p, _)| p),
+            Some(cursor_with_pending)
+        );
+
+        // Reload Bob mid-gap: checkpoint at `cursor_with_pending` + delta replay of acknowledged
+        // objects at `position > cursor_with_pending`, then catch up the missing Alice object in the gap!
+        drop(bob);
+        let mut bob = Engine::open(Store::open(&bob_path, &bob_key).unwrap()).unwrap();
+        assert_eq!(bob.document_text(ws, bob_doc).unwrap(), "bob-local-ack");
+        server
+            .catch_up(&mut bob, crate::Scope::Workspace(ws))
+            .unwrap();
+        let final_cursor = bob.cursor(crate::Scope::Workspace(ws)).unwrap() as i64;
+        assert!(final_cursor > cursor_with_pending + 1);
+        assert_eq!(
+            checkpoint_row(&bob, ws).map(|(p, _)| p),
+            Some(final_cursor),
+            "once catch-up closes the cursor gap, checkpoint advances cleanly"
+        );
+        assert_eq!(bob.document_text(ws, bob_doc).unwrap(), "bob-local-ack");
+        assert_eq!(bob.document_text(ws, doc).unwrap(), "alice-gap");
+    }
+
+    #[test]
+    fn account_record_added_after_checkpoint_overlays_device_revocation_on_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let bob_path = dir.path().join("bob_acct_overlay.db");
+        let bob_key = DatabaseKey::generate().unwrap();
+        let mut server = LocalServer::default();
+
+        let mut alice_desktop =
+            Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap())
+                .unwrap();
+        let alice_created = alice_desktop.create_account(1).unwrap();
+        let a_id = alice_created.account;
+        server.sync(&mut alice_desktop).unwrap();
+
+        // Enroll a second full device (`alice_lost`) on Alice's account.
+        let mut alice_lost =
+            Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap())
+                .unwrap();
+        alice_lost.prepare_device(a_id).unwrap();
+        server.sync(&mut alice_lost).unwrap();
+        alice_lost
+            .restore_with_recovery_key(&alice_created.recovery_key, 2)
+            .unwrap();
+        server.sync(&mut alice_lost).unwrap();
+        server.sync(&mut alice_desktop).unwrap();
+        let lost_device_id = alice_lost.devices().unwrap()[0].device;
+
+        let mut bob = Engine::open(Store::open(&bob_path, &bob_key).unwrap()).unwrap();
+        let b_id = bob.create_account(3).unwrap().account;
+        server.sync(&mut bob).unwrap();
+        for rec in bob.account_records(b_id).unwrap() {
+            alice_desktop.add_account_record(b_id, &rec).unwrap();
+        }
+
+        let ws = alice_desktop.create_workspace("OverlayAuth", 4).unwrap();
+        server.sync(&mut alice_desktop).unwrap();
+        let editor = alice_desktop
+            .roles(ws)
+            .unwrap()
+            .into_iter()
+            .find(|(_, r, _)| r == "Editor")
+            .unwrap()
+            .0;
+        let bob_log = alice_desktop.account_log(&b_id).unwrap().clone();
+        alice_desktop.add_member(ws, &bob_log, editor, 5).unwrap();
+        let doc = alice_desktop
+            .create_document(ws, "Doc", KIND_MARKDOWN, None, 6)
+            .unwrap();
+        server.sync(&mut alice_desktop).unwrap();
+        server.sync(&mut alice_lost).unwrap();
+
+        for rec in alice_desktop.account_records(a_id).unwrap() {
+            bob.add_account_record(a_id, &rec).unwrap();
+        }
+        server.sync(&mut bob).unwrap();
+        assert!(
+            checkpoint_row(&bob, ws).is_some(),
+            "Bob saved checkpoint pre-revocation"
+        );
+        let seq_before = bob
+            .workspace(&ws)
+            .unwrap()
+            .directory()
+            .accounts
+            .get(&a_id)
+            .unwrap()
+            .sequence();
+
+        // Alice revokes `alice_lost`, producing newer AccountRecords on `a_id`.
+        alice_desktop
+            .revoke_device(lost_device_id, Some(&alice_created.recovery_key), 7)
+            .unwrap();
+        let latest_records = alice_desktop.account_records(a_id).unwrap();
+        let new_seq = latest_records.last().unwrap().tbs.sequence;
+        assert!(new_seq > seq_before);
+
+        // Bob receives ONLY `add_account_record` (no workspace objects ingested, so
+        // `workspace_checkpoints` on disk still holds the pre-revocation snapshot!).
+        let cp_before = checkpoint_row(&bob, ws).unwrap();
+        for rec in &latest_records {
+            bob.add_account_record(a_id, rec).unwrap();
+        }
+        assert_eq!(
+            checkpoint_row(&bob, ws).unwrap(),
+            cp_before,
+            "checkpoint bytes on disk unchanged prior to reopen"
+        );
+        drop(bob);
+
+        // Reopen Bob: `from_checkpoint_bytes` MUST overlay `fresh_accounts` from `account_records`!
+        let mut reopened_bob = Engine::open(Store::open(&bob_path, &bob_key).unwrap()).unwrap();
+        let restored_alice_log = reopened_bob
+            .workspace(&ws)
+            .unwrap()
+            .directory()
+            .accounts
+            .get(&a_id)
+            .unwrap();
+        assert_eq!(restored_alice_log.sequence(), new_seq);
+
+        // Craft an UpdateBatchV2 signed by `alice_lost` claiming `account_sequence = new_seq`
+        // (at which `alice_lost` is revoked!): restored view MUST reject it as `Forbidden`!
+        let (lost_keys, mut lost_signer) = alice_lost.content_signer(ws).unwrap();
+        lost_signer.account_sequence = new_seq;
+        let (rk_id, rk) = alice_lost
+            .reusable_resource_key(ws, doc)
+            .unwrap()
+            .expect("resource key");
+        let post_revoke_batch = seal_update_batch_v2(
+            ContentHeaderV2 {
+                workspace: ws,
+                resource: doc,
+                resource_key_id: rk_id,
+                signer: lost_signer,
+                sequence: 77,
+            },
+            b"revoked-device-write",
+            &rk,
+            &lost_keys.signing,
+            100,
+        )
+        .unwrap();
+        let res = reopened_bob.workspace_mut(&ws).unwrap().apply(&Submission {
+            objects: vec![AnyObject::UpdateBatchV2(post_revoke_batch).to_object()],
+        });
+        assert_eq!(res, Err((0, Rejection::Forbidden)));
+    }
+
+    #[test]
+    fn forget_workspace_deletes_checkpoint_and_corrupt_checkpoint_self_heals() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("corrupt_and_forget.db");
+        let db_key = DatabaseKey::generate().unwrap();
+        let mut server = LocalServer::default();
+
+        let (ws_keep, ws_forget, doc_keep) = {
+            let mut engine = Engine::open(Store::open(&db_path, &db_key).unwrap()).unwrap();
+            engine.create_account(1).unwrap();
+            server.sync(&mut engine).unwrap();
+            let keep = engine.create_workspace("Keep", 2).unwrap();
+            let forget = engine.create_workspace("ForgetMe", 3).unwrap();
+            server.sync(&mut engine).unwrap();
+            let d = engine
+                .create_document(keep, "Note", KIND_MARKDOWN, None, 4)
+                .unwrap();
+            for i in 0..35u64 {
+                engine
+                    .set_document_text(keep, d, &format!("hello-{i}"), 10 + i)
+                    .unwrap();
+            }
+            server.sync(&mut engine).unwrap();
+            assert!(checkpoint_row(&engine, keep).is_some());
+            assert!(checkpoint_row(&engine, forget).is_some());
+
+            // `forget_workspace` MUST wipe the `workspace_checkpoints` row!
+            engine.forget_workspace(forget, 100).unwrap();
+            assert!(
+                checkpoint_row(&engine, forget).is_none(),
+                "forget_workspace must delete workspace_checkpoints row"
+            );
+
+            // Corrupt the remaining workspace's checkpoint bytes on disk.
+            engine
+                .store()
+                .connection()
+                .execute(
+                    "UPDATE workspace_checkpoints SET checkpoint = X'DEADBEEF001122' WHERE workspace = ?1",
+                    [keep.0.as_slice()],
+                )
+                .unwrap();
+            (keep, forget, d)
+        };
+
+        // Reopen: corrupt checkpoint must NOT fail with `Incompatible`; it must delete the
+        // corrupt row, fall back to full replay, restore state, and write a fresh valid checkpoint!
+        let reopened = Engine::open(Store::open(&db_path, &db_key).unwrap()).unwrap();
+        assert!(reopened.workspace(&ws_forget).is_none());
+        assert!(checkpoint_row(&reopened, ws_forget).is_none());
+        assert_eq!(
+            reopened.document_text(ws_keep, doc_keep).unwrap(),
+            "hello-34"
+        );
+        let (healed_pos, healed_bytes) =
+            checkpoint_row(&reopened, ws_keep).expect("self-healed checkpoint re-saved");
+        assert!(healed_pos >= 36);
+        assert_ne!(healed_bytes, vec![0xDE, 0xAD, 0xBE, 0xEF, 0x00, 0x11, 0x22]);
     }
 }

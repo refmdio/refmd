@@ -301,23 +301,30 @@ impl Engine {
         let resource = view.current_state().links.get(&guest.tbs.link)?.resource;
         let connection = self.store().connection();
         let mut statement = connection
-            .prepare(
-                "SELECT object FROM objects
-                 WHERE scope_kind = 1 AND scope_id = ?1 AND object_type IN (?2, ?3) AND status = 1
-                 ORDER BY position DESC",
+            .prepare_cached(
+                "SELECT position, part, object FROM objects
+                 WHERE scope_kind = 1 AND scope_id = ?1 AND object_type IN (?2, ?3) AND status = 1",
             )
             .ok()?;
         let rows = statement
             .query_map(
                 rusqlite::params![
-                    workspace.0.to_vec(),
+                    workspace.0.as_slice(),
                     ObjectType::GuestProfile.value() as i64,
                     ObjectType::GuestProfileV2.value() as i64,
                 ],
-                |row| row.get::<_, Vec<u8>>(0),
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, Vec<u8>>(2)?,
+                    ))
+                },
             )
             .ok()?;
-        for bytes in rows.flatten() {
+        let mut raw_rows: Vec<(i64, i64, Vec<u8>)> = rows.flatten().collect();
+        raw_rows.sort_by_key(|a| std::cmp::Reverse((a.0, a.1)));
+        for (_, _, bytes) in raw_rows {
             match decode::<Object>(&bytes).and_then(|object| object.parse()) {
                 Ok(AnyObject::GuestProfile(profile)) => {
                     if profile.tbs.guest_certificate != *certificate {

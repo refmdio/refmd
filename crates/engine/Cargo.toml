@@ -17,7 +17,7 @@ phoenix-channel-client = "0.1.2"
 phoenix-channel-runtime = "0.1.2"
 # Front matter, headings, and tasks for plugins' queries of metadata.
 refmd-markdown = { path = "../markdown", default-features = false }
-refmd-protocol = { path = "../protocol" }
+refmd-protocol = { path = "../protocol", features = ["checkpoint"] }
 # Shared domain DTOs, permission bitmasks, and encoding utilities.
 refmd-model = { path = "../model" }
 regex.workspace = true
@@ -88,6 +88,8 @@ sqlite-wasm-vfs = { version = "0.3.0", features = ["sahpool"] }
 wasm-bindgen.workspace = true
 wasm-bindgen-futures.workspace = true
 web-sys = { workspace = true, features = [
+    "AbortController",
+    "AbortSignal",
     "CryptoKey",
     "DedicatedWorkerGlobalScope",
     "DomException",

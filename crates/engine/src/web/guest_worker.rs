@@ -26,6 +26,13 @@ pub fn active() -> bool {
     GUEST.with(|guest| guest.borrow().is_some())
 }
 
+/// Backoff delays (ms) when acquiring a guest share-link Web Lock so a
+/// single-tab page reload waits out the previous page's closing worker.
+const GUEST_LOCK_BACKOFF_MS: [u64; 5] = [20, 40, 80, 150, 250];
+
+fn guest_lock_name(workspace: Id, link: Id) -> String {
+    format!("refmd-guest-{}-{}", encode_id(&workspace), encode_id(&link))
+}
 /// The database file of a link's guest.
 fn database(workspace: Id, link: Id) -> String {
     format!("/guest-{}-{}.db", encode_id(&workspace), encode_id(&link))
@@ -120,12 +127,18 @@ async fn open_link(url: &str) -> Result<Reply, String> {
         }
         stop();
     }
-    let lock_name = format!(
-        "refmd-guest-{}-{}",
-        encode_id(&workspace),
-        encode_id(&link_id)
-    );
-    if !tabs::acquire_named(&lock_name, false).await? {
+    let lock_name = guest_lock_name(workspace, link_id);
+    let mut acquired = tabs::acquire_named(&lock_name, false).await?;
+    if !acquired {
+        for delay_ms in GUEST_LOCK_BACKOFF_MS {
+            gloo_timers::future::sleep(std::time::Duration::from_millis(delay_ms)).await;
+            if tabs::acquire_named(&lock_name, false).await? {
+                acquired = true;
+                break;
+            }
+        }
+    }
+    if !acquired {
         return Err("This link is open in another tab.".into());
     }
     opfs::install().await?;
@@ -183,12 +196,21 @@ fn link_path(url: &str) -> Option<(Id, Id)> {
     Some((decode_id(workspace)?, decode_id(link)?))
 }
 
-/// Stops the open link's session.
+/// Stops the open link's session and releases its guest lock.
 pub fn stop() {
-    if let Some(session) = GUEST.with(|guest| guest.borrow_mut().take()) {
-        session.stop();
+    let lock_name = GUEST.with(|guest| {
+        guest.borrow_mut().take().map(|session| {
+            let ids = {
+                let engine = session.engine().borrow();
+                guest_lock_name(engine.workspace(), engine.link())
+            };
+            session.stop();
+            ids
+        })
+    });
+    if let Some(lock_name) = lock_name {
+        tabs::release_named(&lock_name);
     }
-    tabs::release();
 }
 
 fn document(summary: crate::DocumentSummary) -> Document {
@@ -459,6 +481,19 @@ pub async fn answer(call: Call) -> Result<Reply, String> {
         }
         _ => Err("A guest of a link can't do this.".into()),
     }
+}
+
+/// Synchronously stops any open guest session and closes its OPFS database
+/// connection so `opfs::pause()` can release all access handles immediately.
+pub(super) fn shutdown() {
+    GUEST.with(|guest| {
+        if let Some(session) = guest.borrow_mut().take() {
+            if let Ok(mut engine) = session.engine().try_borrow_mut() {
+                engine.store_mut().close_for_shutdown();
+            }
+            session.stop();
+        }
+    });
 }
 
 async fn guest_attachment_data(attachment: Id) -> Result<Reply, String> {

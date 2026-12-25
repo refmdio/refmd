@@ -109,33 +109,251 @@ fn engine_hotpaths_baseline() {
     server.sync(&mut alice).unwrap();
     server.sync(&mut bob).unwrap();
 
-    // ---- SQLite EXPLAIN QUERY PLAN checks (structural scan detection) ----
+    // ---- SQLite EXPLAIN QUERY PLAN checks (structural scan, temp-sort & bound-column audit) ----
     {
         let conn = alice.store().connection();
-        let (obj_scan, obj_plan) = sqlite_plan_has_scan(
-            conn,
-            "SELECT position FROM objects WHERE scope_kind = 1 AND scope_id = X'00' AND object_type = 32",
-        );
-        let (outbox_scan, outbox_plan) = sqlite_plan_has_scan(
-            conn,
-            "SELECT id, submission FROM outbox WHERE scope_kind = 1 AND scope_id = X'00' ORDER BY id",
-        );
-        let (plug_scan, plug_plan) = sqlite_plan_has_scan(
-            conn,
-            "SELECT resource FROM documents WHERE workspace = X'00' AND kind = 'plugin-data' AND title = 'x'",
+        let audited_queries: &[(&str, &str, &[&str])] = &[
+            (
+                "objects_scope_type_all",
+                "SELECT position, object, status FROM objects WHERE scope_kind = 1 AND scope_id = X'00' AND object_type = 32 ORDER BY position, part",
+                &[
+                    "objects_by_scope_type_pos_all",
+                    "scope_kind=",
+                    "scope_id=",
+                    "object_type=",
+                ],
+            ),
+            (
+                "objects_scope_type_status_ordered",
+                "SELECT object FROM objects WHERE scope_kind = 1 AND scope_id = X'00' AND object_type = 34 AND status = 1 ORDER BY position, part",
+                &[
+                    "objects_by_scope_type_pos",
+                    "scope_kind=",
+                    "scope_id=",
+                    "object_type=",
+                    "status=",
+                ],
+            ),
+            (
+                "objects_scope_multi_type_manifests",
+                "SELECT position, part, object FROM objects WHERE scope_kind = 1 AND scope_id = X'00' AND object_type IN (17, 42) AND status = 1",
+                &[
+                    "objects_by_scope_type_pos",
+                    "scope_kind=",
+                    "scope_id=",
+                    "object_type=",
+                    "status=",
+                ],
+            ),
+            (
+                "objects_scope_multi_type_deliveries",
+                "SELECT position, part, object FROM objects WHERE scope_kind = 1 AND scope_id = X'00' AND object_type IN (11, 31) AND status = 1",
+                &[
+                    "objects_by_scope_type_pos",
+                    "scope_kind=",
+                    "scope_id=",
+                    "object_type=",
+                    "status=",
+                ],
+            ),
+            (
+                "objects_account_enrollment",
+                "SELECT position, stored_at, object FROM objects WHERE scope_kind = 0 AND scope_id = X'00' AND object_type IN (2, 3, 4, 5, 6, 7, 8, 9)",
+                &[
+                    "objects_by_scope_type_pos_all",
+                    "scope_kind=",
+                    "scope_id=",
+                    "object_type=",
+                ],
+            ),
+            (
+                "objects_account_preferences",
+                "SELECT object FROM objects WHERE scope_kind = 0 AND scope_id = X'00' AND object_type = 6 ORDER BY position",
+                &[
+                    "objects_by_scope_type_pos_all",
+                    "scope_kind=",
+                    "scope_id=",
+                    "object_type=",
+                ],
+            ),
+            (
+                "objects_kind_type_status_names",
+                "SELECT scope_id, object FROM objects WHERE scope_kind = 1 AND object_type = 30 AND status = 1 ORDER BY position",
+                &[
+                    "objects_by_kind_type_pos",
+                    "scope_kind=",
+                    "object_type=",
+                    "status=",
+                ],
+            ),
+            (
+                "objects_kind_multi_type_notifications",
+                "SELECT scope_id, stored_at, object FROM objects WHERE scope_kind = 1 AND object_type IN (18, 46) AND status = 1",
+                &[
+                    "objects_by_kind_type_pos",
+                    "scope_kind=",
+                    "object_type=",
+                    "status=",
+                ],
+            ),
+            (
+                "objects_resource_single_type_comment_post",
+                "SELECT object FROM objects WHERE scope_kind = 1 AND scope_id = X'00' AND resource = X'01' AND object_type = 44 AND status = 1 ORDER BY position",
+                &[
+                    "objects_by_resource_type_pos",
+                    "scope_kind=",
+                    "scope_id=",
+                    "resource=",
+                    "object_type=",
+                    "status=",
+                ],
+            ),
+            (
+                "objects_resource_multi_type_comments",
+                "SELECT position, part, object FROM objects WHERE scope_kind = 1 AND scope_id = X'00' AND resource = X'01' AND object_type IN (16, 44) AND status = 1",
+                &[
+                    "objects_by_resource_type_pos",
+                    "scope_kind=",
+                    "scope_id=",
+                    "resource=",
+                    "object_type=",
+                    "status=",
+                ],
+            ),
+            (
+                "objects_resource_guest_content",
+                "SELECT position, part, object FROM objects WHERE scope_kind = 1 AND scope_id = X'00' AND resource = X'01' AND object_type IN (14, 15, 40, 41) AND status = 1",
+                &[
+                    "objects_by_resource_type_pos",
+                    "scope_kind=",
+                    "scope_id=",
+                    "resource=",
+                    "object_type=",
+                    "status=",
+                ],
+            ),
+            (
+                "objects_resource_updates_since_snapshot",
+                "SELECT count(*), coalesce(sum(length(object)), 0) FROM objects INDEXED BY objects_by_resource_type_pos WHERE scope_id = X'00' AND resource = X'01' AND scope_kind = 1 AND object_type IN (14, 40) AND status = 1 AND position > coalesce((SELECT max(position) FROM objects INDEXED BY objects_by_resource_type_pos WHERE scope_id = X'00' AND resource = X'01' AND scope_kind = 1 AND object_type IN (15, 41) AND status = 1), 0)",
+                &[
+                    "objects_by_resource_type_pos",
+                    "scope_kind=",
+                    "scope_id=",
+                    "resource=",
+                    "object_type=",
+                    "status=",
+                ],
+            ),
+            (
+                "objects_resource_all_pos",
+                "SELECT position, object FROM objects WHERE scope_kind = 1 AND scope_id = X'00' AND resource = X'01' ORDER BY position, part",
+                &[
+                    "objects_by_resource_pos",
+                    "scope_kind=",
+                    "scope_id=",
+                    "resource=",
+                ],
+            ),
+            (
+                "objects_pending_retry",
+                "SELECT position, object FROM objects INDEXED BY objects_pending WHERE scope_kind = 1 AND scope_id = X'00' AND status = 0 ORDER BY position",
+                &["objects_pending", "scope_kind=", "scope_id="],
+            ),
+            (
+                "objects_unread_recovery",
+                "SELECT position, object FROM objects INDEXED BY objects_unread WHERE scope_id = X'00' AND unread = 1 AND scope_kind = 1 ORDER BY position",
+                &["objects_unread", "scope_id="],
+            ),
+            (
+                "objects_loose_workspace_discovery_cte",
+                "WITH RECURSIVE ws(id) AS (SELECT (SELECT scope_id FROM objects WHERE scope_kind = 1 ORDER BY scope_id LIMIT 1) UNION ALL SELECT (SELECT scope_id FROM objects WHERE scope_kind = 1 AND scope_id > ws.id ORDER BY scope_id LIMIT 1) FROM ws WHERE ws.id IS NOT NULL) SELECT id FROM ws WHERE id IS NOT NULL",
+                &["scope_kind=", "scope_id>"],
+            ),
+            (
+                "objects_checkpoint_delta_stream",
+                "SELECT object FROM objects WHERE scope_kind = 1 AND scope_id = X'00' AND status = 1 AND position > 100 ORDER BY position, part",
+                &["scope_kind=", "scope_id=", "position>"],
+            ),
+            (
+                "objects_ingest_known_probe",
+                "SELECT 1 FROM objects WHERE scope_kind = 1 AND scope_id = X'00' AND position = 42",
+                &["scope_kind=", "scope_id=", "position="],
+            ),
+            (
+                "documents_plugin_data_lookup",
+                "SELECT resource FROM documents WHERE workspace = X'00' AND kind = 'plugin-data' AND title = 'org.refmd.bases' ORDER BY resource LIMIT 1",
+                &["documents_by_kind_title", "workspace=", "kind=", "title="],
+            ),
+            (
+                "documents_pk_lookup",
+                "SELECT search_rowid FROM documents WHERE workspace = X'00' AND resource = X'01'",
+                &["workspace=", "resource="],
+            ),
+            (
+                "opened_notifications_cutoff",
+                "SELECT stored_at FROM opened_notifications WHERE workspace = X'00' ORDER BY stored_at DESC LIMIT 1 OFFSET 99",
+                &["opened_notifications_by_ws_stored", "workspace="],
+            ),
+            (
+                "opened_notifications_prune_range",
+                "SELECT hash FROM opened_notifications WHERE workspace = X'00' AND stored_at < 1000",
+                &[
+                    "opened_notifications_by_ws_stored",
+                    "workspace=",
+                    "stored_at<",
+                ],
+            ),
+            (
+                "attachment_chunks_pending_workspace",
+                "SELECT 1 FROM attachment_chunks WHERE workspace = X'00' AND uploaded = 0 LIMIT 1",
+                &["attachment_chunks_pending", "workspace="],
+            ),
+            (
+                "attachment_chunks_pending_remaining",
+                "SELECT count(*) FROM attachment_chunks WHERE workspace = X'00' AND attachment = X'01' AND uploaded = 0",
+                &["attachment_chunks_pending", "workspace=", "attachment="],
+            ),
+            (
+                "attachment_chunks_pk_load",
+                "SELECT ciphertext FROM attachment_chunks WHERE workspace = X'00' AND attachment = X'01' AND chunk = 0",
+                &["workspace=", "attachment=", "chunk="],
+            ),
+            (
+                "outbox_by_scope_ordered",
+                "SELECT id, submission, intent FROM outbox WHERE scope_kind = 1 AND scope_id = X'00' ORDER BY id",
+                &["outbox_by_scope", "scope_kind=", "scope_id="],
+            ),
+            (
+                "outbox_control_by_scope_ordered",
+                "SELECT id, submission, intent FROM outbox WHERE scope_kind = 1 AND scope_id = X'00' AND is_control = 1 ORDER BY id",
+                &["outbox_control_by_scope", "scope_kind=", "scope_id="],
+            ),
+        ];
+
+        let mut bad_plans: Vec<String> = Vec::new();
+        let mut plan_map = serde_json::Map::new();
+        for (label, sql, required) in audited_queries {
+            let (is_bad, plan) = sqlite_plan_has_scan(conn, sql, required);
+            if is_bad {
+                bad_plans.push(format!("{label}: {plan}"));
+            }
+            plan_map.insert((*label).to_owned(), serde_json::Value::String(plan));
+        }
+        assert!(
+            bad_plans.is_empty(),
+            "unindexed SQLite scan, temp B-tree sort, or unbound filter column detected:\n{}",
+            bad_plans.join("\n")
         );
         emit_scalar(
             "engine.sqlite_plan_scans",
-            "Count of unindexed SQLite full table scans on hot queries (0 = ideal)",
+            "Count of unindexed SQLite scans / temp sorts across 27 hot query shapes (0 = ideal)",
             "count",
-            (obj_scan as u8 + outbox_scan as u8 + plug_scan as u8) as f64,
+            bad_plans.len() as f64,
             Some(0.0),
             serde_json::json!({
-                "full_table_scan": obj_scan || outbox_scan || plug_scan,
-                "objects_by_type_scan": obj_scan,
-                "outbox_by_scope_scan": outbox_scan,
-                "plugin_data_scan": plug_scan,
-                "plans": { "objects": obj_plan, "outbox": outbox_plan, "plugin_data": plug_plan }
+                "audited_queries": audited_queries.len(),
+                "full_table_scan": !bad_plans.is_empty(),
+                "plans": plan_map,
             }),
         );
     }

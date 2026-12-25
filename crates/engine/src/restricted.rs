@@ -570,6 +570,9 @@ impl Engine {
                     "INSERT OR IGNORE INTO workspace_keys (workspace, epoch, key) VALUES (?1, ?2, ?3)",
                     params![workspace.0.to_vec(), item.version as i64, item.key.to_vec()],
                 )?;
+                if inserted > 0 {
+                    self.bump_name_generation();
+                }
                 Ok((inserted > 0).then_some(workspace))
             }
             KeyItemType::ResourceKey => {
@@ -653,6 +656,9 @@ impl Engine {
                         item.key.as_slice()
                     ],
                 )?;
+                if inserted > 0 {
+                    self.bump_name_generation();
+                }
                 Ok((inserted > 0).then_some(workspace))
             }
             KeyItemType::ResourceKey => {

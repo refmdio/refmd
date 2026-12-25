@@ -59,6 +59,16 @@ pub struct SearchHit {
 
 /// How many changed documents a search indexes before it answers, at most.
 const SEARCH_INDEX_STEP: usize = 32;
+/// Cumulative body byte ceiling for synchronous pre-search indexing (`search()`),
+/// always indexing at least 1 pending document so tiny notes finish in < 1 ms
+/// while 100 KiB+ notes never stall interactive search RPCs.
+const SEARCH_INDEX_BYTE_BUDGET: usize = 128 * 1024;
+
+/// Maximum documents indexed in one background FTS5 slice (`index_in_background`).
+const BACKGROUND_INDEX_STEP: usize = 8;
+/// Cumulative body byte ceiling per background FTS5 slice (`index_in_background`),
+/// keeping each Web Worker turn under ~25 ms even on 100 KiB–1 MiB documents.
+const BACKGROUND_INDEX_BYTE_BUDGET: usize = 256 * 1024;
 
 impl Engine {
     /// The account of this device, once it exists.
@@ -255,17 +265,20 @@ impl Engine {
     }
 
     /// Indexes the next changed documents, for clients that index while
-    /// idle: 16 at a time, or 64 while more than 256 wait, as after an
-    /// import or a first catch-up. Clients call it again at once while it
-    /// returns true, yielding in between, so that the engine is never held
-    /// long.
+    /// idle: bounded to at most 8 documents and 256 KiB of body text per slice
+    /// (always advancing by at least 1 document). Clients call it again at once
+    /// while it returns true, yielding in between, so that the engine worker
+    /// is never held long.
     pub fn index_in_background(&self) -> Result<bool, Error> {
         let pending = self.index_pending_count()?;
         if pending == 0 {
             return Ok(false);
         }
-        let step = if pending > 256 { 64 } else { 16 };
-        let indexed = self.index_some_documents(step)?;
+        let indexed = crate::document::index_pending_bounded(
+            self.store().connection(),
+            Some(BACKGROUND_INDEX_STEP),
+            Some(BACKGROUND_INDEX_BYTE_BUDGET),
+        )?;
         Ok(pending > indexed as u64)
     }
 
@@ -390,7 +403,8 @@ impl Engine {
         if self.retried.get(&workspace) == Some(&self.unblocked) {
             return Ok(Changes::default());
         }
-        self.in_batch(|engine| {
+        let mut resolved_pending = 0usize;
+        let changes = self.in_batch(|engine| {
             let mut changes = Changes::default();
             loop {
                 let before = engine.unblocked;
@@ -403,6 +417,7 @@ impl Engine {
                         &mut changes,
                     )?;
                     if evaluation.status != Status::Pending {
+                        resolved_pending += 1;
                         engine.store().connection().execute(
                             "UPDATE objects SET status = ?1, reason = ?2, unread = ?3
                              WHERE scope_kind = 1 AND scope_id = ?4 AND position = ?5",
@@ -422,7 +437,11 @@ impl Engine {
             }
             engine.retried.insert(workspace, engine.unblocked);
             Ok(changes)
-        })
+        })?;
+        if resolved_pending > 0 {
+            self.maybe_save_workspace_checkpoint(workspace)?;
+        }
+        Ok(changes)
     }
 
     /// The objects of a workspace that wait, in order.
@@ -450,26 +469,49 @@ impl Engine {
         workspace: Id,
         object_type: Option<u16>,
     ) -> Result<Vec<(u64, Object, i64)>, Error> {
-        let mut statement = self.store().connection().prepare(
-            "SELECT position, object, status FROM objects
-             WHERE scope_kind = 1 AND scope_id = ?1 AND (?2 IS NULL OR object_type = ?2)
-             ORDER BY position",
-        )?;
-        let rows = statement.query_map(
-            params![workspace.0.to_vec(), object_type.map(i64::from)],
-            |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, Vec<u8>>(1)?,
-                    row.get::<_, i64>(2)?,
-                ))
-            },
-        )?;
+        let connection = self.store().connection();
         let mut objects = Vec::new();
-        for row in rows {
-            let (position, bytes, status) = row?;
-            if let Ok(object) = decode(&bytes) {
-                objects.push((position as u64, object, status));
+        match object_type {
+            Some(ty) => {
+                let mut statement = connection.prepare_cached(
+                    "SELECT position, object, status FROM objects
+                     WHERE scope_kind = 1 AND scope_id = ?1 AND object_type = ?2
+                     ORDER BY position, part",
+                )?;
+                let rows =
+                    statement.query_map(params![workspace.0.as_slice(), i64::from(ty)], |row| {
+                        Ok((
+                            row.get::<_, i64>(0)?,
+                            row.get::<_, Vec<u8>>(1)?,
+                            row.get::<_, i64>(2)?,
+                        ))
+                    })?;
+                for row in rows {
+                    let (position, bytes, status) = row?;
+                    if let Ok(object) = decode(&bytes) {
+                        objects.push((position as u64, object, status));
+                    }
+                }
+            }
+            None => {
+                let mut statement = connection.prepare_cached(
+                    "SELECT position, object, status FROM objects
+                     WHERE scope_kind = 1 AND scope_id = ?1
+                     ORDER BY position, part",
+                )?;
+                let rows = statement.query_map([workspace.0.as_slice()], |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, Vec<u8>>(1)?,
+                        row.get::<_, i64>(2)?,
+                    ))
+                })?;
+                for row in rows {
+                    let (position, bytes, status) = row?;
+                    if let Ok(object) = decode(&bytes) {
+                        objects.push((position as u64, object, status));
+                    }
+                }
             }
         }
         Ok(objects)
@@ -503,7 +545,11 @@ pub(crate) fn search_in(
     query: &str,
     allowed_workspaces: &BTreeSet<Id>,
 ) -> Result<Vec<SearchHit>, Error> {
-    crate::document::index_pending(connection, Some(SEARCH_INDEX_STEP))?;
+    crate::document::index_pending_bounded(
+        connection,
+        Some(SEARCH_INDEX_STEP),
+        Some(SEARCH_INDEX_BYTE_BUDGET),
+    )?;
     if query.trim().is_empty() || allowed_workspaces.is_empty() {
         return Ok(Vec::new());
     }

@@ -93,22 +93,34 @@ impl Engine {
 
         let mut events: Vec<(AnyCommentEvent, bool)> = Vec::new();
         {
-            let mut statement = self.store().connection().prepare(
-                "SELECT object FROM objects WHERE scope_kind = 1 AND scope_id = ?1
-                 AND resource = ?2 AND object_type IN (?3, ?4) AND status = ?5 ORDER BY position",
+            let mut statement = self.store().connection().prepare_cached(
+                "SELECT position, part, object FROM objects
+                 WHERE scope_kind = 1 AND scope_id = ?1 AND resource = ?2
+                   AND object_type IN (?3, ?4) AND status = ?5",
             )?;
             let rows = statement.query_map(
                 params![
-                    workspace.0.to_vec(),
-                    resource.0.to_vec(),
+                    workspace.0.as_slice(),
+                    resource.0.as_slice(),
                     refmd_protocol::sync::ObjectType::CommentEvent.value() as i64,
                     refmd_protocol::sync::ObjectType::CommentEventV2.value() as i64,
                     crate::engine::Status::Accepted as i64,
                 ],
-                |row| row.get::<_, Vec<u8>>(0),
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, Vec<u8>>(2)?,
+                    ))
+                },
             )?;
+            let mut raw_events = Vec::new();
             for row in rows {
-                match decode::<Object>(&row?).and_then(|object| object.parse()) {
+                raw_events.push(row?);
+            }
+            raw_events.sort_by_key(|(pos, part, _)| (*pos, *part));
+            for (_, _, bytes) in raw_events {
+                match decode::<Object>(&bytes).and_then(|object| object.parse()) {
                     Ok(AnyObject::CommentEvent(event)) => {
                         events.push((AnyCommentEvent::V1(event), false));
                     }
