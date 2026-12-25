@@ -29,6 +29,7 @@ struct UnitRenderCtx<'a> {
     pub blank_selected: bool,
     pub block_selected: bool,
     pub visual_bg: Hsla,
+    pub active_code_block: Option<usize>,
 }
 
 /// Outcome of rendering a unit's body: either a complete row element ready to
@@ -40,12 +41,14 @@ enum UnitLayout {
 }
 
 impl<B: Hooks> RenderedEditor<B> {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn render_unit(
         &mut self,
         index: usize,
         unit: &LiveUnit,
         char_range: (usize, usize),
         code_highlights: &CodeBlockHighlights,
+        active_code_block: Option<usize>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -53,12 +56,15 @@ impl<B: Hooks> RenderedEditor<B> {
         let editable = !self.read_only && self.editor.read(cx).editable();
         let source = self.text[unit.range.clone()].to_owned();
         let (start, end) = char_range;
-        let here: Vec<Caret> = self
-            .carets
-            .iter()
-            .filter(|caret| (start..=end).contains(&caret.head))
-            .cloned()
-            .collect();
+        let here: Vec<Caret> = if self.carets.is_empty() {
+            Vec::new()
+        } else {
+            self.carets
+                .iter()
+                .filter(|caret| (start..=end).contains(&caret.head))
+                .cloned()
+                .collect()
+        };
         let visual_bg = cx.theme().primary.opacity(0.24);
         let blank_selected = unit.range.is_empty() && self.unit_is_selected(unit, cx);
         let block_selected = !unit.range.is_empty() && self.unit_is_selected(unit, cx);
@@ -87,6 +93,7 @@ impl<B: Hooks> RenderedEditor<B> {
             blank_selected,
             block_selected,
             visual_bg,
+            active_code_block,
         };
 
         if self.display_mode.is_source() {
@@ -119,11 +126,12 @@ impl<B: Hooks> RenderedEditor<B> {
             )),
             LiveUnitKind::CodeFenceOpen {
                 block_start,
+                language,
                 has_body,
                 has_close,
-                ..
             } => UnitLayout::Complete(self.render_code_fence_open(
                 *block_start,
+                language,
                 *has_body,
                 *has_close,
                 &ctx,

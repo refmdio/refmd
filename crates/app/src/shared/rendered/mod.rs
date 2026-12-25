@@ -205,18 +205,90 @@ struct UndoTypingState {
     was_insert: bool,
 }
 
+/// Virtualized row item rendered by `RenderedEditor`'s variable-height `List`.
+#[derive(Clone, Debug)]
+pub(super) enum DisplayRow {
+    Header {
+        doc_editable: bool,
+        editable: bool,
+        show_draft_props: bool,
+    },
+    ActiveInput {
+        range: Range<usize>,
+        start_line: usize,
+    },
+    Unit {
+        unit_index: usize,
+    },
+    EmptyBody,
+    Tail {
+        editable: bool,
+    },
+}
+
+/// Snapshot of document/UI versions that affect virtualized row mapping or heights.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct DisplaySyncMeta {
+    pub text_version: u64,
+    pub ui_revision: u64,
+    pub doc_editable: bool,
+    pub editable: bool,
+    pub is_source: bool,
+    pub show_rel: bool,
+    pub show_abs: bool,
+    pub active_line: usize,
+    pub show_draft_props: bool,
+    pub active_range: Option<Range<usize>>,
+    pub active_table_range: Option<Range<usize>>,
+    pub props_editing: bool,
+    pub find_match_unit: Option<usize>,
+    pub selection_head_unit: Option<usize>,
+}
+
+/// Theme-scoped per-code-block `syntect` highlight cache so editing text outside
+/// a fenced code block reuses cached highlight spans in `O(1)`.
+#[derive(Default)]
+pub(super) struct PerBlockHighlightCache {
+    pub is_dark: bool,
+    pub theme_name: SharedString,
+    #[allow(clippy::type_complexity)]
+    pub entries: HashMap<u64, (String, String, CodeSpans)>,
+}
+
+/// Shared highlight spans for one fenced code block.
+pub(super) type CodeSpans = Rc<Vec<(Range<usize>, gpui_kit::HighlightStyle)>>;
+
 pub struct RenderedEditor<B: Hooks> {
     backend: Rc<B>,
     editor: Entity<DocumentEditor<B>>,
     /// The document's text as last read from or written to the source
     /// editor (or updated via live `preview_text`).
     text: String,
-    /// Last value observed from `self.editor`'s body, so an unchanged initial
-    /// empty read doesn't overwrite a live `preview_text` update in split view.
+    /// Monotonic revision bumped whenever `text` or `units` changes.
+    text_version: u64,
+    /// Monotonic revision bumped whenever non-text UI state changes row heights
+    /// (folds, callout collapse, properties collapse/types/menus, embeds, marks).
+    ui_revision: u64,
+    /// True when the last source value matches `self.text` directly (avoiding an
+    /// 82 KiB clone in `last_source_text` on every local keystroke).
+    last_source_matches_text: bool,
+    /// Last value observed from `self.editor`'s body when `last_source_matches_text`
+    /// is false (e.g. while `preview_text` diverges from an empty `body`).
     last_source_text: String,
+    /// True while pushing a local mutation into `self.editor`, suppressing echo
+    /// re-sync in `sync_from_source`.
+    syncing_to_source: bool,
     /// Line-native Live Preview units (1:1 lines including blanks, plus
     /// multi-line FrontMatter / Code / Table blocks).
     units: Vec<LiveUnit>,
+    /// Precomputed 1-based starting line numbers for `units` (`1:1` with `units`).
+    unit_start_lines: Vec<usize>,
+    /// Lazily computed `(start_char, end_char)` per unit, populated only when
+    /// remote `carets` are non-empty.
+    #[allow(clippy::type_complexity)]
+    cached_char_ranges: Option<(u64, Rc<Vec<(usize, usize)>>)>,
+    /// Last `text_version` for which `self.views` was pruned.
+    last_views_pruned_version: Option<u64>,
     /// The bytes of `text` that `input` holds, while a unit is edited.
     active: Option<Range<usize>>,
     /// Active table cell when editing a GFM table inline without expanding to
@@ -271,8 +343,8 @@ pub struct RenderedEditor<B: Hooks> {
     unit_hits: Rc<std::cell::RefCell<Vec<UnitHitEntry>>>,
     /// Temporary collector populated while building a single unit's text segments.
     current_unit_segments: Rc<std::cell::RefCell<Vec<TextHitSegment>>>,
-    /// Painted bounds of the document body container (excluding title / properties).
-    body_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// Painted top-of-body boundary (bottom Y of `DisplayRow::Header` when visible).
+    header_bottom: Rc<Cell<Option<Pixels>>>,
     /// Set during render when an inline `$...$` expression is waiting for the
     /// math block renderer to finish producing its SVG.
     inline_math_pending: Rc<Cell<bool>>,
@@ -307,11 +379,11 @@ pub struct RenderedEditor<B: Hooks> {
     scroll_to_find_match: Rc<Cell<bool>>,
     /// The block a document dragged over the editor is over.
     drag_block: Option<usize>,
-    /// Cached syntax-highlighted spans for fenced code blocks keyed by
-    /// `(document text, dark mode, highlight theme name)` so `render()` avoids
-    /// re-running `syntect` on every frame.
+    /// Theme-scoped per-block syntax highlight cache (`(language, body) -> spans`).
+    per_block_highlights: PerBlockHighlightCache,
+    /// Document-level code block highlight map keyed by `(text_version, dark, theme)`.
     #[allow(clippy::type_complexity)]
-    code_highlights_cache: Option<(String, bool, SharedString, Rc<CodeBlockHighlights>)>,
+    code_highlights_cache: Option<(u64, bool, SharedString, Rc<CodeBlockHighlights>)>,
     /// The ranges comments are on, in characters of the document, and
     /// plugins' decorations of the block being edited.
     marks: Vec<super::comments::Mark>,
@@ -345,14 +417,24 @@ pub struct RenderedEditor<B: Hooks> {
     props_edit: Option<ActivePropEdit>,
     /// Key whose Properties type/rename/delete menu is open, if any.
     props_menu: Option<String>,
-    scroll: ScrollHandle,
+    /// Variable-height virtualized list state owning document scroll & row heights.
+    list_state: ListState,
+    display_rows: Vec<DisplayRow>,
+    display_row_hashes: Vec<u64>,
+    active_list_ix: Option<usize>,
+    last_display_meta: Option<DisplaySyncMeta>,
+    /// Deferred fractional scroll target re-snapped after `List::prepaint` measures
+    /// newly visible items at the destination.
+    pending_scroll_fraction: Rc<Cell<Option<f32>>>,
+    /// Last painted scrollbar Y offset, used to emit `Scrolled` during scrollbar thumb drags.
+    last_painted_scroll_y: Rc<Cell<Pixels>>,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
 
 /// Block-level syntax highlight cache entry keyed by opening-fence byte offset:
 /// `(body_start_byte, block_relative_spans)`.
-type CodeBlockHighlights = HashMap<usize, (usize, Vec<(Range<usize>, gpui_kit::HighlightStyle)>)>;
+type CodeBlockHighlights = HashMap<usize, (usize, CodeSpans)>;
 
 /// A rendered block's text, as its Markdown view holds it.
 struct BlockText {
@@ -443,13 +525,33 @@ impl<B: Hooks> RenderedEditor<B> {
             // The caret moves without changing the text.
             cx.observe(&input, |_, _, cx| cx.notify()),
         ];
+        let list_state =
+            ListState::new(0, ListAlignment::Top, px(400.)).with_uniform_item_height(px(28.));
+        let weak_for_scroll = cx.weak_entity();
+        let pending_frac_for_wheel = Rc::new(Cell::new(None));
+        let pending_frac_clear = pending_frac_for_wheel.clone();
+        list_state.set_scroll_handler(move |_, window, cx| {
+            pending_frac_clear.set(None);
+            let weak = weak_for_scroll.clone();
+            window.defer(cx, move |_, cx| {
+                let _ = weak.update(cx, |_, cx| cx.emit(Scrolled));
+            });
+        });
         let units = split_live_units_with(&text, B::renders_block);
+        let start_lines = unit_start_lines(&text, &units);
         let mut editor_view = Self {
             backend,
             editor,
-            last_source_text: text.clone(),
             text,
+            text_version: 1,
+            ui_revision: 1,
+            last_source_matches_text: true,
+            last_source_text: String::new(),
+            syncing_to_source: false,
+            unit_start_lines: start_lines,
             units,
+            cached_char_ranges: None,
+            last_views_pruned_version: None,
             active: None,
             active_table: None,
             table_menu: None,
@@ -474,7 +576,7 @@ impl<B: Hooks> RenderedEditor<B> {
             scroll_to_selection_head: Rc::new(Cell::new(false)),
             unit_hits: Rc::new(std::cell::RefCell::new(Vec::new())),
             current_unit_segments: Rc::new(std::cell::RefCell::new(Vec::new())),
-            body_bounds: Rc::new(Cell::new(None)),
+            header_bottom: Rc::new(Cell::new(None)),
             inline_math_pending: Rc::new(Cell::new(false)),
             _inline_math_watch: None,
             pending_click: Rc::new(Cell::new(None)),
@@ -488,6 +590,7 @@ impl<B: Hooks> RenderedEditor<B> {
             find: None,
             scroll_to_find_match: Rc::new(Cell::new(false)),
             drag_block: None,
+            per_block_highlights: PerBlockHighlightCache::default(),
             code_highlights_cache: None,
             marks: Vec::new(),
             plugin_marks: Vec::new(),
@@ -506,7 +609,13 @@ impl<B: Hooks> RenderedEditor<B> {
             props_types: BTreeMap::new(),
             props_edit: None,
             props_menu: None,
-            scroll: ScrollHandle::new(),
+            list_state,
+            display_rows: Vec::new(),
+            display_row_hashes: Vec::new(),
+            active_list_ix: None,
+            last_display_meta: None,
+            pending_scroll_fraction: pending_frac_for_wheel,
+            last_painted_scroll_y: Rc::new(Cell::new(px(0.))),
             focus,
             _subscriptions: subscriptions,
         };
@@ -528,22 +637,23 @@ impl<B: Hooks> RenderedEditor<B> {
 
     #[cfg(any(test, feature = "perf-harness"))]
     pub fn scroll_offset_y(&self) -> f32 {
-        f32::from(self.scroll.offset().y)
+        f32::from(self.list_state.scroll_px_offset_for_scrollbar().y)
     }
 
     #[cfg(any(test, feature = "perf-harness"))]
     pub fn scroll_by_pixels(&mut self, dy: f32, cx: &mut Context<Self>) -> bool {
-        let max_y = f32::from(self.scroll.max_offset().y);
+        self.pending_scroll_fraction.set(None);
+        let max_y = f32::from(self.list_state.max_offset_for_scrollbar().y);
         if max_y <= 1.0 {
             return false;
         }
-        let cur = f32::from(self.scroll.offset().y);
+        let cur = f32::from(self.list_state.scroll_px_offset_for_scrollbar().y);
         let next = (cur - dy).clamp(-max_y, 0.0);
         if (next - cur).abs() < 0.5 {
             // Wrap back to top if we reached the bottom so repeated wheel steps always move.
-            self.scroll.set_offset(point(px(0.), px(0.)));
+            self.list_state.scroll_to(ListOffset::default());
         } else {
-            self.scroll.set_offset(point(px(0.), px(next)));
+            self.list_state.scroll_by(px(cur - next));
         }
         cx.notify();
         true
@@ -623,6 +733,7 @@ impl<B: Hooks> RenderedEditor<B> {
                 let changed = this.attachments != map;
                 if changed {
                     this.attachments = map.clone();
+                    this.bump_ui_revision();
                     for view in this.views.values() {
                         B::set_markdown_document(view, resource, cx);
                         B::set_markdown_attachments(view, map.clone(), cx);
@@ -642,19 +753,185 @@ impl<B: Hooks> RenderedEditor<B> {
         .detach();
     }
 
-    fn set_text_local(&mut self, text: String) {
-        self.text = text;
+    pub(super) fn bump_ui_revision(&mut self) {
+        self.ui_revision = self.ui_revision.wrapping_add(1);
+    }
+
+    pub(super) fn resplit_units_in_place(&mut self) {
         self.units = if self.display_mode.is_source() {
             split_source_units(&self.text)
         } else {
             split_live_units_with(&self.text, B::renders_block)
         };
+        self.unit_start_lines = unit_start_lines(&self.text, &self.units);
+        self.text_version = self.text_version.wrapping_add(1);
         self.refresh_find_matches();
+    }
+
+    /// Shifts stored byte offsets in `self.folded_starts` and
+    /// `self.callout_collapsed` across a replacement of `edit_range` with
+    /// `inserted` so edits above folded headings/lists or collapsed callouts
+    /// preserve their fold state.
+    pub(super) fn shift_fold_offsets(&mut self, edit_range: Range<usize>, inserted: &str) {
+        if self.folded_starts.is_empty() && self.callout_collapsed.is_empty() {
+            return;
+        }
+        let delta = inserted.len() as isize - edit_range.len() as isize;
+        if delta == 0 && edit_range.is_empty() {
+            return;
+        }
+        let map_key = |key: usize| -> Option<usize> {
+            if key < edit_range.start {
+                Some(key)
+            } else if edit_range.is_empty() && key == edit_range.start {
+                if let Some(nl_pos) = inserted.rfind('\n') {
+                    Some(key + nl_pos + 1)
+                } else {
+                    Some(key)
+                }
+            } else if key >= edit_range.end {
+                Some((key as isize + delta) as usize)
+            } else if key == edit_range.start && !inserted.contains('\n') {
+                Some(key)
+            } else {
+                None
+            }
+        };
+        if !self.folded_starts.is_empty() {
+            self.folded_starts = self
+                .folded_starts
+                .iter()
+                .filter_map(|&k| map_key(k))
+                .collect();
+        }
+        if !self.callout_collapsed.is_empty() {
+            self.callout_collapsed = self
+                .callout_collapsed
+                .iter()
+                .filter_map(|(&k, &v)| map_key(k).map(|nk| (nk, v)))
+                .collect();
+        }
+    }
+
+    fn set_text_local(&mut self, text: String) {
+        if (!self.folded_starts.is_empty() || !self.callout_collapsed.is_empty())
+            && let Some((off, rem, ins)) = crate::shared::text::splice(&self.text, &text)
+        {
+            self.shift_fold_offsets(off..(off + rem), ins);
+        }
+        self.text = text;
+        self.resplit_units_in_place();
+    }
+
+    /// Pushes `self.text` (or a targeted `(range, replacement)` edit of it) to
+    /// `self.editor` without triggering an echo re-read in `sync_from_source`,
+    /// while still picking up any waiting remote merge applied during the call.
+    pub(super) fn push_text_to_editor(
+        &mut self,
+        edit: Option<(Range<usize>, &str)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.last_source_text.clear();
+        self.last_source_matches_text = true;
+        self.syncing_to_source = true;
+        match edit {
+            Some((range, replacement)) => {
+                let full_ref = &self.text;
+                self.editor.update(cx, |editor, cx| {
+                    editor.replace_range(range, replacement, full_ref, window, cx);
+                });
+            }
+            None => {
+                let cloned = self.text.clone();
+                self.editor
+                    .update(cx, |editor, cx| editor.replace_text(cloned, window, cx));
+            }
+        }
+        self.syncing_to_source = false;
+        if !self.editor.read(cx).body_matches(&self.text, cx) {
+            self.sync_from_source(window, cx);
+        }
     }
 
     fn active_unit(&self) -> Option<&LiveUnit> {
         let active = self.active.as_ref()?;
-        self.units.iter().find(|u| unit_overlaps_active(u, active))
+        let start_idx = self.units.partition_point(|u| u.range.end < active.start);
+        self.units[start_idx..]
+            .iter()
+            .take_while(|u| u.range.start <= active.end)
+            .find(|u| unit_overlaps_active(u, active))
+    }
+
+    /// Returns the index in `self.units` containing `byte_offset` in `O(log N)`.
+    pub(super) fn unit_index_for_byte(&self, byte_offset: usize) -> Option<usize> {
+        let start_idx = self.units.partition_point(|u| u.range.end < byte_offset);
+        self.units[start_idx..]
+            .iter()
+            .enumerate()
+            .take_while(|(_, u)| u.range.start <= byte_offset)
+            .find(|(_, u)| {
+                u.range.start <= byte_offset
+                    && (byte_offset < u.range.end
+                        || (u.range.is_empty() && byte_offset == u.range.start)
+                        || byte_offset == u.range.end)
+            })
+            .map(|(off, _)| start_idx + off)
+    }
+
+    /// Returns the 1-based starting line number for byte `offset` using
+    /// precomputed `self.unit_start_lines` in `O(log N)`.
+    pub(super) fn start_line_at_byte(&self, offset: usize) -> usize {
+        let clamped = offset.min(self.text.len());
+        if self.units.is_empty() {
+            return 1;
+        }
+        let idx = self
+            .units
+            .partition_point(|u| u.range.end < clamped)
+            .min(self.units.len() - 1);
+        let unit = &self.units[idx];
+        let base_line = self.unit_start_lines.get(idx).copied().unwrap_or(1);
+        if clamped <= unit.range.start {
+            base_line
+        } else {
+            let end = clamped.min(unit.range.end).min(self.text.len());
+            base_line
+                + self.text.as_bytes()[unit.range.start..end]
+                    .iter()
+                    .filter(|&&b| b == b'\n')
+                    .count()
+        }
+    }
+
+    /// Finds the virtualized `List` index corresponding to `unit_index`, if currently visible/unfolded.
+    pub(super) fn list_ix_for_unit(&self, unit_index: usize) -> Option<usize> {
+        let unit_range = self.units.get(unit_index)?.range.clone();
+        self.display_rows.iter().position(|row| match row {
+            DisplayRow::Unit { unit_index: u } => *u == unit_index,
+            DisplayRow::ActiveInput { range, .. } => {
+                unit_overlaps_active(&self.units[unit_index], range) || *range == unit_range
+            }
+            _ => false,
+        })
+    }
+
+    /// Scrolls `self.list_state` to reveal `list_ix` if it is currently off-screen
+    /// or partially outside the viewport.
+    pub(super) fn reveal_list_item_if_needed(&self, list_ix: usize) {
+        self.pending_scroll_fraction.set(None);
+        let vp = self.list_state.viewport_bounds();
+        if vp.size.height <= px(1.) {
+            self.list_state.scroll_to_reveal_item(list_ix);
+            return;
+        }
+        let needs_reveal = match self.list_state.bounds_for_item(list_ix) {
+            Some(b) => b.top() < vp.top() || b.bottom() > vp.bottom(),
+            None => true,
+        };
+        if needs_reveal {
+            self.list_state.scroll_to_reveal_item(list_ix);
+        }
     }
 
     #[cfg(test)]
@@ -705,6 +982,7 @@ impl<B: Hooks> RenderedEditor<B> {
     pub fn invalidate_embeds(&mut self, cx: &mut Context<Self>) {
         if !self.embed_cache.is_empty() {
             self.embed_cache.clear();
+            self.bump_ui_revision();
             cx.notify();
         }
     }
@@ -718,6 +996,10 @@ impl<B: Hooks> RenderedEditor<B> {
     /// of a split view following live edits in the source pane).
     pub fn preview_text(&mut self, text: String, cx: &mut Context<Self>) {
         if self.read_only && self.text != text {
+            if self.last_source_matches_text {
+                self.last_source_text = std::mem::take(&mut self.text);
+                self.last_source_matches_text = false;
+            }
             self.set_text_local(text);
             cx.notify();
         }
@@ -725,18 +1007,23 @@ impl<B: Hooks> RenderedEditor<B> {
 
     #[cfg(test)]
     pub fn scroll_offset(&self) -> Point<Pixels> {
-        self.scroll.offset()
+        self.list_state.scroll_px_offset_for_scrollbar()
     }
 
     pub fn scroll_fraction(&self) -> Option<f32> {
-        super::preview::scroll_fraction(-self.scroll.offset().y, self.scroll.max_offset().y)
+        super::preview::scroll_fraction(
+            -self.list_state.scroll_px_offset_for_scrollbar().y,
+            self.list_state.max_offset_for_scrollbar().y,
+        )
     }
 
     pub fn set_scroll_fraction(&mut self, fraction: f32, cx: &mut Context<Self>) {
-        let range = self.scroll.max_offset().y;
+        let clamped = fraction.clamp(0., 1.);
+        let range = self.list_state.max_offset_for_scrollbar().y;
         if range > px(1.) {
-            self.scroll
-                .set_offset(point(px(0.), -range * fraction.clamp(0., 1.)));
+            self.pending_scroll_fraction.set(Some(clamped));
+            self.list_state
+                .set_offset_from_scrollbar(point(px(0.), -range * clamped));
             cx.notify();
         }
     }

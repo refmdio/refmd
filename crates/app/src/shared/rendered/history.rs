@@ -21,6 +21,63 @@ impl<B: Hooks> RenderedEditor<B> {
         self.push_undo_snapshot(caret_doc);
     }
 
+    /// Like [`Self::record_undo_typing`], borrowing `self.text[old_range]` so
+    /// callers do not allocate a temporary copy of the old slice.
+    pub(super) fn record_undo_typing_at(
+        &mut self,
+        prev_caret_doc: usize,
+        next_caret_doc: usize,
+        old_range: std::ops::Range<usize>,
+        new_slice: &str,
+    ) {
+        let now = crate::shared::text::now_millis();
+        let old_slice = self.text.get(old_range).unwrap_or("");
+        let old_chars = old_slice.chars().count();
+        let new_chars = new_slice.chars().count();
+        let char_delta = new_chars.abs_diff(old_chars);
+        let is_insert = new_chars > old_chars;
+        let has_newline_change = old_slice.matches('\n').count() != new_slice.matches('\n').count();
+        let inserted_whitespace = is_insert
+            && char_delta == 1
+            && new_slice
+                .as_bytes()
+                .iter()
+                .filter(|b| b.is_ascii_whitespace())
+                .count()
+                > old_slice
+                    .as_bytes()
+                    .iter()
+                    .filter(|b| b.is_ascii_whitespace())
+                    .count();
+        let single_char_edit = !has_newline_change && !inserted_whitespace && char_delta == 1;
+        let can_coalesce = single_char_edit
+            && !self.undo_stack.is_empty()
+            && self.last_undo_typing.is_some_and(|prev| {
+                prev.was_insert == is_insert
+                    && now.saturating_sub(prev.at_ms) <= UNDO_COALESCE_MS
+                    && prev_caret_doc.abs_diff(prev.caret_doc) <= 4
+            });
+        if can_coalesce {
+            self.last_undo_typing = Some(UndoTypingState {
+                at_ms: now,
+                caret_doc: next_caret_doc,
+                was_insert: is_insert,
+            });
+            self.redo_stack.clear();
+            return;
+        }
+        self.push_undo_snapshot(prev_caret_doc);
+        if single_char_edit {
+            self.last_undo_typing = Some(UndoTypingState {
+                at_ms: now,
+                caret_doc: next_caret_doc,
+                was_insert: is_insert,
+            });
+        } else {
+            self.last_undo_typing = None;
+        }
+    }
+
     /// Records an undo snapshot for incremental typing/backspacing, coalescing
     /// consecutive single-character edits in the same direction within
     /// [`UNDO_COALESCE_MS`] so long typing sessions don't exhaust undo history.
@@ -142,9 +199,8 @@ impl<B: Hooks> RenderedEditor<B> {
         self.active_table = None;
         self.table_menu = None;
         self.doc_selection = None;
-        self.set_text_local(text.clone());
-        self.editor
-            .update(cx, |editor, cx| editor.replace_text(text, window, cx));
+        self.set_text_local(text);
+        self.push_text_to_editor(None, window, cx);
         let caret = boundary(&self.text, caret);
         if let Some(unit) = self
             .units

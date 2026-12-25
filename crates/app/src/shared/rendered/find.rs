@@ -430,9 +430,8 @@ impl<B: Hooks> RenderedEditor<B> {
         self.active = None;
         self.active_table = None;
         self.doc_selection = None;
-        self.set_text_local(next.clone());
-        self.editor
-            .update(cx, |editor, cx| editor.replace_text(next, window, cx));
+        self.set_text_local(next);
+        self.push_text_to_editor(Some((range, &replacement_text)), window, cx);
         if let Some(find) = &mut self.find {
             find.matches = find_all_matches(&self.text, &find.query_text, find.case_sensitive);
             find.current = find
@@ -479,9 +478,8 @@ impl<B: Hooks> RenderedEditor<B> {
         self.active = None;
         self.active_table = None;
         self.doc_selection = None;
-        self.set_text_local(next.clone());
-        self.editor
-            .update(cx, |editor, cx| editor.replace_text(next, window, cx));
+        self.set_text_local(next);
+        self.push_text_to_editor(None, window, cx);
         self.refresh_find_matches();
         self.decorate(cx);
         cx.notify();
@@ -523,8 +521,11 @@ impl<B: Hooks> RenderedEditor<B> {
                 })
                 .map(|(_, u)| u.range.start)
                 .collect();
-            for start in to_unfold {
-                self.folded_starts.remove(&start);
+            if !to_unfold.is_empty() {
+                for start in to_unfold {
+                    self.folded_starts.remove(&start);
+                }
+                self.bump_ui_revision();
             }
         }
         self.scroll_to_find_match.set(true);

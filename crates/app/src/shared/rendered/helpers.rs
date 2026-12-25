@@ -31,9 +31,121 @@ pub(super) fn is_interactive_attachment_embed(source: &str) -> bool {
 }
 
 /// Returns the 1-based line number of byte `offset` in `text`.
+#[cfg(test)]
 pub(super) fn line_number_at(text: &str, offset: usize) -> usize {
     let clamped = offset.min(text.len());
     text[..clamped].bytes().filter(|&b| b == b'\n').count() + 1
+}
+
+/// Computes the 1-based starting line number for every `LiveUnit` in a single
+/// `O(N)` byte scan over `text`.
+pub(super) fn unit_start_lines(text: &str, units: &[LiveUnit]) -> Vec<usize> {
+    let mut out = Vec::with_capacity(units.len());
+    let bytes = text.as_bytes();
+    let mut pos = 0usize;
+    let mut line = 1usize;
+    for unit in units {
+        let target = unit.range.start.min(bytes.len());
+        if target >= pos {
+            line += bytecount_newlines(&bytes[pos..target]);
+        } else {
+            line = bytecount_newlines(&bytes[..target]) + 1;
+        }
+        pos = target;
+        out.push(line);
+    }
+    out
+}
+
+#[inline]
+fn bytecount_newlines(slice: &[u8]) -> usize {
+    slice.iter().filter(|&&b| b == b'\n').count()
+}
+
+/// Draws a zero-layout-impact floating overlay (`CodeFenceOpen` language/copy
+/// badge, table grab menu, or property type menu) via `Window::defer_draw` so
+/// it paints and hit-tests above subsequent virtualized `List` rows while
+/// remaining clipped to the enclosing `List`'s `ContentMask`.
+pub(super) fn masked_deferred(child: impl IntoElement) -> AnyElement {
+    let mut child = Some(child.into_any_element());
+    canvas(
+        move |bounds, window, cx| {
+            let Some(mut el) = child.take() else {
+                return;
+            };
+            el.layout_as_root(
+                size(
+                    AvailableSpace::Definite(bounds.size.width),
+                    AvailableSpace::Definite(bounds.size.height),
+                ),
+                window,
+                cx,
+            );
+            let mask = window.content_mask();
+            window.defer_draw(el, bounds.origin, 1, Some(mask));
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0()
+    .into_any_element()
+}
+
+/// Fast 64-bit hash of `(language, code_body)` for per-block `syntect` caching.
+pub(super) fn hash_code_block(language: &str, body: &str) -> u64 {
+    use std::hash::{Hash as _, Hasher as _};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    language.hash(&mut hasher);
+    body.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Whether replacing `old_slice` with `new_slice` inside `kind` at `range_start`
+/// is guaranteed to preserve the exact `LiveUnit` sequence and `LiveUnitKind`
+/// (merely shifting downstream byte ranges by `new_slice.len() - old_slice.len()`).
+pub(super) fn can_fast_patch_single_line_unit(
+    kind: &LiveUnitKind,
+    old_slice: &str,
+    new_slice: &str,
+    renders_old_or_new: bool,
+) -> bool {
+    if renders_old_or_new
+        || old_slice.contains('\n')
+        || new_slice.contains('\n')
+        || old_slice.contains('\r')
+        || new_slice.contains('\r')
+    {
+        return false;
+    }
+    match kind {
+        LiveUnitKind::Paragraph => {
+            let old_trim = old_slice.trim_start();
+            let new_trim = new_slice.trim_start();
+            !new_trim.is_empty()
+                && !new_slice.starts_with("  ")
+                && !new_slice.starts_with('\t')
+                && !old_slice.contains('|')
+                && !new_slice.contains('|')
+                && !is_block_starter_byte(old_trim.as_bytes().first().copied())
+                && !is_block_starter_byte(new_trim.as_bytes().first().copied())
+        }
+        LiveUnitKind::CodeLine { .. } => {
+            let new_trim = new_slice.trim_start();
+            !new_trim.starts_with("```") && !new_trim.starts_with("~~~")
+        }
+        _ => false,
+    }
+}
+
+#[inline]
+fn is_block_starter_byte(b: Option<u8>) -> bool {
+    matches!(
+        b,
+        Some(
+            b'#' | b'-' | b'*' | b'+' | b'_' | b'>' | b'`' | b'~' | b'$' | b'!' | b'[' | b':' | b'0'
+                ..=b'9'
+        )
+    )
 }
 
 /// Hybrid relative line number label: shows the absolute 1-based line number on

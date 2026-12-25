@@ -17,6 +17,7 @@ impl<B: Hooks> RenderedEditor<B> {
     pub fn set_carets(&mut self, carets: Vec<Caret>, cx: &mut Context<Self>) {
         if carets != self.carets {
             self.carets = carets;
+            self.bump_ui_revision();
             self.decorate(cx);
             cx.notify();
         }
@@ -409,9 +410,8 @@ impl<B: Hooks> RenderedEditor<B> {
         next.push_str(replacement);
         next.push_str(&self.text[range.end..]);
         let caret_doc = range.start + replacement.len();
-        self.set_text_local(next.clone());
-        self.editor
-            .update(cx, |editor, cx| editor.replace_text(next, window, cx));
+        self.set_text_local(next);
+        self.push_text_to_editor(Some((range, replacement)), window, cx);
         let target_range = self
             .units
             .iter()
@@ -532,8 +532,8 @@ impl<B: Hooks> RenderedEditor<B> {
         if self.units.is_empty() {
             return;
         }
-        if let Some(body) = self.body_bounds.get()
-            && event.position.y < body.top()
+        if let Some(bottom) = self.header_bottom.get()
+            && event.position.y < bottom
         {
             return;
         }
@@ -729,7 +729,7 @@ impl<B: Hooks> RenderedEditor<B> {
 
         self.apply_drag_head_at(drag.anchor, pos, window, cx);
 
-        let delta = compute_drag_scroll_delta(pos.y, self.scroll.bounds());
+        let delta = compute_drag_scroll_delta(pos.y, self.list_state.viewport_bounds());
         self.update_drag_auto_scroll(delta, cx);
     }
 
@@ -792,12 +792,13 @@ impl<B: Hooks> RenderedEditor<B> {
                         if !drag.activated {
                             return false;
                         }
-                        let offset = this.scroll.offset();
-                        let max_y = this.scroll.max_offset().y;
-                        let next_y = (offset.y - delta).clamp(-max_y, px(0.));
-                        let scrolled = (f32::from(next_y) - f32::from(offset.y)).abs() > 0.25;
+                        let prev_y = this.list_state.scroll_px_offset_for_scrollbar().y;
+                        this.pending_scroll_fraction.set(None);
+                        this.list_state.scroll_by(delta);
+                        let next_y = this.list_state.scroll_px_offset_for_scrollbar().y;
+                        let scrolled = (f32::from(next_y) - f32::from(prev_y)).abs() > 0.25;
                         if scrolled {
-                            this.scroll.set_offset(point(offset.x, next_y));
+                            // ListState anchor updated above.
                         }
                         if let Some(pos) = this.last_drag_pos {
                             let head = if !scrolled && delta < px(0.) {

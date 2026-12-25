@@ -30,8 +30,7 @@ impl<B: Hooks> RenderedEditor<B> {
                     == wanted
         }) {
             if self.read_only {
-                let frac = index as f32 / self.units.len().max(1) as f32;
-                self.set_scroll_fraction(frac, cx);
+                self.reveal_readonly_unit(index, cx);
             } else {
                 self.edit_unit(index, false, window, cx);
             }
@@ -50,8 +49,7 @@ impl<B: Hooks> RenderedEditor<B> {
                 == Some(block_id)
         }) {
             if self.read_only {
-                let frac = index as f32 / self.units.len().max(1) as f32;
-                self.set_scroll_fraction(frac, cx);
+                self.reveal_readonly_unit(index, cx);
             } else {
                 self.edit_unit(index, false, window, cx);
             }
@@ -100,6 +98,7 @@ impl<B: Hooks> RenderedEditor<B> {
             };
             let _ = this.update(cx, |this, cx| {
                 this.embed_cache.insert(cache_key, entry);
+                this.bump_ui_revision();
                 cx.notify();
             });
         })
@@ -117,8 +116,7 @@ impl<B: Hooks> RenderedEditor<B> {
             |u| matches!(&u.kind, LiveUnitKind::FootnoteDef { id: def_id, .. } if def_id == id),
         ) {
             if self.read_only {
-                let frac = index as f32 / self.units.len().max(1) as f32;
-                self.set_scroll_fraction(frac, cx);
+                self.reveal_readonly_unit(index, cx);
             } else {
                 self.edit_unit(index, false, window, cx);
             }
@@ -142,8 +140,7 @@ impl<B: Hooks> RenderedEditor<B> {
                     .is_some_and(|s| s.contains(&needle))
         }) {
             if self.read_only {
-                let frac = index as f32 / self.units.len().max(1) as f32;
-                self.set_scroll_fraction(frac, cx);
+                self.reveal_readonly_unit(index, cx);
             } else {
                 self.edit_unit(index, false, window, cx);
             }
@@ -175,10 +172,22 @@ impl<B: Hooks> RenderedEditor<B> {
         (!out.is_empty()).then_some(out)
     }
 
+    fn reveal_readonly_unit(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(ix) = self.list_ix_for_unit(index) {
+            self.pending_scroll_fraction.set(None);
+            self.list_state.scroll_to_reveal_item(ix);
+            cx.notify();
+        } else {
+            let frac = index as f32 / self.units.len().max(1) as f32;
+            self.set_scroll_fraction(frac, cx);
+        }
+    }
+
     pub(super) fn toggle_fold(&mut self, start: usize, cx: &mut Context<Self>) {
         if !self.folded_starts.remove(&start) {
             self.folded_starts.insert(start);
         }
+        self.bump_ui_revision();
         cx.notify();
     }
 
@@ -194,6 +203,7 @@ impl<B: Hooks> RenderedEditor<B> {
             .copied()
             .unwrap_or(default_collapsed);
         self.callout_collapsed.insert(start, !current);
+        self.bump_ui_revision();
         cx.notify();
     }
 
@@ -274,9 +284,8 @@ impl<B: Hooks> RenderedEditor<B> {
         next.push_str(&self.text[..range.start]);
         next.push_str(replacement);
         next.push_str(&self.text[range.end..]);
-        self.set_text_local(next.clone());
-        self.editor
-            .update(cx, |editor, cx| editor.replace_text(next, window, cx));
+        self.set_text_local(next);
+        self.push_text_to_editor(Some((range, replacement)), window, cx);
         cx.notify();
     }
 
@@ -300,10 +309,11 @@ impl<B: Hooks> RenderedEditor<B> {
             next.push_str("\n\n");
         }
         if next != self.text {
-            self.record_undo(self.text.len());
-            self.set_text_local(next.clone());
-            self.editor
-                .update(cx, |editor, cx| editor.replace_text(next, window, cx));
+            let old_len = self.text.len();
+            let added = next[old_len..].to_owned();
+            self.record_undo(old_len);
+            self.set_text_local(next);
+            self.push_text_to_editor(Some((old_len..old_len, &added)), window, cx);
         }
         let end = self.text.len();
         self.last_block = self.units.len().saturating_sub(1);
@@ -474,8 +484,7 @@ impl<B: Hooks> RenderedEditor<B> {
             .iter()
             .position(|u| bytes.start >= u.range.start && bytes.start <= u.range.end)
         {
-            let total = self.units.len().max(1) as f32;
-            self.set_scroll_fraction(unit_idx as f32 / total, cx);
+            self.reveal_readonly_unit(unit_idx, cx);
         }
         cx.notify();
     }
@@ -559,7 +568,8 @@ impl<B: Hooks> RenderedEditor<B> {
             input.set_selected_range(caret..caret, cx);
             input.focus(window, cx);
         });
-        self.scroll.set_offset(point(px(0.), px(0.)));
+        self.pending_scroll_fraction.set(None);
+        self.list_state.scroll_to(ListOffset::default());
         cx.notify();
         true
     }
@@ -704,14 +714,18 @@ impl<B: Hooks> RenderedEditor<B> {
             if !up && self.editor.read(cx).editable() {
                 self.active_table = None;
                 let mut next_text = self.text.clone();
+                let mut appended = false;
+                let old_len = self.text.len();
                 if !next_text.ends_with('\n') {
-                    self.record_undo(self.text.len());
+                    self.record_undo(old_len);
                     next_text.push('\n');
+                    appended = true;
                 }
                 let end = next_text.len();
-                self.set_text_local(next_text.clone());
-                self.editor
-                    .update(cx, |editor, cx| editor.replace_text(next_text, window, cx));
+                self.set_text_local(next_text);
+                if appended {
+                    self.push_text_to_editor(Some((old_len..old_len, "\n")), window, cx);
+                }
                 self.last_block = self.units.len().saturating_sub(1);
                 self.edit_range_at(end..end, 0, window, cx);
                 return true;
@@ -775,14 +789,18 @@ impl<B: Hooks> RenderedEditor<B> {
                 })
             {
                 let mut next_text = self.text.clone();
+                let mut appended = false;
+                let old_len = self.text.len();
                 if !next_text.ends_with('\n') {
-                    self.record_undo(self.text.len());
+                    self.record_undo(old_len);
                     next_text.push('\n');
+                    appended = true;
                 }
                 let end = next_text.len();
-                self.set_text_local(next_text.clone());
-                self.editor
-                    .update(cx, |editor, cx| editor.replace_text(next_text, window, cx));
+                self.set_text_local(next_text);
+                if appended {
+                    self.push_text_to_editor(Some((old_len..old_len, "\n")), window, cx);
+                }
                 self.last_block = self.units.len().saturating_sub(1);
                 self.edit_range_at(end..end, 0, window, cx);
                 return true;
@@ -1028,9 +1046,8 @@ impl<B: Hooks> RenderedEditor<B> {
         next.push_str(&value);
         next.push_str(&self.text[active.end..]);
         let new_end = prev.range.end + value.len();
-        self.set_text_local(next.clone());
-        self.editor
-            .update(cx, |editor, cx| editor.replace_text(next, window, cx));
+        self.set_text_local(next);
+        self.push_text_to_editor(Some((prev.range.end..active.end, &value)), window, cx);
         self.last_block = prev_idx;
         self.edit_range_at(prev.range.start..new_end, join_caret, window, cx);
         true
@@ -1078,9 +1095,12 @@ impl<B: Hooks> RenderedEditor<B> {
         next.push_str(&value);
         next.push_str(&self.text[next_unit.range.start..]);
         let new_end = active.start + value.len() + next_unit.range.len();
-        self.set_text_local(next.clone());
-        self.editor
-            .update(cx, |editor, cx| editor.replace_text(next, window, cx));
+        self.set_text_local(next);
+        self.push_text_to_editor(
+            Some((active.start..next_unit.range.start, &value)),
+            window,
+            cx,
+        );
         self.edit_range_at(active.start..new_end, join_caret, window, cx);
         true
     }

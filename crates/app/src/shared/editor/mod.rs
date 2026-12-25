@@ -102,17 +102,25 @@ pub struct DocumentEditor<B: Backend> {
     /// The text and title last read from or written to the backend.
     synced_text: String,
     last_body_len: usize,
+    suppressed_body_changes: usize,
     synced_title: String,
     /// Monotonic counter incremented on local title edits/renames so stale
     /// `sync_title` replies cannot overwrite a newer title.
     title_gen: u64,
     save: Option<Task<()>>,
-    /// A `set_text` call is currently executing in the backend; further edits
-    /// coalesce into `save_dirty` until it returns and cooldown expires.
-    save_in_flight: bool,
+    /// Number of `set_text` calls currently executing in the backend; typing
+    /// edits coalesce into `save_dirty` until in-flight writes finish and
+    /// cooldown expires, while explicit `save_now` calls enqueue immediately.
+    save_in_flight_count: usize,
+    save_seq: u64,
+    applied_save_seq: u64,
+    in_flight_text: Option<String>,
     save_dirty: bool,
-    /// A change from others arrived while text was being composed.
+    /// A change from others arrived while text was being composed or an async
+    /// `set_text` was in flight.
     remote_waiting: bool,
+    remote_drain_scheduled: bool,
+    window_handle: AnyWindowHandle,
     /// Where the caret goes after the next merge, as after text a plugin
     /// inserted at it.
     caret_after_merge: Option<usize>,
@@ -268,24 +276,39 @@ impl<B: Backend> DocumentEditor<B> {
         let subscriptions = vec![
             cx.subscribe_in(&body, window, |this, _, event, window, cx| match event {
                 InputEvent::Change => {
+                    if this.suppressed_body_changes > 0 {
+                        this.suppressed_body_changes -= 1;
+                        this.last_body_len = this.body.read(cx).text().len();
+                        return;
+                    }
                     let prev_len = this.last_body_len;
-                    let current = this.body.read(cx).value().to_string();
-                    this.last_body_len = current.len();
-                    if this.editable
+                    let new_len = this.body.read(cx).text().len();
+                    this.last_body_len = new_len;
+                    if new_len == prev_len + 1
+                        && this.editable
                         && this.body.focus_handle(cx).is_focused(window)
                         && !this.body.read(cx).is_composing()
                         && !this.nvim_is_non_insert()
                     {
-                        let cursor = this.body.read(cx).cursor();
-                        if let Some((closed, new_cursor)) =
-                            super::lists::auto_close_fence_on_type(prev_len, &current, cursor)
-                        {
-                            this.last_body_len = closed.len();
-                            let pos = position(&closed, new_cursor);
-                            this.body.update(cx, |body, cx| {
-                                body.set_value(closed, window, cx);
-                                body.set_cursor_position(pos, window, cx);
-                            });
+                        let (cursor, maybe_fence_char) = {
+                            let state = this.body.read(cx);
+                            let c = state.cursor();
+                            let ch = (c > 0 && c <= state.text().len())
+                                .then(|| state.text().byte(c - 1));
+                            (c, ch)
+                        };
+                        if matches!(maybe_fence_char, Some(b'`' | b'~')) {
+                            let current = this.body.read(cx).value().to_string();
+                            if let Some((closed, new_cursor)) =
+                                super::lists::auto_close_fence_on_type(prev_len, &current, cursor)
+                            {
+                                this.last_body_len = closed.len();
+                                let pos = position(&closed, new_cursor);
+                                this.body.update(cx, |body, cx| {
+                                    body.set_value(closed, window, cx);
+                                    body.set_cursor_position(pos, window, cx);
+                                });
+                            }
                         }
                     }
                     this.schedule_save(cx);
@@ -314,13 +337,19 @@ impl<B: Backend> DocumentEditor<B> {
             plugin_marks: None,
             comment_marks: None,
             last_body_len: text.len(),
+            suppressed_body_changes: 0,
             synced_text: text,
             synced_title: title_value,
             title_gen: 0,
             save: None,
-            save_in_flight: false,
+            save_in_flight_count: 0,
+            save_seq: 0,
+            applied_save_seq: 0,
+            in_flight_text: None,
             save_dirty: false,
             remote_waiting: false,
+            remote_drain_scheduled: false,
+            window_handle: window.window_handle(),
             caret_after_merge: None,
             pending,
             focus_title_on_load: false,
@@ -480,7 +509,13 @@ impl<B: Backend> DocumentEditor<B> {
 
     /// The current byte length of the document text.
     pub fn text_len(&self, cx: &App) -> usize {
-        self.body.read(cx).value().len()
+        self.body.read(cx).text().len()
+    }
+
+    /// Whether `self.body` currently holds `expected` without materializing an
+    /// owned `String` from the underlying `Rope`.
+    pub(crate) fn body_matches(&self, expected: &str, cx: &App) -> bool {
+        rope_matches(self.body.read(cx).text(), expected)
     }
 
     /// Continues, ends, indents, or outdents the Markdown list item or quote
@@ -503,17 +538,73 @@ impl<B: Backend> DocumentEditor<B> {
     /// Replaces the text, as an edit of the document, and saves it after a
     /// pause; rendered editing writes its changes this way.
     pub fn replace_text(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.editable || self.body.read(cx).value() == text.as_str() {
+        if !self.editable || self.body_matches(&text, cx) {
             return;
         }
+        self.last_body_len = text.len();
         self.body
             .update(cx, |body, cx| body.set_value(text, window, cx));
         self.schedule_save(cx);
+        if self.remote_waiting && !self.body.read(cx).is_composing() {
+            self.refresh(window, cx);
+        }
+    }
+
+    /// Applies a targeted UTF-8 byte-range replacement in `self.body` without
+    /// rebuilding the entire rope, soft-wrap display map, or syntax highlighter,
+    /// falling back to `set_value(full_text)` if `self.body` is composing or
+    /// out of sync.
+    pub(crate) fn replace_range(
+        &mut self,
+        range: std::ops::Range<usize>,
+        replacement: &str,
+        full_text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.editable || self.body_matches(full_text, cx) {
+            return;
+        }
+        let can_incremental = {
+            let body = self.body.read(cx);
+            let rope = body.text();
+            !body.is_composing()
+                && range.start <= range.end
+                && range.end <= rope.len()
+                && rope.len() - range.len() + replacement.len() == full_text.len()
+                && rope.is_char_boundary(range.start)
+                && rope.is_char_boundary(range.end)
+        };
+        if can_incremental {
+            let repl = SharedString::from(replacement.to_owned());
+            // `EditorState::replace` emits one `InputEvent::Change`, which GPUI
+            // delivers after any outer `Entity<DocumentEditor>::update` finishes;
+            // consume it via counter so it never triggers a duplicate `schedule_save`.
+            self.suppressed_body_changes += 1;
+            self.body.update(cx, |body, cx| {
+                body.set_selected_range(range, cx);
+                body.replace(repl, window, cx);
+            });
+            if !self.body_matches(full_text, cx) {
+                let full_owned = full_text.to_owned();
+                self.body
+                    .update(cx, |body, cx| body.set_value(full_owned, window, cx));
+            }
+        } else {
+            let full_owned = full_text.to_owned();
+            self.body
+                .update(cx, |body, cx| body.set_value(full_owned, window, cx));
+        }
+        self.last_body_len = full_text.len();
+        self.schedule_save(cx);
+        if self.remote_waiting && !self.body.read(cx).is_composing() {
+            self.refresh(window, cx);
+        }
     }
 
     #[cfg(feature = "perf-harness")]
     pub fn is_save_in_flight(&self) -> bool {
-        self.save_in_flight || self.save_dirty || self.save.is_some()
+        self.save_in_flight_count > 0 || self.save_dirty || self.save.is_some()
     }
 
     #[cfg(any(test, feature = "perf-harness"))]
@@ -568,4 +659,21 @@ impl<B: Backend> DocumentEditor<B> {
 fn position(text: &str, offset: usize) -> Position {
     let (line, column) = line_and_column(text, offset);
     Position::new(line, column)
+}
+
+/// Zero-allocation comparison between a [`gpui_kit::component::input::Rope`]
+/// and an expected UTF-8 `&str`.
+pub(crate) fn rope_matches(rope: &gpui_kit::component::input::Rope, expected: &str) -> bool {
+    if rope.len() != expected.len() {
+        return false;
+    }
+    let mut offset = 0usize;
+    for chunk in rope.chunks() {
+        let end = offset + chunk.len();
+        if expected.as_bytes().get(offset..end) != Some(chunk.as_bytes()) {
+            return false;
+        }
+        offset = end;
+    }
+    offset == expected.len()
 }

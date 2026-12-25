@@ -133,9 +133,8 @@ impl<B: Hooks> RenderedEditor<B> {
         next.push_str(&new_md);
         next.push_str(&self.text[table_range.end..]);
         let new_range = table_range.start..table_range.start + new_md.len();
-        self.set_text_local(next.clone());
-        self.editor
-            .update(cx, |editor, cx| editor.replace_text(next, window, cx));
+        self.set_text_local(next);
+        self.push_text_to_editor(Some((table_range, &new_md)), window, cx);
         if let Some((row, col)) = focus_cell {
             let row = row.min(table.row_count().saturating_sub(1));
             let col = col.min(table.col_count().saturating_sub(1));

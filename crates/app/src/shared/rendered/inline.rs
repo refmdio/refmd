@@ -982,7 +982,7 @@ fn slice_styled_ranges(
         .filter_map(|(r, style)| {
             let start = r.start.max(window.start);
             let end = r.end.min(window.end);
-            (start < end).then_some(((start - window.start)..(end - window.start), *style))
+            (start < end).then(|| ((start - window.start)..(end - window.start), *style))
         })
         .collect();
     let ln = links

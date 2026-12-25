@@ -1,32 +1,24 @@
 //! GPUI `Render` / `Focusable` implementation and block rendering for [`RenderedEditor`].
 
+use std::borrow::Cow;
+use std::hash::{Hash, Hasher as _};
+
 use super::*;
 
-struct CodeBlockGroup {
-    block_start: usize,
-    language: String,
-    rows: Vec<AnyElement>,
-}
-
+#[derive(Clone, Copy)]
 struct RowBuildCtx {
     is_source: bool,
     show_rel: bool,
     show_abs: bool,
     active_line: usize,
-    active_start_line: usize,
     active_code_block: Option<usize>,
-    active_code_info: Option<(usize, Option<String>)>,
 }
 
-fn code_block_info(kind: &LiveUnitKind) -> Option<(usize, Option<&str>)> {
+fn code_block_start_of(kind: &LiveUnitKind) -> Option<usize> {
     match kind {
-        LiveUnitKind::CodeFenceOpen {
-            block_start,
-            language,
-            ..
-        } => Some((*block_start, Some(language.as_str()))),
-        LiveUnitKind::CodeLine { block_start, .. }
-        | LiveUnitKind::CodeFenceClose { block_start } => Some((*block_start, None)),
+        LiveUnitKind::CodeFenceOpen { block_start, .. }
+        | LiveUnitKind::CodeLine { block_start, .. }
+        | LiveUnitKind::CodeFenceClose { block_start } => Some(*block_start),
         _ => None,
     }
 }
@@ -67,32 +59,41 @@ impl<B: Hooks> Render for RenderedEditor<B> {
 
         let doc_editable = self.editor.read(cx).editable();
         let editable = !self.read_only && doc_editable;
-        let units = self.units.clone();
         let is_source = self.display_mode.is_source();
         let chain_name = if is_source { "source" } else { "rendered" };
 
         self.sync_nvim_viewport(window, cx);
-        let children = self.build_rendered_rows(&units, window, cx);
-        self.sync_post_render_state(&units, window, cx);
+        let row_ctx = self.sync_display_items(doc_editable, editable, cx);
+        self.resolve_pending_list_reveals();
+        self.sync_post_render_state(window, cx);
 
         let empty = self.units.is_empty() && self.active.is_none();
         let drag_listener_canvas = self.render_drag_listener_canvas(cx);
-        let body_bounds_slot = self.body_bounds.clone();
-        let body_bounds_canvas = canvas(
-            |_, _, _| {},
-            move |bounds, _, _, _| {
-                body_bounds_slot.set(Some(bounds));
-            },
-        )
-        .absolute()
-        .inset_0();
-        let show_draft_props = !is_source
-            && !self.read_only
-            && self.props_edit == Some(super::ActivePropEdit::AddKey)
-            && !self
-                .units
-                .iter()
-                .any(|u| u.kind == LiveUnitKind::FrontMatter);
+        let scroll_sync_canvas = self.render_scroll_sync_canvas(cx);
+        let viewport_narrow = window.viewport_size().width < px(640.);
+
+        // Anchor the `"rendered-body"` / `"source-body"` accessibility container
+        // on the first body row when near the top of the document, or on the top
+        // visible body row when scrolled further down so `find_by_label` always
+        // resolves to a mounted body row.
+        let last_body_ix = self.display_rows.len().saturating_sub(2).max(1);
+        let scroll_top_ix = self.list_state.logical_scroll_top().item_ix;
+        let anchor_body_ix = if scroll_top_ix <= 1 {
+            1
+        } else {
+            scroll_top_ix.min(last_body_ix)
+        };
+
+        let weak = cx.entity().downgrade();
+        let list_element = list(self.list_state.clone(), move |ix, window, cx| {
+            weak.update(cx, |this, cx| {
+                this.render_virtual_row(ix, anchor_body_ix, row_ctx, window, cx)
+            })
+            .unwrap_or_else(|_| div().into_any_element())
+        })
+        .size_full()
+        .when(viewport_narrow, |this| this.px_6())
+        .when(!viewport_narrow, |this| this.px_8());
 
         let scroll_area = div()
             .id("rendered-editor")
@@ -114,12 +115,17 @@ impl<B: Hooks> Render for RenderedEditor<B> {
                     cx.stop_propagation();
                 }
             }))
-            .relative()
-            .size_full()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
-            .on_scroll(cx.listener(|_, _, window, cx| {
-                cx.defer_in(window, |_, _, cx| cx.emit(Scrolled));
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
+                if !this.list_state.viewport_bounds().contains(&event.position) {
+                    let line_h = window.rem_size() * 1.5;
+                    let dy = event.delta.pixel_delta(line_h).y;
+                    if dy != px(0.) {
+                        this.pending_scroll_fraction.set(None);
+                        this.list_state.scroll_by(-dy);
+                        cx.defer_in(window, |_, _, cx| cx.emit(Scrolled));
+                        cx.notify();
+                    }
+                }
             }))
             .on_mouse_down(
                 MouseButton::Left,
@@ -139,6 +145,9 @@ impl<B: Hooks> Render for RenderedEditor<B> {
                     this.finish_mouse_drag();
                 }),
             )
+            .relative()
+            .size_full()
+            .overflow_hidden()
             .flex()
             .flex_col()
             .items_center()
@@ -154,66 +163,15 @@ impl<B: Hooks> Render for RenderedEditor<B> {
                         "rendered-content"
                     })
                     .test_support()
-                    .flex_shrink_0()
+                    .flex_1()
+                    .min_h_0()
                     .w_full()
                     .max_w(rems(crate::shared::panes::READABLE_WITH_MARGINS))
-                    .when(window.viewport_size().width < px(640.), |this| {
-                        this.px_6().pt_2()
-                    })
-                    .when(window.viewport_size().width >= px(640.), |this| {
-                        this.px_8().pt_8()
-                    })
-                    .pb_16()
                     .gap_0()
                     .themed(&content_chain(chain_name), cx)
-                    .when(!doc_editable, |this| {
-                        this.child(crate::shared::editor::read_only_notice(cx))
-                    })
-                    .child(self.render_title_block(editable, cx))
-                    .when(show_draft_props, |this| {
-                        this.child(
-                            v_flex()
-                                .w_full()
-                                .pb_3()
-                                .mb_3()
-                                .border_b_1()
-                                .border_color(cx.theme().border)
-                                .child(self.render_draft_property_row(cx)),
-                        )
-                    })
-                    .child(
-                        v_flex()
-                            .id(if is_source {
-                                "source-body"
-                            } else {
-                                "rendered-body"
-                            })
-                            .test_support()
-                            .aria_label(tr("editor.text"))
-                            .relative()
-                            .w_full()
-                            .gap_0()
-                            .child(body_bounds_canvas)
-                            .children(children),
-                    )
-                    // Empty canvas below the last block: clicking it appends a
-                    // new paragraph and starts editing immediately.
-                    .when(editable, |this| {
-                        this.child(
-                            div()
-                                .id("rendered-canvas-tail")
-                                .h(rems(8.))
-                                .w_full()
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    if this.drag_selected {
-                                        this.drag_selected = false;
-                                        return;
-                                    }
-                                    this.append_block(window, cx);
-                                })),
-                        )
-                    }),
+                    .child(list_element),
             )
+            .child(scroll_sync_canvas)
             .when(empty && editable, |this| {
                 this.on_mouse_down(
                     MouseButton::Left,
@@ -228,7 +186,7 @@ impl<B: Hooks> Render for RenderedEditor<B> {
             .relative()
             .size_full()
             .child(scroll_area)
-            .vertical_scrollbar(&self.scroll)
+            .vertical_scrollbar(&self.list_state)
             .children(self.render_find_bar(cx))
             .children(self.editor.read(cx).render_nvim_cmdline(cx))
     }
@@ -276,15 +234,15 @@ impl<B: Hooks> RenderedEditor<B> {
         }
     }
 
-    fn build_rendered_rows(
+    /// Synchronizes `self.display_rows` and `self.list_state` with minimal
+    /// incremental `splice_focusable` operations so untouched row measurements
+    /// and scroll anchors stay intact.
+    fn sync_display_items(
         &mut self,
-        units: &[LiveUnit],
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
-        let char_ranges = unit_char_ranges(&self.text, units);
-        let code_highlights = self.compute_code_block_highlights(cx);
-        let active = self.active.clone();
+        doc_editable: bool,
+        editable: bool,
+        cx: &Context<Self>,
+    ) -> RowBuildCtx {
         let is_source = self.display_mode.is_source();
         let show_abs = is_source && self.show_line_numbers;
         let (show_rel, active_line) = {
@@ -294,168 +252,513 @@ impl<B: Hooks> RenderedEditor<B> {
                 ed.nvim_state().line.max(1),
             )
         };
-        let active_start_line = active
-            .as_ref()
-            .map(|r| line_number_at(&self.text, r.start))
-            .unwrap_or(active_line);
-        let active_code_info = self.active_unit().and_then(|u| {
-            code_block_info(&u.kind).map(|(start, lang)| (start, lang.map(str::to_owned)))
-        });
+        let active_code_block = self.active_code_block_start();
         let row_ctx = RowBuildCtx {
             is_source,
             show_rel,
             show_abs,
             active_line,
-            active_start_line,
-            active_code_block: self.active_code_block_start(),
-            active_code_info,
+            active_code_block,
         };
-        let active_find_match = self.active_find_match();
-        let selection_head = self.doc_selection.map(|(_, h)| h);
+        let show_draft_props = !is_source
+            && !self.read_only
+            && self.props_edit == Some(super::ActivePropEdit::AddKey)
+            && !self
+                .units
+                .first()
+                .is_some_and(|u| u.kind == LiveUnitKind::FrontMatter);
+        let find_match_unit = self
+            .active_find_match()
+            .and_then(|m| self.unit_index_for_byte(m.start));
+        let selection_head_unit = self
+            .doc_selection
+            .and_then(|(_, h)| self.unit_index_for_byte(h));
 
-        let mut children: Vec<AnyElement> = Vec::new();
-        let mut code_group: Option<CodeBlockGroup> = None;
+        let meta = DisplaySyncMeta {
+            text_version: self.text_version,
+            ui_revision: self.ui_revision,
+            doc_editable,
+            editable,
+            is_source,
+            show_rel,
+            show_abs,
+            active_line: if show_rel { active_line } else { 0 },
+            show_draft_props,
+            active_range: self.active.clone(),
+            active_table_range: self.active_table.as_ref().map(|c| c.table_range.clone()),
+            props_editing: self.props_edit.is_some(),
+            find_match_unit,
+            selection_head_unit,
+        };
+        if self.last_display_meta.as_ref() == Some(&meta)
+            && self.list_state.item_count() == self.display_rows.len()
+        {
+            return row_ctx;
+        }
+
+        let cap = self.units.len() + 3;
+        let mut new_rows = Vec::with_capacity(cap);
+        let mut new_hashes = Vec::with_capacity(cap);
+        let mut new_focus: Vec<Option<FocusHandle>> = Vec::with_capacity(cap);
+        let mut new_active_ix = None;
+
+        // 1. Header item (title + optional read-only notice + optional draft property row)
+        let header_editing_draft_props = show_draft_props && self.props_edit.is_some();
+        new_rows.push(DisplayRow::Header {
+            doc_editable,
+            editable,
+            show_draft_props,
+        });
+        new_hashes.push(hash_row_tuple(&(
+            0u8,
+            doc_editable,
+            editable,
+            show_draft_props,
+            header_editing_draft_props,
+        )));
+        new_focus.push(if header_editing_draft_props {
+            Some(self.props_input.focus_handle(cx))
+        } else {
+            Some(self.editor.read(cx).title_input().focus_handle(cx))
+        });
+
+        // 2. Document body items
+        let active = self.active.clone();
+        let active_start_line = active
+            .as_ref()
+            .map(|r| self.start_line_at_byte(r.start))
+            .unwrap_or(active_line);
+        let input_focus = self.input.focus_handle(cx);
         let mut input_shown = false;
         let mut hidden_until: Option<usize> = None;
 
-        for (index, unit) in units.iter().enumerate() {
-            let overlaps = active
-                .as_ref()
-                .is_some_and(|active| unit_overlaps_active(unit, active));
-            if overlaps {
-                if !input_shown {
-                    let active_range = active.clone().unwrap_or_else(|| unit.range.clone());
-                    let wrapped = self.render_active_input_row(active_range, &row_ctx, window, cx);
-                    let info = row_ctx
-                        .active_code_info
-                        .as_ref()
-                        .map(|(s, l)| (*s, l.as_deref()))
-                        .or_else(|| code_block_info(&unit.kind));
-                    self.push_code_or_plain_row(
-                        wrapped,
-                        info,
-                        &row_ctx,
-                        &mut code_group,
-                        &mut children,
-                        cx,
-                    );
+        if self.units.is_empty() && active.is_none() {
+            new_rows.push(DisplayRow::EmptyBody);
+            new_hashes.push(hash_row_tuple(&(3u8, is_source)));
+            new_focus.push(None);
+        } else {
+            for (index, unit) in self.units.iter().enumerate() {
+                let overlaps = active
+                    .as_ref()
+                    .is_some_and(|active_r| unit_overlaps_active(unit, active_r));
+                if overlaps {
+                    if !input_shown {
+                        let active_range = active.clone().unwrap_or_else(|| unit.range.clone());
+                        new_active_ix = Some(new_rows.len());
+                        new_rows.push(DisplayRow::ActiveInput {
+                            range: active_range.clone(),
+                            start_line: active_start_line,
+                        });
+                        new_hashes.push(hash_row_tuple(&(
+                            1u8,
+                            self.text.get(active_range).unwrap_or(""),
+                            is_source,
+                            if show_rel || show_abs {
+                                active_start_line
+                            } else {
+                                0
+                            },
+                            if show_rel { active_line } else { 0 },
+                        )));
+                        new_focus.push(Some(input_focus.clone()));
+                        input_shown = true;
+                    }
+                    continue;
+                }
+                if let Some(until) = hidden_until
+                    && index <= until
+                {
+                    continue;
+                }
+                if let Some(active_range) = &active
+                    && !input_shown
+                    && unit.range.start >= active_range.end
+                {
+                    new_active_ix = Some(new_rows.len());
+                    new_rows.push(DisplayRow::ActiveInput {
+                        range: active_range.clone(),
+                        start_line: active_start_line,
+                    });
+                    new_hashes.push(hash_row_tuple(&(
+                        1u8,
+                        self.text.get(active_range.clone()).unwrap_or(""),
+                        is_source,
+                        if show_rel || show_abs {
+                            active_start_line
+                        } else {
+                            0
+                        },
+                        if show_rel { active_line } else { 0 },
+                    )));
+                    new_focus.push(Some(input_focus.clone()));
                     input_shown = true;
                 }
-                continue;
+
+                let is_folded = self.folded_starts.contains(&unit.range.start);
+                let callout_collapsed = matches!(unit.kind, LiveUnitKind::Callout { .. })
+                    .then(|| self.callout_collapsed.get(&unit.range.start).copied())
+                    .flatten();
+                let in_active_code_block =
+                    code_block_start_of(&unit.kind).is_some_and(|bs| active_code_block == Some(bs));
+                let is_active_table = self
+                    .active_table
+                    .as_ref()
+                    .is_some_and(|c| c.table_range == unit.range);
+                if is_active_table {
+                    new_active_ix = Some(new_rows.len());
+                }
+                let unit_line = self.unit_start_lines.get(index).copied().unwrap_or(1);
+                let gutter_key = if show_rel {
+                    unit_line.abs_diff(active_line)
+                } else if show_abs {
+                    unit_line
+                } else {
+                    0
+                };
+                let extra_ui = match &unit.kind {
+                    LiveUnitKind::FrontMatter => {
+                        (self.props_collapsed as u64)
+                            | ((self.props_menu.is_some() as u64) << 1)
+                            | ((self.props_types.len() as u64) << 2)
+                            | ((self.props_edit.is_some() as u64) << 3)
+                    }
+                    LiveUnitKind::Embed(_) => self.ui_revision,
+                    LiveUnitKind::Table => {
+                        (is_active_table as u64) | ((self.table_menu.is_some() as u64) << 1)
+                    }
+                    _ => 0,
+                };
+                new_rows.push(DisplayRow::Unit { unit_index: index });
+                new_hashes.push(hash_row_tuple(&(
+                    2u8,
+                    self.text.get(unit.range.clone()).unwrap_or(""),
+                    std::mem::discriminant(&unit.kind),
+                    is_source,
+                    is_folded,
+                    callout_collapsed,
+                    in_active_code_block,
+                    find_match_unit == Some(index),
+                    selection_head_unit == Some(index),
+                    gutter_key,
+                    extra_ui,
+                )));
+                let unit_focus = if is_active_table {
+                    Some(input_focus.clone())
+                } else if index == 0
+                    && unit.kind == LiveUnitKind::FrontMatter
+                    && self.props_edit.is_some()
+                    && !show_draft_props
+                {
+                    Some(self.props_input.focus_handle(cx))
+                } else {
+                    None
+                };
+                new_focus.push(unit_focus);
+
+                if is_folded && let Some(end_idx) = fold_end_index(&self.units, index) {
+                    hidden_until = Some(hidden_until.map_or(end_idx, |cur| cur.max(end_idx)));
+                }
             }
-            if let Some(until) = hidden_until
-                && index <= until
-            {
-                continue;
-            }
+
             if let Some(active_range) = &active
                 && !input_shown
-                && unit.range.start >= active_range.end
             {
-                let wrapped =
-                    self.render_active_input_row(active_range.clone(), &row_ctx, window, cx);
-                let info = row_ctx
-                    .active_code_info
-                    .as_ref()
-                    .map(|(s, l)| (*s, l.as_deref()));
-                self.push_code_or_plain_row(
-                    wrapped,
-                    info,
-                    &row_ctx,
-                    &mut code_group,
-                    &mut children,
+                new_active_ix = Some(new_rows.len());
+                new_rows.push(DisplayRow::ActiveInput {
+                    range: active_range.clone(),
+                    start_line: active_start_line,
+                });
+                new_hashes.push(hash_row_tuple(&(
+                    1u8,
+                    self.text.get(active_range.clone()).unwrap_or(""),
+                    is_source,
+                    if show_rel || show_abs {
+                        active_start_line
+                    } else {
+                        0
+                    },
+                    if show_rel { active_line } else { 0 },
+                )));
+                new_focus.push(Some(input_focus));
+            }
+        }
+
+        // 3. Tail item (bottom padding + clickable append-block canvas)
+        new_rows.push(DisplayRow::Tail { editable });
+        new_hashes.push(hash_row_tuple(&(4u8, editable)));
+        new_focus.push(None);
+
+        let old_len = self.display_row_hashes.len();
+        let new_len = new_hashes.len();
+        if old_len == 0 || self.list_state.item_count() != old_len {
+            self.list_state
+                .splice_focusable(0..self.list_state.item_count(), new_focus);
+        } else if old_len == new_len {
+            let mut i = 0;
+            while i < old_len {
+                let focus_active = new_focus[i].is_some() || self.active_list_ix == Some(i);
+                if self.display_row_hashes[i] != new_hashes[i] || focus_active {
+                    let start = i;
+                    i += 1;
+                    while i < old_len
+                        && (self.display_row_hashes[i] != new_hashes[i]
+                            || new_focus[i].is_some()
+                            || self.active_list_ix == Some(i))
+                    {
+                        i += 1;
+                    }
+                    self.list_state
+                        .splice_focusable(start..i, new_focus[start..i].iter().cloned());
+                } else {
+                    i += 1;
+                }
+            }
+        } else {
+            let mut prefix = 0;
+            while prefix < old_len
+                && prefix < new_len
+                && self.display_row_hashes[prefix] == new_hashes[prefix]
+                && new_focus[prefix].is_none()
+                && self.active_list_ix != Some(prefix)
+            {
+                prefix += 1;
+            }
+            let mut suffix = 0;
+            while suffix < (old_len - prefix)
+                && suffix < (new_len - prefix)
+                && self.display_row_hashes[old_len - 1 - suffix] == new_hashes[new_len - 1 - suffix]
+                && new_focus[new_len - 1 - suffix].is_none()
+                && self.active_list_ix != Some(old_len - 1 - suffix)
+            {
+                suffix += 1;
+            }
+            let old_range = prefix..(old_len - suffix);
+            let repl_slice = &new_focus[prefix..(new_len - suffix)];
+            if !old_range.is_empty() || !repl_slice.is_empty() {
+                self.list_state
+                    .splice_focusable(old_range, repl_slice.iter().cloned());
+            }
+        }
+
+        self.display_rows = new_rows;
+        self.display_row_hashes = new_hashes;
+        self.active_list_ix = new_active_ix;
+        self.last_display_meta = Some(meta);
+        row_ctx
+    }
+
+    fn resolve_pending_list_reveals(&self) {
+        if self.scroll_to_caret.get()
+            && let Some(ix) = self.active_list_ix
+        {
+            self.reveal_list_item_if_needed(ix);
+        }
+        if self.scroll_to_find_match.get()
+            && let Some(m) = self.active_find_match()
+            && let Some(u_ix) = self.unit_index_for_byte(m.start)
+            && let Some(ix) = self.list_ix_for_unit(u_ix)
+        {
+            self.reveal_list_item_if_needed(ix);
+        }
+        if self.scroll_to_selection_head.get()
+            && let Some((_, head)) = self.doc_selection
+            && let Some(u_ix) = self.unit_index_for_byte(head)
+            && let Some(ix) = self.list_ix_for_unit(u_ix)
+        {
+            self.reveal_list_item_if_needed(ix);
+        }
+    }
+
+    fn char_range_for_unit(&mut self, unit_index: usize) -> (usize, usize) {
+        if self.carets.is_empty() {
+            return (0, 0);
+        }
+        let ranges = match &self.cached_char_ranges {
+            Some((ver, rc)) if *ver == self.text_version && rc.len() == self.units.len() => {
+                Rc::clone(rc)
+            }
+            _ => {
+                let computed = Rc::new(unit_char_ranges(&self.text, &self.units));
+                self.cached_char_ranges = Some((self.text_version, Rc::clone(&computed)));
+                computed
+            }
+        };
+        ranges.get(unit_index).copied().unwrap_or((0, 0))
+    }
+
+    fn wrap_body_aria_marker(&self, row: AnyElement, is_source: bool) -> AnyElement {
+        div()
+            .id(if is_source {
+                "source-body"
+            } else {
+                "rendered-body"
+            })
+            .test_support()
+            .aria_label(tr("editor.text"))
+            .w_full()
+            .child(row)
+            .into_any_element()
+    }
+
+    fn render_virtual_row(
+        &mut self,
+        ix: usize,
+        anchor_body_ix: usize,
+        row_ctx: RowBuildCtx,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(item) = self.display_rows.get(ix).cloned() else {
+            return div().into_any_element();
+        };
+        match item {
+            DisplayRow::Header {
+                doc_editable,
+                editable,
+                show_draft_props,
+            } => {
+                let header_bottom_slot = self.header_bottom.clone();
+                let list_for_header = self.list_state.clone();
+                let header_recorder = canvas(
+                    |_, _, _| {},
+                    move |bounds, _, _, _| {
+                        let vp = list_for_header.viewport_bounds();
+                        if ix == 0
+                            && list_for_header.logical_scroll_top().item_ix == 0
+                            && bounds.top() < vp.bottom()
+                            && bounds.bottom() > vp.top()
+                        {
+                            header_bottom_slot.set(Some(bounds.bottom()));
+                        }
+                    },
+                )
+                .absolute()
+                .inset_0();
+                v_flex()
+                    .relative()
+                    .w_full()
+                    .when(window.viewport_size().width < px(640.), |this| this.pt_2())
+                    .when(window.viewport_size().width >= px(640.), |this| this.pt_8())
+                    .gap_0()
+                    .when(!doc_editable, |this| {
+                        this.child(crate::shared::editor::read_only_notice(cx))
+                    })
+                    .child(self.render_title_block(editable, cx))
+                    .when(show_draft_props, |this| {
+                        this.child(
+                            v_flex()
+                                .w_full()
+                                .pb_3()
+                                .mb_3()
+                                .border_b_1()
+                                .border_color(cx.theme().border)
+                                .child(self.render_draft_property_row(cx)),
+                        )
+                    })
+                    .child(header_recorder)
+                    .into_any_element()
+            }
+            DisplayRow::ActiveInput { range, start_line } => {
+                let el = self.render_active_input_row(ix, range, start_line, &row_ctx, window, cx);
+                if ix == anchor_body_ix {
+                    self.wrap_body_aria_marker(el, row_ctx.is_source)
+                } else {
+                    el
+                }
+            }
+            DisplayRow::Unit { unit_index } => {
+                let Some(unit) = self.units.get(unit_index).cloned() else {
+                    return div().into_any_element();
+                };
+                let char_range = self.char_range_for_unit(unit_index);
+                let code_highlights = self.compute_code_block_highlights(cx);
+                let unit_line = self.unit_start_lines.get(unit_index).copied().unwrap_or(1);
+                self.current_unit_segments.borrow_mut().clear();
+                let mut row = self.render_unit(
+                    unit_index,
+                    &unit,
+                    char_range,
+                    &code_highlights,
+                    row_ctx.active_code_block,
+                    window,
                     cx,
                 );
-                input_shown = true;
+                let segments = std::mem::take(&mut *self.current_unit_segments.borrow_mut());
+                let has_selection_head = self.doc_selection.is_some_and(|(_, head)| {
+                    head >= unit.range.start
+                        && (head <= unit.range.end
+                            || (unit.range.is_empty() && head == unit.range.start))
+                });
+                row = self.wrap_unit_hit_recorder(
+                    ix,
+                    row,
+                    unit.range.clone(),
+                    false,
+                    segments,
+                    has_selection_head,
+                );
+                if let Some(find_match) = self.active_find_match()
+                    && unit.range.start <= find_match.start
+                    && (find_match.start < unit.range.end
+                        || (unit.range.is_empty() && find_match.start == unit.range.start))
+                {
+                    row = self.wrap_active_find_match(row, cx);
+                }
+                let el = wrap_line_gutter(
+                    row,
+                    unit_line,
+                    row_ctx.active_line,
+                    row_ctx.show_rel,
+                    row_ctx.show_abs,
+                    cx,
+                );
+                if ix == anchor_body_ix {
+                    self.wrap_body_aria_marker(el, row_ctx.is_source)
+                } else {
+                    el
+                }
             }
-
-            let unit_line = line_number_at(&self.text, unit.range.start);
-            self.current_unit_segments.borrow_mut().clear();
-            let mut row = self.render_unit(
-                index,
-                unit,
-                char_ranges[index],
-                &code_highlights,
-                window,
-                cx,
-            );
-            let segments = std::mem::take(&mut *self.current_unit_segments.borrow_mut());
-            let has_selection_head = selection_head.is_some_and(|head| {
-                head >= unit.range.start
-                    && (head <= unit.range.end
-                        || (unit.range.is_empty() && head == unit.range.start))
-            });
-            row = self.wrap_unit_hit_recorder(
-                row,
-                unit.range.clone(),
-                false,
-                segments,
-                has_selection_head,
-            );
-            if let Some(find_match) = &active_find_match
-                && unit.range.start <= find_match.start
-                && (find_match.start < unit.range.end
-                    || (unit.range.is_empty() && find_match.start == unit.range.start))
-            {
-                row = self.wrap_active_find_match(row, cx);
-            }
-            let wrapped = wrap_line_gutter(
-                row,
-                unit_line,
-                row_ctx.active_line,
-                row_ctx.show_rel,
-                row_ctx.show_abs,
-                cx,
-            );
-            self.push_code_or_plain_row(
-                wrapped,
-                code_block_info(&unit.kind),
-                &row_ctx,
-                &mut code_group,
-                &mut children,
-                cx,
-            );
-            if self.folded_starts.contains(&unit.range.start)
-                && let Some(end_idx) = fold_end_index(units, index)
-            {
-                hidden_until = Some(hidden_until.map_or(end_idx, |cur| cur.max(end_idx)));
-            }
+            DisplayRow::EmptyBody => self.wrap_body_aria_marker(
+                div().w_full().h(px(1.)).into_any_element(),
+                row_ctx.is_source,
+            ),
+            DisplayRow::Tail { editable } => div()
+                .w_full()
+                .pb_16()
+                .when(editable, |this| {
+                    this.child(
+                        div()
+                            .id("rendered-canvas-tail")
+                            .h(rems(8.))
+                            .w_full()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                if this.drag_selected {
+                                    this.drag_selected = false;
+                                    return;
+                                }
+                                this.append_block(window, cx);
+                            })),
+                    )
+                })
+                .into_any_element(),
         }
-
-        if let Some(active_range) = &active
-            && !input_shown
-        {
-            let wrapped = self.render_active_input_row(active_range.clone(), &row_ctx, window, cx);
-            let info = row_ctx
-                .active_code_info
-                .as_ref()
-                .map(|(s, l)| (*s, l.as_deref()));
-            self.push_code_or_plain_row(
-                wrapped,
-                info,
-                &row_ctx,
-                &mut code_group,
-                &mut children,
-                cx,
-            );
-        }
-        self.flush_code_group(&row_ctx, &mut code_group, &mut children, cx);
-        children
     }
 
     fn render_active_input_row(
         &mut self,
+        ix: usize,
         active_range: Range<usize>,
+        active_start_line: usize,
         row_ctx: &RowBuildCtx,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         self.current_unit_segments.borrow_mut().clear();
         let row = self.render_input(window, cx);
-        let row = self.wrap_unit_hit_recorder(row, active_range, true, Vec::new(), false);
+        let row = self.wrap_unit_hit_recorder(ix, row, active_range, true, Vec::new(), false);
         wrap_line_gutter(
             row,
-            row_ctx.active_start_line,
+            active_start_line,
             row_ctx.active_line,
             row_ctx.show_rel,
             row_ctx.show_abs,
@@ -463,120 +766,77 @@ impl<B: Hooks> RenderedEditor<B> {
         )
     }
 
-    fn flush_code_group(
+    /// Renders the deferred top-right language badge and lazy copy button for a
+    /// fenced code block onto its `CodeFenceOpen` row, keeping every `CodeLine`
+    /// independently virtualizable.
+    pub(super) fn render_code_block_overlay(
         &self,
-        row_ctx: &RowBuildCtx,
-        group: &mut Option<CodeBlockGroup>,
-        children: &mut Vec<AnyElement>,
-        cx: &App,
-    ) {
-        let Some(group) = group.take() else {
-            return;
-        };
-        let block_active = row_ctx.active_code_block == Some(group.block_start);
-        let show_language = !row_ctx.is_source && !block_active && !group.language.is_empty();
-        let code_body = self.code_block_body(group.block_start);
+        block_start: usize,
+        language: &str,
+        show_language: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let weak = cx.entity().downgrade();
         let copy_btn = div()
             .flex_shrink_0()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 gpui_kit::component::clipboard::Clipboard::new(ElementId::NamedInteger(
                     "code-block-copy".into(),
-                    group.block_start as u64,
+                    block_start as u64,
                 ))
-                .value(code_body)
+                .value_fn(move |_, cx| {
+                    weak.read_with(cx, |this, _| this.code_block_body(block_start).into())
+                        .unwrap_or_default()
+                })
                 .accessibility_label(tr("common.copy")),
             );
-        let overlay = h_flex()
-            .absolute()
-            .top(px(8.))
-            .right(px(6.))
-            .items_center()
-            .gap_1()
-            .when(show_language, |this| {
-                this.child(
-                    div()
-                        .font_family(cx.theme().mono_font_family.clone())
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(group.language),
-                )
-            })
-            .child(copy_btn);
-        children.push(
-            v_flex()
-                .relative()
-                .w_full()
-                .gap_0()
-                .children(group.rows)
-                .child(overlay)
-                .into_any_element(),
+        let lang_owned = show_language.then(|| language.to_owned());
+        let overlay = div().relative().size_full().child(
+            h_flex()
+                .absolute()
+                .top(px(4.))
+                .right(px(6.))
+                .items_center()
+                .gap_1()
+                .when_some(lang_owned, |this, lang| {
+                    this.child(
+                        div()
+                            .font_family(cx.theme().mono_font_family.clone())
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(lang),
+                    )
+                })
+                .child(copy_btn),
         );
-    }
-
-    fn push_code_or_plain_row(
-        &self,
-        row: AnyElement,
-        info: Option<(usize, Option<&str>)>,
-        row_ctx: &RowBuildCtx,
-        code_group: &mut Option<CodeBlockGroup>,
-        children: &mut Vec<AnyElement>,
-        cx: &App,
-    ) {
-        match info {
-            Some((block_start, language)) => {
-                if code_group
-                    .as_ref()
-                    .is_some_and(|g| g.block_start != block_start)
-                {
-                    self.flush_code_group(row_ctx, code_group, children, cx);
-                }
-                let group = code_group.get_or_insert_with(|| CodeBlockGroup {
-                    block_start,
-                    language: String::new(),
-                    rows: Vec::new(),
-                });
-                if let Some(lang) = language
-                    && group.language.is_empty()
-                {
-                    group.language = lang.to_owned();
-                }
-                group.rows.push(row);
-            }
-            None => {
-                self.flush_code_group(row_ctx, code_group, children, cx);
-                children.push(row);
-            }
-        }
+        masked_deferred(overlay)
     }
 
     fn wrap_active_find_match(&self, row: AnyElement, cx: &App) -> AnyElement {
         let scroll_flag = self.scroll_to_find_match.clone();
-        let scroll_handle = self.scroll.clone();
+        let list_state = self.list_state.clone();
         let reveal_canvas = canvas(
             |_, _, _| {},
             move |bounds, _, window, _| {
                 if !scroll_flag.get() {
                     return;
                 }
-                let viewport = scroll_handle.bounds();
+                let viewport = list_state.viewport_bounds();
                 if viewport.size.height <= px(1.) {
                     window.refresh();
                     return;
                 }
                 scroll_flag.set(false);
                 let margin = px(56.).min(viewport.size.height / 3.);
-                let offset = scroll_handle.offset();
-                let max_y = scroll_handle.max_offset().y;
-                let mut next_y = offset.y;
+                let mut delta = px(0.);
                 if bounds.bottom() + margin > viewport.bottom() {
-                    next_y -= (bounds.bottom() + margin) - viewport.bottom();
+                    delta = (bounds.bottom() + margin) - viewport.bottom();
                 } else if bounds.top() - margin < viewport.top() {
-                    next_y += viewport.top() - (bounds.top() - margin);
+                    delta = -((viewport.top()) - (bounds.top() - margin));
                 }
-                let clamped_y = next_y.clamp(-max_y, px(0.));
-                if (f32::from(clamped_y) - f32::from(offset.y)).abs() > 0.5 {
-                    scroll_handle.set_offset(point(offset.x, clamped_y));
+                if f32::from(delta).abs() > 0.5 {
+                    list_state.scroll_by(delta);
                     window.refresh();
                 }
             },
@@ -593,28 +853,32 @@ impl<B: Hooks> RenderedEditor<B> {
             .into_any_element()
     }
 
-    fn sync_post_render_state(
-        &mut self,
-        units: &[LiveUnit],
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        // Views of blocks that are gone are dropped.
-        let mut sources: std::collections::HashSet<String> = units
-            .iter()
-            .filter(|u| u.kind.is_multiline_block() || matches!(u.kind, LiveUnitKind::Paragraph))
-            .map(|u| match u.kind {
-                LiveUnitKind::MathBlock => {
-                    format!(
-                        "```math\n{}\n```",
-                        math_block_body(&self.text[u.range.clone()])
-                    )
-                }
-                _ => self.text[u.range.clone()].to_owned(),
-            })
-            .collect();
-        self.views
-            .retain(|source, _| sources.remove(source) || sources.contains(source));
+    fn sync_post_render_state(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Views of blocks that are gone are dropped, skipping full-document
+        // scanning whenever `self.views` is empty or `text_version` hasn't changed.
+        if self.views.is_empty() {
+            self.last_views_pruned_version = Some(self.text_version);
+        } else if self.last_views_pruned_version != Some(self.text_version) {
+            self.last_views_pruned_version = Some(self.text_version);
+            let sources: std::collections::HashSet<Cow<'_, str>> = self
+                .units
+                .iter()
+                .filter(|u| {
+                    u.kind.is_multiline_block() || matches!(u.kind, LiveUnitKind::Paragraph)
+                })
+                .filter_map(|u| {
+                    let slice = self.text.get(u.range.clone())?;
+                    Some(match u.kind {
+                        LiveUnitKind::MathBlock => {
+                            Cow::Owned(format!("```math\n{}\n```", math_block_body(slice)))
+                        }
+                        _ => Cow::Borrowed(slice),
+                    })
+                })
+                .collect();
+            self.views
+                .retain(|source, _| sources.contains(source.as_str()));
+        }
 
         if self.inline_math_pending.replace(false)
             && self._inline_math_watch.is_none()
@@ -649,13 +913,50 @@ impl<B: Hooks> RenderedEditor<B> {
         }
     }
 
+    fn render_scroll_sync_canvas(&self, cx: &Context<Self>) -> AnyElement {
+        let list_state = self.list_state.clone();
+        let pending_fraction = self.pending_scroll_fraction.clone();
+        let last_y = self.last_painted_scroll_y.clone();
+        let weak = cx.entity().downgrade();
+        canvas(
+            |_, _, _| {},
+            move |_, _, window, cx| {
+                if let Some(frac) = pending_fraction.take() {
+                    let range = list_state.max_offset_for_scrollbar().y;
+                    if range > px(1.) {
+                        let cur = -list_state.scroll_px_offset_for_scrollbar().y;
+                        let actual = (cur / range).clamp(0., 1.);
+                        if (actual - frac).abs() > 0.005 {
+                            list_state.set_offset_from_scrollbar(point(px(0.), -range * frac));
+                        }
+                    }
+                }
+                let cur_y = list_state.scroll_px_offset_for_scrollbar().y;
+                let prev_y = last_y.replace(cur_y);
+                if list_state.is_scrollbar_dragging()
+                    && (f32::from(cur_y) - f32::from(prev_y)).abs() > 0.5
+                {
+                    let weak = weak.clone();
+                    window.defer(cx, move |_, cx| {
+                        let _ = weak.update(cx, |_, cx| cx.emit(Scrolled));
+                    });
+                }
+            },
+        )
+        .absolute()
+        .size_0()
+        .into_any_element()
+    }
+
     fn render_drag_listener_canvas(&self, cx: &Context<Self>) -> AnyElement {
         let unit_hits_clear = self.unit_hits.clone();
+        let header_bottom_clear = self.header_bottom.clone();
         let entity_for_drag = cx.entity().downgrade();
         canvas(
             |_, _, _| {},
             move |_, _, window, _| {
                 unit_hits_clear.borrow_mut().clear();
+                header_bottom_clear.set(None);
                 let entity_move = entity_for_drag.clone();
                 window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                     if event.pressed_button == Some(MouseButton::Left) {
@@ -736,6 +1037,7 @@ impl<B: Hooks> RenderedEditor<B> {
     /// auto-scrolling.
     fn wrap_unit_hit_recorder(
         &self,
+        ix: usize,
         row: AnyElement,
         range: Range<usize>,
         is_active: bool,
@@ -743,37 +1045,40 @@ impl<B: Hooks> RenderedEditor<B> {
         has_selection_head: bool,
     ) -> AnyElement {
         let unit_hits = self.unit_hits.clone();
+        let list_for_hits = self.list_state.clone();
         let scroll_flag = has_selection_head.then(|| self.scroll_to_selection_head.clone());
-        let scroll_handle = has_selection_head.then(|| self.scroll.clone());
         let recorder = canvas(
             |_, _, _| {},
             move |bounds, _, window, _| {
-                unit_hits.borrow_mut().push(UnitHitEntry {
-                    range: range.clone(),
-                    bounds,
-                    is_active,
-                    segments: segments.clone(),
-                });
-                if let (Some(flag), Some(scroll)) = (&scroll_flag, &scroll_handle)
+                let vp = list_for_hits.viewport_bounds();
+                let scroll_top_ix = list_for_hits.logical_scroll_top().item_ix;
+                let in_viewport =
+                    ix >= scroll_top_ix && bounds.top() < vp.bottom() && bounds.bottom() > vp.top();
+                if in_viewport {
+                    unit_hits.borrow_mut().push(UnitHitEntry {
+                        range: range.clone(),
+                        bounds,
+                        is_active,
+                        segments: segments.clone(),
+                    });
+                }
+                if let Some(flag) = &scroll_flag
                     && flag.get()
+                    && (vp.size.height <= px(1.) || ix >= scroll_top_ix)
                 {
-                    let viewport = scroll.bounds();
-                    if viewport.size.height <= px(1.) {
+                    if vp.size.height <= px(1.) {
                         window.refresh();
                     } else {
                         flag.set(false);
-                        let margin = px(48.).min(viewport.size.height / 3.);
-                        let offset = scroll.offset();
-                        let max_y = scroll.max_offset().y;
-                        let mut next_y = offset.y;
-                        if bounds.bottom() + margin > viewport.bottom() {
-                            next_y -= (bounds.bottom() + margin) - viewport.bottom();
-                        } else if bounds.top() - margin < viewport.top() {
-                            next_y += viewport.top() - (bounds.top() - margin);
+                        let margin = px(48.).min(vp.size.height / 3.);
+                        let mut delta = px(0.);
+                        if bounds.bottom() + margin > vp.bottom() {
+                            delta = (bounds.bottom() + margin) - vp.bottom();
+                        } else if bounds.top() - margin < vp.top() {
+                            delta = -((vp.top()) - (bounds.top() - margin));
                         }
-                        let clamped_y = next_y.clamp(-max_y, px(0.));
-                        if (f32::from(clamped_y) - f32::from(offset.y)).abs() > 0.5 {
-                            scroll.set_offset(point(offset.x, clamped_y));
+                        if f32::from(delta).abs() > 0.5 {
+                            list_for_hits.scroll_by(delta);
                             window.refresh();
                         }
                     }
@@ -895,11 +1200,10 @@ impl<B: Hooks> RenderedEditor<B> {
         let container = div().id("rendered-source").test_support().w_full();
         let (container, child) =
             self.wrap_active_input_container(container, &active_kind, style, field, window, cx);
-        let active_unit_idx = self.active.as_ref().and_then(|range| {
-            self.units
-                .iter()
-                .position(|u| range.start >= u.range.start && range.start <= u.range.end)
-        });
+        let active_unit_idx = self
+            .active
+            .as_ref()
+            .and_then(|range| self.unit_index_for_byte(range.start));
 
         container
             .on_drag_move(cx.listener(
@@ -1027,7 +1331,7 @@ impl<B: Hooks> RenderedEditor<B> {
     fn render_input_click_resolver(&self, cx: &Context<Self>) -> AnyElement {
         let pending_click = self.pending_click.clone();
         let scroll_to_caret = self.scroll_to_caret.clone();
-        let scroll_for_caret = self.scroll.clone();
+        let list_for_caret = self.list_state.clone();
         let input_for_click = self.input.clone();
         let editor_for_click = self.editor.clone();
         let focus_for_click = self.focus.clone();
@@ -1036,7 +1340,7 @@ impl<B: Hooks> RenderedEditor<B> {
             |_, _, _| {},
             move |bounds, _, window, cx| {
                 if scroll_to_caret.get() {
-                    let viewport = scroll_for_caret.bounds();
+                    let viewport = list_for_caret.viewport_bounds();
                     if viewport.size.height <= px(1.) {
                         window.refresh();
                     } else {
@@ -1047,17 +1351,14 @@ impl<B: Hooks> RenderedEditor<B> {
                             .map(|(b, _)| b)
                             .unwrap_or(bounds);
                         let margin = px(48.).min(viewport.size.height / 3.);
-                        let offset = scroll_for_caret.offset();
-                        let max_y = scroll_for_caret.max_offset().y;
-                        let mut next_y = offset.y;
+                        let mut delta = px(0.);
                         if target.bottom() + margin > viewport.bottom() {
-                            next_y -= (target.bottom() + margin) - viewport.bottom();
+                            delta = (target.bottom() + margin) - viewport.bottom();
                         } else if target.top() - margin < viewport.top() {
-                            next_y += viewport.top() - (target.top() - margin);
+                            delta = -((viewport.top()) - (target.top() - margin));
                         }
-                        let clamped_y = next_y.clamp(-max_y, px(0.));
-                        if (f32::from(clamped_y) - f32::from(offset.y)).abs() > 0.5 {
-                            scroll_for_caret.set_offset(point(offset.x, clamped_y));
+                        if f32::from(delta).abs() > 0.5 {
+                            list_for_caret.scroll_by(delta);
                             window.refresh();
                         }
                     }
@@ -1134,6 +1435,7 @@ impl<B: Hooks> RenderedEditor<B> {
         match (active_kind, style) {
             (
                 Some(LiveUnitKind::CodeFenceOpen {
+                    block_start,
                     has_body,
                     has_close,
                     ..
@@ -1146,6 +1448,7 @@ impl<B: Hooks> RenderedEditor<B> {
                     .border_l_2()
                     .border_color(transparent_black()),
                 div()
+                    .relative()
                     .w_full()
                     .pl_3()
                     .pr_9()
@@ -1160,6 +1463,7 @@ impl<B: Hooks> RenderedEditor<B> {
                     .border_r_1()
                     .border_color(code_border)
                     .child(field)
+                    .child(self.render_code_block_overlay(*block_start, "", false, cx))
                     .into_any_element(),
             ),
             (
@@ -1336,4 +1640,10 @@ impl<B: Hooks> RenderedEditor<B> {
         }
         handled
     }
+}
+
+fn hash_row_tuple<T: Hash>(val: &T) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    val.hash(&mut hasher);
+    hasher.finish()
 }

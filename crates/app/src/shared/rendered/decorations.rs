@@ -8,7 +8,7 @@ use std::rc::Rc;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
 
-use super::helpers::slice_code_highlights;
+use super::helpers::{hash_code_block, slice_code_highlights};
 use super::{CodeBlockHighlights, RenderedEditor, comment_mark};
 use crate::shared::presence;
 use crate::shared::rendered_markdown::{
@@ -29,26 +29,32 @@ impl<B: Hooks> RenderedEditor<B> {
     }
 
     /// Returns the raw code body (excluding opening/closing fences) for the
-    /// fenced code block starting at `block_start`.
+    /// fenced code block starting at `block_start` in `O(log N + block_lines)`.
     pub(super) fn code_block_body(&self, block_start: usize) -> String {
+        let start_idx = self.units.partition_point(|u| u.range.start < block_start);
         let mut lines = Vec::new();
-        for unit in &self.units {
-            if let LiveUnitKind::CodeLine {
-                block_start: bs, ..
-            } = unit.kind
-                && bs == block_start
-                && unit.range.end <= self.text.len()
-            {
-                lines.push(&self.text[unit.range.clone()]);
+        for unit in &self.units[start_idx..] {
+            match unit.kind {
+                LiveUnitKind::CodeFenceOpen {
+                    block_start: bs, ..
+                } if bs == block_start => {}
+                LiveUnitKind::CodeLine {
+                    block_start: bs, ..
+                } if bs == block_start => {
+                    if unit.range.end <= self.text.len() {
+                        lines.push(&self.text[unit.range.clone()]);
+                    }
+                }
+                _ => break,
             }
         }
         lines.join("\n")
     }
 
-    /// Computes syntax highlights for a single `CodeLine` by highlighting its
-    /// enclosing fenced code block as a whole and slicing to `line_range`.
+    /// Computes syntax highlights for a single `CodeLine` using the per-block
+    /// highlight cache and slicing to `line_range`.
     fn code_line_highlights(
-        &self,
+        &mut self,
         block_start: usize,
         line_range: &Range<usize>,
         cx: &App,
@@ -56,59 +62,35 @@ impl<B: Hooks> RenderedEditor<B> {
         if line_range.is_empty() {
             return Vec::new();
         }
-        let mut language = "";
-        let mut body_start = None;
-        let mut body_end = 0;
-        for unit in &self.units {
-            match &unit.kind {
-                LiveUnitKind::CodeFenceOpen {
-                    block_start: bs,
-                    language: lang,
-                    ..
-                } if *bs == block_start => {
-                    language = lang.as_str();
-                }
-                LiveUnitKind::CodeLine {
-                    block_start: bs, ..
-                } if *bs == block_start => {
-                    if body_start.is_none() {
-                        body_start = Some(unit.range.start);
-                    }
-                    body_end = unit.range.end;
-                }
-                _ => {}
-            }
-        }
-        let Some(body_start) = body_start else {
-            return Vec::new();
-        };
-        if language.is_empty()
-            || body_end > self.text.len()
-            || line_range.start < body_start
-            || line_range.end > body_end
-        {
-            return Vec::new();
-        }
-        let spans = crate::shared::code_colors::highlight_code_block(
-            language,
-            &self.text[body_start..body_end],
-            cx,
-        );
-        slice_code_highlights(&spans, body_start, line_range)
+        let highlights = self.compute_code_block_highlights(cx);
+        highlights
+            .get(&block_start)
+            .map(|(body_start, spans)| slice_code_highlights(spans, *body_start, line_range))
+            .unwrap_or_default()
     }
 
-    /// Returns cached syntax-highlighted spans for fenced code blocks,
-    /// recomputing only when the document text or active theme changes.
+    /// Returns cached syntax-highlighted spans for fenced code blocks, reusing
+    /// untouched blocks in `O(1)` via `(language, block_body)` caching.
     pub(super) fn compute_code_block_highlights(&mut self, cx: &App) -> Rc<CodeBlockHighlights> {
         let is_dark = cx.theme().is_dark();
-        let theme_name = cx.theme().highlight_theme.name.clone();
-        if let Some((cached_text, cached_dark, cached_theme, cached)) = &self.code_highlights_cache
+        let theme_name: SharedString = cx.theme().highlight_theme.name.clone().into();
+        if let Some((cached_ver, cached_dark, cached_theme, cached)) = &self.code_highlights_cache
+            && *cached_ver == self.text_version
             && *cached_dark == is_dark
             && *cached_theme == theme_name
-            && *cached_text == self.text
         {
             return Rc::clone(cached);
         }
+        if self.per_block_highlights.is_dark != is_dark
+            || self.per_block_highlights.theme_name != theme_name
+        {
+            self.per_block_highlights.is_dark = is_dark;
+            self.per_block_highlights.theme_name = theme_name.clone();
+            self.per_block_highlights.entries.clear();
+        } else if self.per_block_highlights.entries.len() > 512 {
+            self.per_block_highlights.entries.clear();
+        }
+
         let mut out = HashMap::new();
         let mut i = 0;
         while i < self.units.len() {
@@ -142,11 +124,28 @@ impl<B: Hooks> RenderedEditor<B> {
                     && body_end <= self.text.len()
                     && body_start < body_end
                 {
-                    let spans = crate::shared::code_colors::highlight_code_block(
-                        language,
-                        &self.text[body_start..body_end],
-                        cx,
-                    );
+                    let body_slice = &self.text[body_start..body_end];
+                    let key = hash_code_block(language, body_slice);
+                    let spans = if let Some((cached_lang, cached_body, cached_spans)) =
+                        self.per_block_highlights.entries.get(&key)
+                        && cached_lang == language
+                        && cached_body == body_slice
+                    {
+                        Rc::clone(cached_spans)
+                    } else {
+                        let computed = Rc::new(crate::shared::code_colors::highlight_code_block(
+                            language, body_slice, cx,
+                        ));
+                        self.per_block_highlights.entries.insert(
+                            key,
+                            (
+                                language.clone(),
+                                body_slice.to_owned(),
+                                Rc::clone(&computed),
+                            ),
+                        );
+                        computed
+                    };
                     out.insert(block_start, (body_start, spans));
                 }
                 i = j;
@@ -155,26 +154,31 @@ impl<B: Hooks> RenderedEditor<B> {
             }
         }
         let result = Rc::new(out);
-        self.code_highlights_cache = Some((
-            self.text.clone(),
-            is_dark,
-            theme_name.into(),
-            Rc::clone(&result),
-        ));
+        self.code_highlights_cache =
+            Some((self.text_version, is_dark, theme_name, Rc::clone(&result)));
         result
     }
 
     /// Draws over the block being edited: others' carets, plugins'
     /// decorations, and the ranges comments are on.
     pub(super) fn decorate(&mut self, cx: &mut Context<Self>) {
-        let decorations = match &self.active {
+        let decorations = match self.active.clone() {
             Some(active) => {
                 let source = self.input.read(cx).value().to_string();
-                let start = presence::char_offset(&self.text, active.start);
-                self.caret_marks = presence::caret_marks(&source, start, &self.carets, cx);
-                let mut decorations = match self.active_unit().map(|u| &u.kind) {
+                let start = if self.carets.is_empty() && self.marks.is_empty() {
+                    0
+                } else {
+                    presence::char_offset(&self.text, active.start)
+                };
+                self.caret_marks = if self.carets.is_empty() {
+                    Vec::new()
+                } else {
+                    presence::caret_marks(&source, start, &self.carets, cx)
+                };
+                let active_kind = self.active_unit().map(|u| u.kind.clone());
+                let mut decorations = match &active_kind {
                     Some(LiveUnitKind::CodeLine { block_start, .. }) => self
-                        .code_line_highlights(*block_start, active, cx)
+                        .code_line_highlights(*block_start, &active, cx)
                         .into_iter()
                         .map(|(range, style)| {
                             gpui_kit::component::input::TextDecoration::new(range, style)
@@ -319,6 +323,7 @@ impl<B: Hooks> RenderedEditor<B> {
     pub fn set_marks(&mut self, marks: Vec<crate::shared::comments::Mark>, cx: &mut Context<Self>) {
         if self.marks != marks {
             self.marks = marks;
+            self.bump_ui_revision();
             self.decorate(cx);
             cx.notify();
         }
@@ -360,6 +365,7 @@ impl<B: Hooks> RenderedEditor<B> {
         self.inline_renders = renders;
         if changed {
             self.inline_views.borrow_mut().clear();
+            self.bump_ui_revision();
             cx.notify();
         }
     }

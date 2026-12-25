@@ -16,6 +16,7 @@ impl<B: Hooks> RenderedEditor<B> {
     pub(super) fn render_code_fence_open(
         &self,
         block_start: usize,
+        language: &str,
         has_body: bool,
         has_close: bool,
         ctx: &UnitRenderCtx<'_>,
@@ -23,7 +24,13 @@ impl<B: Hooks> RenderedEditor<B> {
     ) -> AnyElement {
         let code_bg = cx.theme().muted.opacity(0.45);
         let code_border = cx.theme().border;
-        let block_active = self.active_code_block_start() == Some(block_start);
+        let block_active = ctx.active_code_block == Some(block_start);
+        let overlay = self.render_code_block_overlay(
+            block_start,
+            language,
+            !block_active && !language.is_empty(),
+            cx,
+        );
         let card = if block_active {
             let (fs, lh, fw) = unit_typography(ActiveBlockStyle::Code);
             let mono = cx.theme().mono_font_family.clone();
@@ -60,6 +67,7 @@ impl<B: Hooks> RenderedEditor<B> {
                     Vec::new(),
                     cx,
                 ))
+                .child(overlay)
                 .into_any_element()
         } else {
             let cap_h = if has_body {
@@ -84,6 +92,7 @@ impl<B: Hooks> RenderedEditor<B> {
                 .border_l_1()
                 .border_r_1()
                 .border_color(code_border)
+                .child(overlay)
                 .into_any_element()
         };
         self.wrap_code_row(ctx.index, Some(px(4.)), None, card, cx)
@@ -146,14 +155,20 @@ impl<B: Hooks> RenderedEditor<B> {
             .when(ctx.source.is_empty() && ctx.blank_selected, |this| {
                 this.child(div().w(px(8.)).h(lh).rounded(px(2.)).bg(ctx.visual_bg))
             })
-            .children(self.render_remote_carets_overlay(
-                ctx.source,
-                ctx.source.to_owned(),
-                ctx.start,
-                0,
-                ctx.here,
-                cx,
-            ))
+            .children(
+                (!ctx.here.is_empty())
+                    .then(|| {
+                        self.render_remote_carets_overlay(
+                            ctx.source,
+                            ctx.source.to_owned(),
+                            ctx.start,
+                            0,
+                            ctx.here,
+                            cx,
+                        )
+                    })
+                    .flatten(),
+            )
             .into_any_element();
         self.wrap_code_row(ctx.index, None, None, card, cx)
     }
@@ -166,7 +181,7 @@ impl<B: Hooks> RenderedEditor<B> {
     ) -> AnyElement {
         let code_bg = cx.theme().muted.opacity(0.45);
         let code_border = cx.theme().border;
-        let block_active = self.active_code_block_start() == Some(block_start);
+        let block_active = ctx.active_code_block == Some(block_start);
         let card = if block_active {
             let (fs, lh, fw) = unit_typography(ActiveBlockStyle::Code);
             let mono = cx.theme().mono_font_family.clone();

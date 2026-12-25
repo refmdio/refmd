@@ -108,3 +108,997 @@ fn selection_byte_mapping_overlays_word_bounds_and_auto_scroll() {
     let down = compute_drag_scroll_delta(px(420.), viewport).unwrap();
     assert!(down > px(0.));
 }
+
+#[test]
+fn precomputed_unit_start_lines_match_line_number_at_across_all_blocks() {
+    use super::helpers::unit_start_lines;
+    use crate::shared::rendered_markdown::{split_live_units, split_source_units};
+
+    let doc = "\
+---
+title: Perf Doc
+tags:
+  - alpha
+---
+
+# Heading 1
+
+First paragraph with **bold** and `code`.
+
+```rust
+fn main() {
+    println!(\"hello\");
+}
+```
+
+> [!note]+ Collapsible
+> Inside callout
+> Second callout line
+
+| Col A | Col B |
+| ----- | ----- |
+| 1     | 2     |
+
+$$
+E = mc^2
+$$
+
+Final line
+";
+    for units in [split_live_units(doc), split_source_units(doc)] {
+        let lines = unit_start_lines(doc, &units);
+        assert_eq!(lines.len(), units.len());
+        for (idx, unit) in units.iter().enumerate() {
+            assert_eq!(
+                lines[idx],
+                line_number_at(doc, unit.range.start),
+                "mismatch at unit {idx} ({:?})",
+                unit.kind
+            );
+        }
+    }
+}
+
+#[test]
+fn fast_single_line_unit_guard_rejects_all_structural_edits() {
+    use super::helpers::can_fast_patch_single_line_unit;
+    use crate::shared::rendered_markdown::LiveUnitKind;
+
+    assert!(can_fast_patch_single_line_unit(
+        &LiveUnitKind::Paragraph,
+        "Plain prose line",
+        "Plain prose linex",
+        false,
+    ));
+    assert!(can_fast_patch_single_line_unit(
+        &LiveUnitKind::CodeLine {
+            block_start: 10,
+            is_last_unclosed: false,
+        },
+        "    let x = 1;",
+        "    let x = 12;",
+        false,
+    ));
+
+    // Reject newlines, blanking, footnote indent, pipe table chars, and block markers.
+    for bad in [
+        "Plain\nline",
+        "",
+        "   ",
+        "  indented continuation",
+        "\ttabbed",
+        "a | b",
+        "# heading",
+        "- bullet",
+        "* bullet",
+        "+ bullet",
+        "> quote",
+        "```rust",
+        "~~~",
+        "$$math$$",
+        "![[Embed]]",
+        "[^1]: foot",
+        "1. ordered",
+        ":---",
+    ] {
+        assert!(
+            !can_fast_patch_single_line_unit(
+                &LiveUnitKind::Paragraph,
+                "Plain prose line",
+                bad,
+                false
+            ),
+            "expected Paragraph fast-path rejection for {bad:?}"
+        );
+    }
+
+    // Reject fence closing inside a CodeLine.
+    assert!(!can_fast_patch_single_line_unit(
+        &LiveUnitKind::CodeLine {
+            block_start: 10,
+            is_last_unclosed: false,
+        },
+        "let x = 1;",
+        "```",
+        false,
+    ));
+}
+
+#[test]
+fn rope_matches_verifies_large_multibyte_ropes_without_allocating() {
+    use crate::shared::editor::rope_matches;
+    use gpui_kit::component::input::Rope;
+
+    let mut large = String::new();
+    for i in 0..1500 {
+        large.push_str(&format!("Line {i}: 日本語と🦀 emoji prose segment.\n"));
+    }
+    let rope = Rope::from(large.as_str());
+    assert!(rope_matches(&rope, &large));
+
+    let mut mutated = large.clone();
+    mutated.push('!');
+    assert!(!rope_matches(&rope, &mutated));
+
+    let mut same_len_diff = large.clone();
+    let last_ascii = same_len_diff.len() - 1;
+    same_len_diff.replace_range(last_ascii..last_ascii + 1, "?");
+    assert!(!rope_matches(&rope, &same_len_diff));
+}
+
+#[cfg(feature = "desktop")]
+#[gpui_kit::test]
+fn virtualized_large_doc_culls_offscreen_rows_caches_highlights_and_scrolls(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use crate::shared::layout::{Mode, OpenMode};
+    use crate::shared::rendered_markdown::LiveUnitKind;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AppContext as _, Bounds, ElementId, WindowBounds, WindowOptions, px, size};
+    use refmd_engine::document::KIND_MARKDOWN;
+    use std::rc::Rc;
+
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+        crate::bind_keys(cx);
+    });
+
+    let mut sections = Vec::new();
+    for s in 0..30 {
+        sections.push(format!(
+            "## Section {s}\n\nParagraph {s} alpha beta gamma delta.\n\n```rust\nfn block_{s}() -> usize {{\n    {s} + 1\n}}\n```"
+        ));
+    }
+    sections.push("## Tail Section\n\nUniqueNeedleAtBottom paragraph.".to_owned());
+    let doc_text = sections.join("\n\n");
+
+    let (backend, engine) = crate::desktop::tests::local_backend();
+    let ws = engine.lock().unwrap().create_workspace("Perf", 2).unwrap();
+    backend.changed();
+    let doc = {
+        let mut eng = engine.lock().unwrap();
+        let d = eng
+            .create_document(ws, "Virtualized", KIND_MARKDOWN, None, 3)
+            .unwrap();
+        eng.set_document_text(ws, d, &doc_text, 3).unwrap();
+        d
+    };
+    backend.changed();
+
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+            Default::default(),
+            size(px(1000.), px(640.)),
+        ))),
+        ..Default::default()
+    };
+    let (handle, workbench) = {
+        let b = Rc::clone(&backend);
+        crate::shared::open_test_window(options, cx, |window, cx| {
+            cx.new(|cx| crate::desktop::workbench::Workbench::new(b, window, cx))
+        })
+        .expect("open test window")
+    };
+    cx.run_until_parked();
+
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |wb, cx| {
+            wb.set_open_mode(OpenMode::Rendered, cx);
+            wb.open_document(ItemId::from(doc), window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    let (rendered, editor) = cx.read(|cx| {
+        let tab = workbench.read(cx).active_tab().unwrap();
+        (tab.rendered.clone().unwrap(), tab.editor.clone())
+    });
+
+    let last_unit_idx = cx.read(|cx| rendered.read(cx).units().len() - 1);
+
+    // 1. At top of document, unit 0 is mounted while the far bottom unit is virtualized (culled).
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window
+                .try_find(ElementId::NamedInteger("rendered-block".into(), 0))
+                .is_some(),
+            "top unit must be mounted"
+        );
+        assert!(
+            window
+                .try_find(ElementId::NamedInteger(
+                    "rendered-block".into(),
+                    last_unit_idx as u64
+                ))
+                .is_none(),
+            "far off-screen bottom unit must be culled by List virtualization"
+        );
+    })
+    .unwrap();
+
+    // 2. Fast-path keystroke in top paragraph updates RenderedEditor + DocumentEditor + FIFO save
+    //    without invalidating per-block syntect highlight cache entries.
+    let para_idx = cx.read(|cx| {
+        rendered
+            .read(cx)
+            .units()
+            .iter()
+            .position(|u| matches!(u.kind, LiveUnitKind::Paragraph))
+            .unwrap()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        rendered.update(cx, |r, cx| r.edit_unit(para_idx, true, window, cx));
+        window.render_frame(cx);
+    })
+    .unwrap();
+    let cached_blocks_before = cx.read(|cx| rendered.read(cx).per_block_highlights.entries.len());
+    assert!(
+        cached_blocks_before >= 10,
+        "expected per-block syntect cache populated"
+    );
+
+    let prev_len = cx.read(|cx| rendered.read(cx).text().len());
+    for step in 0..8 {
+        if step > 0 {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(120));
+            cx.run_until_parked();
+        }
+        let step_prev = cx.read(|cx| rendered.read(cx).text().len());
+        cx.update_window(handle, |_, window, cx| {
+            let input = rendered.read(cx).input().clone();
+            input.update(cx, |state, cx| {
+                let mut v = state.value().to_string();
+                v.push('Z');
+                state.set_value(v, window, cx);
+            });
+            rendered.update(cx, |r, cx| r.input_changed(window, cx));
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.read(|cx| {
+            assert_eq!(rendered.read(cx).text().len(), step_prev + 1);
+            assert_eq!(
+                editor.read(cx).synced_text_len(),
+                step_prev + 1,
+                "every 120ms-spaced keystroke must persist immediately on the leading edge (step {step})"
+            );
+        });
+    }
+
+    cx.read(|cx| {
+        let r = rendered.read(cx);
+        let ed = editor.read(cx);
+        assert_eq!(r.text().len(), prev_len + 8);
+        assert_eq!(ed.synced_text_len(), prev_len + 8);
+        assert!(ed.body_matches(r.text(), cx));
+        assert_eq!(
+            r.per_block_highlights.entries.len(),
+            cached_blocks_before,
+            "typing in prose paragraph must reuse existing per-block syntect cache entries"
+        );
+        // Verify downstream CodeFenceOpen block_start shifted by +8 and code_block_body works.
+        let first_fence_start = r
+            .units()
+            .iter()
+            .find_map(|u| match u.kind {
+                LiveUnitKind::CodeFenceOpen { block_start, .. } => Some(block_start),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(
+            r.code_block_body(first_fence_start),
+            "fn block_0() -> usize {\n    0 + 1\n}"
+        );
+    });
+
+    // 3. scroll_by_pixels moves scroll_offset_y cleanly on each step.
+    for _ in 0..5 {
+        let prev_y = cx.read(|cx| rendered.read(cx).scroll_offset_y());
+        let moved = cx
+            .update_window(handle, |_, window, cx| {
+                let m = rendered.update(cx, |r, cx| r.scroll_by_pixels(240.0, cx));
+                window.render_frame(cx);
+                m
+            })
+            .unwrap();
+        let next_y = cx.read(|cx| rendered.read(cx).scroll_offset_y());
+        assert!(moved && (next_y - prev_y).abs() > 1.0);
+    }
+
+    // 4. Find jumps to an off-screen match at the bottom of the virtualized list and mounts it.
+    cx.update_window(handle, |_, window, cx| {
+        rendered.update(cx, |r, cx| {
+            r.open_find(false, window, cx);
+            r.set_find_query("UniqueNeedleAtBottom", window, cx);
+        });
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(
+            window
+                .try_find(ElementId::NamedInteger(
+                    "rendered-block".into(),
+                    last_unit_idx as u64
+                ))
+                .is_some(),
+            "revealing find match at bottom must scroll virtualized list and mount target block"
+        );
+    })
+    .unwrap();
+
+    // 5. Mode sweep (Source -> Preview -> Rendered) keeps ListState item count synchronized.
+    for mode in [Mode::Source, Mode::Preview, Mode::Rendered] {
+        cx.update_window(handle, |_, window, cx| {
+            workbench.update(cx, |wb, cx| wb.set_mode(mode, window, cx));
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let r = rendered.read(cx);
+            assert_eq!(r.list_state.item_count(), r.display_rows.len());
+        });
+    }
+}
+
+#[cfg(feature = "desktop")]
+#[gpui_kit::test]
+fn live_remote_edit_during_inflight_async_set_text_merges_and_rebases_cleanly(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use crate::shared::layout::OpenMode;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AppContext as _, Bounds, WindowBounds, WindowOptions, px, size};
+    use refmd_engine::document::KIND_MARKDOWN;
+    use std::rc::Rc;
+
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+        crate::bind_keys(cx);
+    });
+
+    let (backend, engine) = crate::desktop::tests::local_backend();
+    let ws = engine
+        .lock()
+        .unwrap()
+        .create_workspace("Collab", 2)
+        .unwrap();
+    backend.changed();
+    let doc = {
+        let mut eng = engine.lock().unwrap();
+        let d = eng
+            .create_document(ws, "Shared", KIND_MARKDOWN, None, 3)
+            .unwrap();
+        eng.set_document_text(ws, d, "Remote: 0\n\nLocal: x", 3)
+            .unwrap();
+        d
+    };
+    backend.changed();
+
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+            Default::default(),
+            size(px(900.), px(600.)),
+        ))),
+        ..Default::default()
+    };
+    let (handle, workbench) = {
+        let b = Rc::clone(&backend);
+        crate::shared::open_test_window(options, cx, |window, cx| {
+            cx.new(|cx| crate::desktop::workbench::Workbench::new(b, window, cx))
+        })
+        .expect("open test window")
+    };
+    cx.run_until_parked();
+
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |wb, cx| {
+            wb.set_open_mode(OpenMode::Rendered, cx);
+            wb.open_document(ItemId::from(doc), window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    let (rendered, editor) = cx.read(|cx| {
+        let tab = workbench.read(cx).active_tab().unwrap();
+        (tab.rendered.clone().unwrap(), tab.editor.clone())
+    });
+
+    // Case 1: Local edits line 3 ("Local: xa"), starting an in-flight async `set_text`.
+    // Before `set_text` settles on the foreground executor, a remote collaborator edit
+    // arrives ("Remote: 1") and triggers `refresh_body`. When `set_text` settles,
+    // `remote_waiting` must drain automatically and subsequent local typing must NOT
+    // overwrite "Remote: 1".
+    cx.update_window(handle, |_, window, cx| {
+        rendered.update(cx, |r, cx| r.edit_unit(2, true, window, cx));
+        window.render_frame(cx);
+
+        let input = rendered.read(cx).input().clone();
+        input.update(cx, |state, cx| {
+            state.set_value("Local: xa", window, cx);
+        });
+        rendered.update(cx, |r, cx| r.input_changed(window, cx));
+
+        // Simulate remote collaborator CRDT merge landing while `set_text` is still in flight.
+        backend
+            .engine()
+            .set_document_text(ws, doc, "Remote: 1\n\nLocal: xa", 10)
+            .unwrap();
+        editor.update(cx, |ed, cx| ed.refresh_body(window, cx));
+    })
+    .unwrap();
+
+    // Settling the in-flight `set_text` must automatically drain `remote_waiting`.
+    cx.run_until_parked();
+
+    cx.read(|cx| {
+        assert_eq!(rendered.read(cx).text(), "Remote: 1\n\nLocal: xa");
+        assert!(editor.read(cx).body_matches("Remote: 1\n\nLocal: xa", cx));
+    });
+
+    // Subsequent local keystroke in RenderedEditor preserves "Remote: 1".
+    cx.update_window(handle, |_, window, cx| {
+        // Advance past SAVE_DELAY cooldown or let trailing/immediate save run.
+        let input = rendered.read(cx).input().clone();
+        input.update(cx, |state, cx| {
+            state.set_value("Local: xab", window, cx);
+        });
+        rendered.update(cx, |r, cx| r.input_changed(window, cx));
+        editor.update(cx, |ed, cx| ed.save_now(cx));
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    assert_eq!(
+        backend.engine().document_text(ws, doc).unwrap(),
+        "Remote: 1\n\nLocal: xab"
+    );
+
+    // Case 2: Burst local keystroke typed BEFORE in-flight `set_text` settles while
+    // `remote_waiting` is already pending must rebase onto the remote edit instead of
+    // overwriting it.
+    cx.update_window(handle, |_, window, cx| {
+        let input = rendered.read(cx).input().clone();
+        input.update(cx, |state, cx| {
+            state.set_value("Local: xabc", window, cx);
+        });
+        rendered.update(cx, |r, cx| r.input_changed(window, cx));
+        // Force immediate in-flight `set_text("Remote: 1\n\nLocal: xabc")`.
+        editor.update(cx, |ed, cx| ed.save_now(cx));
+
+        // Remote edit "Remote: 2" arrives while `set_text` is in flight (`remote_waiting = true`).
+        backend
+            .engine()
+            .set_document_text(ws, doc, "Remote: 2\n\nLocal: xabc", 20)
+            .unwrap();
+        editor.update(cx, |ed, cx| ed.refresh_body(window, cx));
+
+        // User types ANOTHER keystroke 'd' in the same frame before `set_text` settles!
+        input.update(cx, |state, cx| {
+            state.set_value("Local: xabcd", window, cx);
+        });
+        rendered.update(cx, |r, cx| r.input_changed(window, cx));
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.read(|cx| {
+        assert_eq!(rendered.read(cx).text(), "Remote: 2\n\nLocal: xabcd");
+        assert!(
+            editor
+                .read(cx)
+                .body_matches("Remote: 2\n\nLocal: xabcd", cx)
+        );
+    });
+    assert_eq!(
+        backend.engine().document_text(ws, doc).unwrap(),
+        "Remote: 2\n\nLocal: xabcd"
+    );
+}
+
+#[cfg(feature = "desktop")]
+#[gpui_kit::test]
+fn same_frame_active_unit_switch_and_edit_preserves_all_display_rows(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use super::DisplayRow;
+    use crate::shared::layout::OpenMode;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AppContext as _, Bounds, ElementId, WindowBounds, WindowOptions, px, size};
+    use refmd_engine::document::KIND_MARKDOWN;
+    use std::rc::Rc;
+
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+        crate::bind_keys(cx);
+    });
+
+    let (backend, engine) = crate::desktop::tests::local_backend();
+    let ws = engine
+        .lock()
+        .unwrap()
+        .create_workspace("Switch", 2)
+        .unwrap();
+    backend.changed();
+    let doc = {
+        let mut eng = engine.lock().unwrap();
+        let d = eng
+            .create_document(ws, "Rows", KIND_MARKDOWN, None, 3)
+            .unwrap();
+        eng.set_document_text(
+            ws,
+            d,
+            "Paragraph Alpha\n\nParagraph Beta\n\nParagraph Gamma",
+            3,
+        )
+        .unwrap();
+        d
+    };
+    backend.changed();
+
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+            Default::default(),
+            size(px(900.), px(600.)),
+        ))),
+        ..Default::default()
+    };
+    let (handle, workbench) = {
+        let b = Rc::clone(&backend);
+        crate::shared::open_test_window(options, cx, |window, cx| {
+            cx.new(|cx| crate::desktop::workbench::Workbench::new(b, window, cx))
+        })
+        .expect("open test window")
+    };
+    cx.run_until_parked();
+
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |wb, cx| {
+            wb.set_open_mode(OpenMode::Rendered, cx);
+            wb.open_document(ItemId::from(doc), window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    let rendered = cx.read(|cx| {
+        workbench
+            .read(cx)
+            .active_tab()
+            .unwrap()
+            .rendered
+            .clone()
+            .unwrap()
+    });
+
+    // Frame 1: Activate Paragraph Alpha (unit 0) and render so `active_list_ix == Some(1)`.
+    cx.update_window(handle, |_, window, cx| {
+        rendered.update(cx, |r, cx| r.edit_unit(0, true, window, cx));
+        window.render_frame(cx);
+    })
+    .unwrap();
+
+    // Frame 2: Move `self.active` to Paragraph Beta (unit 2) AND type into it in the
+    // SAME frame before `window.render_frame` runs `sync_display_items`.
+    cx.update_window(handle, |_, window, cx| {
+        rendered.update(cx, |r, cx| r.edit_unit(2, true, window, cx));
+        let input = rendered.read(cx).input().clone();
+        input.update(cx, |state, cx| {
+            state.set_value("Paragraph Beta!", window, cx);
+        });
+        rendered.update(cx, |r, cx| r.input_changed(window, cx));
+        window.render_frame(cx);
+
+        // Paragraph Alpha (unit 0) must remain mounted as a rendered unit, and
+        // Paragraph Beta (unit 2) must appear once as ActiveInput (not duplicated).
+        assert!(
+            window
+                .try_find(ElementId::NamedInteger("rendered-block".into(), 0))
+                .is_some(),
+            "Paragraph Alpha must remain mounted after same-frame switch+edit on Paragraph Beta"
+        );
+        assert!(
+            window
+                .try_find(ElementId::NamedInteger("rendered-block".into(), 2))
+                .is_none(),
+            "Paragraph Beta is the active input and must not also render as an inactive unit"
+        );
+    })
+    .unwrap();
+
+    cx.read(|cx| {
+        let r = rendered.read(cx);
+        assert_eq!(
+            r.text(),
+            "Paragraph Alpha\n\nParagraph Beta!\n\nParagraph Gamma"
+        );
+        let unit_indices: Vec<usize> = r
+            .display_rows
+            .iter()
+            .filter_map(|row| match row {
+                DisplayRow::Unit { unit_index } => Some(*unit_index),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(unit_indices, vec![0, 1, 3, 4]);
+        let active_rows = r
+            .display_rows
+            .iter()
+            .filter(|row| matches!(row, DisplayRow::ActiveInput { .. }))
+            .count();
+        assert_eq!(active_rows, 1);
+    });
+}
+
+#[cfg(feature = "desktop")]
+#[gpui_kit::test]
+fn offscreen_focused_header_and_active_input_do_not_poison_hit_testing(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use crate::shared::layout::OpenMode;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        AppContext as _, Bounds, MouseButton, MouseDownEvent, WindowBounds, WindowOptions, point,
+        px, size,
+    };
+    use refmd_engine::document::KIND_MARKDOWN;
+    use std::rc::Rc;
+
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+        crate::bind_keys(cx);
+    });
+
+    let doc_text = (0..80)
+        .map(|i| format!("Paragraph line number {i} with hit-testable text."))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+
+    let (backend, engine) = crate::desktop::tests::local_backend();
+    let ws = engine.lock().unwrap().create_workspace("Hits", 2).unwrap();
+    backend.changed();
+    let doc = {
+        let mut eng = engine.lock().unwrap();
+        let d = eng
+            .create_document(ws, "Long Note", KIND_MARKDOWN, None, 3)
+            .unwrap();
+        eng.set_document_text(ws, d, &doc_text, 3).unwrap();
+        d
+    };
+    backend.changed();
+
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+            Default::default(),
+            size(px(900.), px(500.)),
+        ))),
+        ..Default::default()
+    };
+    let (handle, workbench) = {
+        let b = Rc::clone(&backend);
+        crate::shared::open_test_window(options, cx, |window, cx| {
+            cx.new(|cx| crate::desktop::workbench::Workbench::new(b, window, cx))
+        })
+        .expect("open test window")
+    };
+    cx.run_until_parked();
+
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |wb, cx| {
+            wb.set_open_mode(OpenMode::Rendered, cx);
+            wb.open_document(ItemId::from(doc), window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    let (rendered, editor) = cx.read(|cx| {
+        let tab = workbench.read(cx).active_tab().unwrap();
+        (tab.rendered.clone().unwrap(), tab.editor.clone())
+    });
+
+    // 1. Focus `title_input` in Header (ix == 0), verify `header_bottom` is recorded at top,
+    //    then scroll far down so Header is off-screen while still focused.
+    cx.update_window(handle, |_, window, cx| {
+        editor.update(cx, |ed, cx| ed.focus_title(window, cx));
+        window.render_frame(cx);
+        assert!(rendered.read(cx).header_bottom.get().is_some());
+
+        for _ in 0..4 {
+            rendered.update(cx, |r, cx| {
+                r.scroll_by_pixels(350.0, cx);
+            });
+            window.render_frame(cx);
+        }
+
+        let r = rendered.read(cx);
+        assert!(
+            r.list_state.logical_scroll_top().item_ix > 5,
+            "expected Header scrolled off-screen"
+        );
+        assert!(
+            r.header_bottom.get().is_none(),
+            "off-screen focused Header painted at viewport.bottom() must NOT poison header_bottom"
+        );
+
+        // Pointer hit-testing on a visible mid-document paragraph must succeed (not be blocked by header_bottom).
+        let visible_hit = r
+            .unit_hits
+            .borrow()
+            .iter()
+            .find(|h| !h.range.is_empty())
+            .map(|h| (h.range.clone(), h.bounds.center()))
+            .expect("expected visible non-empty unit hit");
+        rendered.update(cx, |r, cx| {
+            r.begin_pointer_selection(
+                &MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: point(visible_hit.1.x, visible_hit.1.y),
+                    modifiers: Default::default(),
+                    click_count: 1,
+                    first_mouse: false,
+                },
+                window,
+                cx,
+            );
+        });
+        assert!(
+            rendered.read(cx).last_click_offset.is_some_and(|off| {
+                off >= visible_hit.0.start && off <= visible_hit.0.end
+            }),
+            "begin_pointer_selection must hit visible mid-document unit when focused Header is off-screen"
+        );
+    })
+    .unwrap();
+
+    // 2. Scroll back to top, focus `ActiveInput` at unit 0, then scroll far down so
+    //    `ActiveInput` is off-screen while still focused; verify it does NOT poison `unit_hits`.
+    cx.update_window(handle, |_, window, cx| {
+        rendered.update(cx, |r, cx| {
+            r.list_state.scroll_to(gpui_kit::ListOffset::default());
+            r.edit_unit(0, true, window, cx);
+        });
+        window.render_frame(cx);
+        assert!(
+            rendered
+                .read(cx)
+                .unit_hits
+                .borrow()
+                .iter()
+                .any(|h| h.is_active)
+        );
+
+        for _ in 0..4 {
+            rendered.update(cx, |r, cx| {
+                r.scroll_by_pixels(350.0, cx);
+            });
+            window.render_frame(cx);
+        }
+
+        let r = rendered.read(cx);
+        let vp = r.list_state.viewport_bounds();
+        let hits = r.unit_hits.borrow();
+        assert!(!hits.is_empty());
+        assert!(
+            !hits.iter().any(|h| h.is_active),
+            "off-screen focused ActiveInput must NOT be recorded in unit_hits"
+        );
+        for hit in hits.iter() {
+            assert!(
+                hit.bounds.top() < vp.bottom() && hit.bounds.bottom() > vp.top(),
+                "every unit_hits entry must intersect the visible viewport"
+            );
+        }
+    })
+    .unwrap();
+}
+
+#[cfg(feature = "desktop")]
+#[gpui_kit::test]
+fn typing_above_folded_heading_and_collapsed_callout_preserves_fold_offsets(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use super::DisplayRow;
+    use crate::shared::layout::OpenMode;
+    use crate::shared::rendered_markdown::LiveUnitKind;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AppContext as _, Bounds, WindowBounds, WindowOptions, px, size};
+    use refmd_engine::document::KIND_MARKDOWN;
+    use std::rc::Rc;
+
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+        crate::bind_keys(cx);
+    });
+
+    let initial = "\
+---
+title: Fold Test
+---
+
+Intro prose above fold.
+
+## Folded Section
+
+Hidden paragraph inside folded section.
+
+### Nested Subheading
+
+## After Fold
+
+> [!note]+ Expandable Callout
+> Callout body line";
+
+    let (backend, engine) = crate::desktop::tests::local_backend();
+    let ws = engine.lock().unwrap().create_workspace("Folds", 2).unwrap();
+    backend.changed();
+    let doc = {
+        let mut eng = engine.lock().unwrap();
+        let d = eng
+            .create_document(ws, "Folds", KIND_MARKDOWN, None, 3)
+            .unwrap();
+        eng.set_document_text(ws, d, initial, 3).unwrap();
+        d
+    };
+    backend.changed();
+
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+            Default::default(),
+            size(px(900.), px(600.)),
+        ))),
+        ..Default::default()
+    };
+    let (handle, workbench) = {
+        let b = Rc::clone(&backend);
+        crate::shared::open_test_window(options, cx, |window, cx| {
+            cx.new(|cx| crate::desktop::workbench::Workbench::new(b, window, cx))
+        })
+        .expect("open test window")
+    };
+    cx.run_until_parked();
+
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |wb, cx| {
+            wb.set_open_mode(OpenMode::Rendered, cx);
+            wb.open_document(ItemId::from(doc), window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    let rendered = cx.read(|cx| {
+        workbench
+            .read(cx)
+            .active_tab()
+            .unwrap()
+            .rendered
+            .clone()
+            .unwrap()
+    });
+
+    let (intro_idx, heading_start, callout_start) = cx.read(|cx| {
+        let r = rendered.read(cx);
+        let intro = r
+            .units()
+            .iter()
+            .position(|u| &r.text()[u.range.clone()] == "Intro prose above fold.")
+            .unwrap();
+        let heading = r
+            .units()
+            .iter()
+            .find(|u| &r.text()[u.range.clone()] == "## Folded Section")
+            .unwrap()
+            .range
+            .start;
+        let callout = r
+            .units()
+            .iter()
+            .find(|u| matches!(u.kind, LiveUnitKind::Callout { .. }))
+            .unwrap()
+            .range
+            .start;
+        (intro, heading, callout)
+    });
+
+    // Fold `## Folded Section` and collapse the callout, then edit the intro paragraph
+    // above them via BOTH the single-line fast path and a multi-line structural edit.
+    cx.update_window(handle, |_, window, cx| {
+        rendered.update(cx, |r, cx| {
+            r.toggle_fold(heading_start, cx);
+            r.toggle_callout_fold(callout_start, false, cx);
+            r.edit_unit(intro_idx, true, window, cx);
+        });
+        window.render_frame(cx);
+
+        // 1. Fast-path single-line typing above folded blocks.
+        let input = rendered.read(cx).input().clone();
+        input.update(cx, |state, cx| {
+            state.set_value("Intro prose above fold — longer now!", window, cx);
+        });
+        rendered.update(cx, |r, cx| r.input_changed(window, cx));
+        window.render_frame(cx);
+
+        // 2. Structural multi-line edit above folded blocks.
+        input.update(cx, |state, cx| {
+            state.set_value(
+                "Intro prose above fold — longer now!\n\nInserted second paragraph.",
+                window,
+                cx,
+            );
+        });
+        rendered.update(cx, |r, cx| r.input_changed(window, cx));
+        window.render_frame(cx);
+    })
+    .unwrap();
+
+    cx.read(|cx| {
+        let r = rendered.read(cx);
+        let new_heading_idx = r
+            .units()
+            .iter()
+            .position(|u| &r.text()[u.range.clone()] == "## Folded Section")
+            .unwrap();
+        let new_heading_start = r.units()[new_heading_idx].range.start;
+        assert!(
+            r.folded_starts.contains(&new_heading_start),
+            "folded_starts must shift to new heading byte offset"
+        );
+
+        let hidden_idx = r
+            .units()
+            .iter()
+            .position(|u| &r.text()[u.range.clone()] == "Hidden paragraph inside folded section.")
+            .unwrap();
+        let hidden_shown = r
+            .display_rows
+            .iter()
+            .any(|row| matches!(row, DisplayRow::Unit { unit_index } if *unit_index == hidden_idx));
+        assert!(
+            !hidden_shown,
+            "folded child paragraph must remain hidden after typing above folded heading"
+        );
+
+        let new_callout_start = r
+            .units()
+            .iter()
+            .find(|u| matches!(u.kind, LiveUnitKind::Callout { .. }))
+            .unwrap()
+            .range
+            .start;
+        assert_eq!(
+            r.callout_collapsed.get(&new_callout_start),
+            Some(&true),
+            "callout_collapsed must shift to new callout byte offset"
+        );
+    });
+}

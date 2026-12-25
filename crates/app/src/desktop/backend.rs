@@ -42,6 +42,168 @@ impl Inviter {
     }
 }
 
+/// Serialized FIFO worker for `Backend::set_text` so SQLCipher WAL + Loro CRDT
+/// commits never block GPUI frame rendering while preserving strict ordering
+/// across consecutive `set_text` calls and synchronous `Backend::engine` access.
+#[cfg(not(test))]
+struct SetTextJob {
+    workspace: Id,
+    resource: Id,
+    text: String,
+    timestamp: u64,
+    waker: Option<Arc<dyn Fn() + Send + Sync>>,
+    reply: futures::channel::oneshot::Sender<Result<bool, Error>>,
+}
+
+#[cfg(not(test))]
+struct SetTextQueueState {
+    jobs: std::collections::VecDeque<SetTextJob>,
+    busy: bool,
+    closed: bool,
+}
+
+#[cfg(not(test))]
+struct SetTextWorker {
+    state: Arc<(
+        Mutex<SetTextQueueState>,
+        std::sync::Condvar,
+        std::sync::Condvar,
+    )>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+#[cfg(not(test))]
+struct SetTextWorkerGuard {
+    state: Arc<(
+        Mutex<SetTextQueueState>,
+        std::sync::Condvar,
+        std::sync::Condvar,
+    )>,
+}
+
+#[cfg(not(test))]
+impl Drop for SetTextWorkerGuard {
+    fn drop(&mut self) {
+        let (lock, _, idle_cv) = &*self.state;
+        let mut st = lock.lock().unwrap_or_else(|p| p.into_inner());
+        st.busy = false;
+        st.closed = true;
+        idle_cv.notify_all();
+    }
+}
+
+#[cfg(not(test))]
+impl SetTextWorker {
+    fn new(engine: Arc<Mutex<Engine>>) -> Self {
+        let state = Arc::new((
+            Mutex::new(SetTextQueueState {
+                jobs: std::collections::VecDeque::new(),
+                busy: false,
+                closed: false,
+            }),
+            std::sync::Condvar::new(),
+            std::sync::Condvar::new(),
+        ));
+        let worker_state = Arc::clone(&state);
+        let handle = std::thread::Builder::new()
+            .name("refmd-set-text".into())
+            .spawn(move || {
+                let _unwind_guard = SetTextWorkerGuard {
+                    state: Arc::clone(&worker_state),
+                };
+                let (lock, work_cv, idle_cv) = &*worker_state;
+                loop {
+                    let job = {
+                        let mut st = lock.lock().unwrap_or_else(|p| p.into_inner());
+                        while st.jobs.is_empty() && !st.closed {
+                            st = work_cv.wait(st).unwrap_or_else(|p| p.into_inner());
+                        }
+                        if let Some(job) = st.jobs.pop_front() {
+                            st.busy = true;
+                            job
+                        } else {
+                            st.busy = false;
+                            idle_cv.notify_all();
+                            return;
+                        }
+                    };
+                    let result = engine
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .set_document_text(job.workspace, job.resource, &job.text, job.timestamp);
+                    if matches!(result, Ok(true))
+                        && let Some(wake) = &job.waker
+                    {
+                        wake();
+                    }
+                    let _ = job.reply.send(result);
+                    let mut st = lock.lock().unwrap_or_else(|p| p.into_inner());
+                    st.busy = !st.jobs.is_empty();
+                    if !st.busy {
+                        idle_cv.notify_all();
+                    }
+                }
+            })
+            .ok();
+        Self { state, handle }
+    }
+
+    fn enqueue(&self, job: SetTextJob) -> Result<(), SetTextJob> {
+        if self.handle.is_none() {
+            return Err(job);
+        }
+        let (lock, work_cv, _) = &*self.state;
+        let mut st = lock.lock().unwrap_or_else(|p| p.into_inner());
+        if st.closed {
+            return Err(job);
+        }
+        st.jobs.push_back(job);
+        work_cv.notify_one();
+        Ok(())
+    }
+
+    fn flush(&self) {
+        let (lock, _, idle_cv) = &*self.state;
+        let mut st = lock.lock().unwrap_or_else(|p| p.into_inner());
+        while (!st.jobs.is_empty() && !st.closed) || st.busy {
+            st = idle_cv.wait(st).unwrap_or_else(|p| p.into_inner());
+        }
+    }
+}
+
+#[cfg(not(test))]
+impl Drop for SetTextWorker {
+    fn drop(&mut self) {
+        let (lock, work_cv, _) = &*self.state;
+        {
+            let mut st = lock.lock().unwrap_or_else(|p| p.into_inner());
+            st.closed = true;
+            work_cv.notify_all();
+        }
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+#[cfg(test)]
+struct TestSetTextJob {
+    id: u64,
+    workspace: Id,
+    resource: Id,
+    text: String,
+    timestamp: u64,
+    waker: Option<Arc<dyn Fn() + Send + Sync>>,
+    result: Option<Result<bool, String>>,
+}
+
+#[cfg(test)]
+#[derive(Default)]
+struct TestSetTextQueue {
+    next_id: u64,
+    jobs: std::collections::VecDeque<TestSetTextJob>,
+}
+
 /// The engine of the open account and how to tell it about local changes.
 pub struct Backend {
     engine: Arc<Mutex<Engine>>,
@@ -51,12 +213,16 @@ pub struct Backend {
     /// Without a session, the invitations held for tests.
     held: HeldInvitations,
     plugins: std::cell::OnceCell<std::rc::Rc<super::plugins::PluginManager>>,
-    on_change: Box<dyn Fn()>,
+    on_change: std::rc::Rc<dyn Fn()>,
     label: String,
     /// Whether the session last reported that it is online.
     connected: std::rc::Rc<std::cell::Cell<bool>>,
     /// Progress channel for the active import, if any.
     import_progress: Arc<Mutex<Option<crate::shared::transfer::ImportProgressSink>>>,
+    #[cfg(not(test))]
+    set_text_worker: SetTextWorker,
+    #[cfg(test)]
+    test_set_text_queue: std::rc::Rc<RefCell<TestSetTextQueue>>,
 }
 
 impl Backend {
@@ -64,17 +230,24 @@ impl Backend {
     pub fn from_session(mut session: Session) -> Self {
         let label = session.server().origin();
         let events = session.take_events();
+        let engine = session.engine().clone();
+        #[cfg(not(test))]
+        let set_text_worker = SetTextWorker::new(engine.clone());
         Self {
-            engine: session.engine().clone(),
+            engine,
             events: RefCell::new(events),
             directory: RefCell::new(BTreeMap::new()),
             held: HeldInvitations::default(),
             plugins: std::cell::OnceCell::new(),
             session: RefCell::new(Some(session)),
-            on_change: Box::new(|| {}),
+            on_change: std::rc::Rc::new(|| {}),
             label,
             connected: std::rc::Rc::new(std::cell::Cell::new(false)),
             import_progress: Arc::new(Mutex::new(None)),
+            #[cfg(not(test))]
+            set_text_worker,
+            #[cfg(test)]
+            test_set_text_queue: std::rc::Rc::default(),
         }
     }
 
@@ -85,6 +258,7 @@ impl Backend {
             .as_ref()
             .map(Session::account)
             .or_else(|| {
+                self.flush_pending_writes();
                 self.engine
                     .lock()
                     .ok()
@@ -96,6 +270,8 @@ impl Backend {
     /// change. Used by tests and the opt-in `perf-harness` binary mode.
     #[cfg(any(test, feature = "perf-harness"))]
     pub fn local(engine: Arc<Mutex<Engine>>, label: &str, on_change: impl Fn() + 'static) -> Self {
+        #[cfg(not(test))]
+        let set_text_worker = SetTextWorker::new(engine.clone());
         Self {
             engine,
             session: RefCell::new(None),
@@ -103,10 +279,14 @@ impl Backend {
             directory: RefCell::new(BTreeMap::new()),
             held: HeldInvitations::default(),
             plugins: std::cell::OnceCell::new(),
-            on_change: Box::new(on_change),
+            on_change: std::rc::Rc::new(on_change),
             label: label.to_owned(),
             connected: std::rc::Rc::new(std::cell::Cell::new(true)),
             import_progress: Arc::new(Mutex::new(None)),
+            #[cfg(not(test))]
+            set_text_worker,
+            #[cfg(test)]
+            test_set_text_queue: std::rc::Rc::default(),
         }
     }
 
@@ -160,7 +340,90 @@ impl Backend {
         }
     }
 
+    fn flush_pending_writes(&self) {
+        #[cfg(not(test))]
+        self.set_text_worker.flush();
+
+        #[cfg(test)]
+        Self::drain_test_writes(
+            &self.test_set_text_queue,
+            &self.engine,
+            &self.on_change,
+            None,
+        );
+    }
+
+    #[cfg(test)]
+    fn drain_test_writes(
+        queue: &std::rc::Rc<RefCell<TestSetTextQueue>>,
+        engine: &Arc<Mutex<Engine>>,
+        on_change: &std::rc::Rc<dyn Fn()>,
+        up_to_id: Option<u64>,
+    ) -> Option<Result<(), String>> {
+        let mut target_result = None;
+        loop {
+            let pending = {
+                let q = queue.borrow();
+                let pos = q.jobs.iter().position(|j| j.result.is_none());
+                match pos {
+                    Some(idx) => {
+                        let job = &q.jobs[idx];
+                        if up_to_id.is_some_and(|limit| job.id > limit) {
+                            None
+                        } else {
+                            Some((
+                                job.id,
+                                job.workspace,
+                                job.resource,
+                                job.text.clone(),
+                                job.timestamp,
+                                job.waker.clone(),
+                            ))
+                        }
+                    }
+                    None => None,
+                }
+            };
+            let Some((id, ws, res, text, ts, waker)) = pending else {
+                break;
+            };
+            let res_raw = engine
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .set_document_text(ws, res, &text, ts);
+            let mapped = match res_raw {
+                Ok(changed) => {
+                    if changed {
+                        if let Some(wake) = &waker {
+                            wake();
+                        }
+                        on_change();
+                    }
+                    Ok(changed)
+                }
+                Err(err) => Err(describe(&err)),
+            };
+            {
+                let mut q = queue.borrow_mut();
+                if let Some(slot) = q.jobs.iter_mut().find(|j| j.id == id) {
+                    slot.result = Some(mapped);
+                }
+            }
+        }
+        if let Some(wanted) = up_to_id {
+            let mut q = queue.borrow_mut();
+            if let Some(pos) = q.jobs.iter().position(|j| j.id == wanted)
+                && q.jobs[pos].result.is_some()
+            {
+                let removed = q.jobs.remove(pos).unwrap();
+                target_result = Some(removed.result.unwrap().map(|_| ()));
+            }
+        }
+        target_result
+    }
+
     pub fn engine(&self) -> MutexGuard<'_, Engine> {
+        self.flush_pending_writes();
         // A panic while the engine was locked leaves it usable: every change
         // is committed in a database transaction.
         self.engine
@@ -454,13 +717,82 @@ pub(crate) mod shared_backend {
         }
 
         fn set_text(&self, workspace: ItemId, resource: ItemId, text: String) -> Reply<()> {
-            let result =
-                self.engine()
-                    .set_document_text(workspace.into(), resource.into(), &text, now());
-            if matches!(result, Ok(true)) {
-                self.changed();
+            #[cfg(not(test))]
+            {
+                let (tx, rx) = futures::channel::oneshot::channel();
+                let job = super::SetTextJob {
+                    workspace: workspace.into(),
+                    resource: resource.into(),
+                    text,
+                    timestamp: now(),
+                    waker: self.waker(),
+                    reply: tx,
+                };
+                match self.set_text_worker.enqueue(job) {
+                    Ok(()) => {
+                        let on_change = self.on_change.clone();
+                        Box::pin(async move {
+                            let result = rx
+                                .await
+                                .map_err(|_| "local write worker stopped".to_owned())?;
+                            match result {
+                                Ok(changed) => {
+                                    if changed {
+                                        on_change();
+                                    }
+                                    Ok(())
+                                }
+                                Err(error) => Err(describe(&error)),
+                            }
+                        })
+                    }
+                    Err(job) => {
+                        let result = self.engine().set_document_text(
+                            job.workspace,
+                            job.resource,
+                            &job.text,
+                            job.timestamp,
+                        );
+                        if matches!(result, Ok(true)) {
+                            self.changed();
+                        }
+                        answer(result.map(|_| ()).map_err(|error| describe(&error)))
+                    }
+                }
             }
-            answer(result.map(|_| ()).map_err(|error| describe(&error)))
+            #[cfg(test)]
+            {
+                let id = {
+                    let mut q = self.test_set_text_queue.borrow_mut();
+                    q.next_id = q.next_id.wrapping_add(1);
+                    let id = q.next_id;
+                    q.jobs.push_back(super::TestSetTextJob {
+                        id,
+                        workspace: workspace.into(),
+                        resource: resource.into(),
+                        text,
+                        timestamp: now(),
+                        waker: self.waker(),
+                        result: None,
+                    });
+                    id
+                };
+                let queue = self.test_set_text_queue.clone();
+                let engine = self.engine.clone();
+                let on_change = self.on_change.clone();
+                let mut yielded = false;
+                Box::pin(std::future::poll_fn(move |cx| {
+                    if !yielded {
+                        yielded = true;
+                        cx.waker().wake_by_ref();
+                        return std::task::Poll::Pending;
+                    }
+                    let res =
+                        super::Backend::drain_test_writes(&queue, &engine, &on_change, Some(id))
+                            .unwrap_or(Ok(()));
+                    std::task::Poll::Ready(res)
+                }))
+            }
         }
 
         fn rename(&self, workspace: ItemId, resource: ItemId, title: String) -> Reply<()> {
@@ -596,6 +928,7 @@ pub(crate) mod shared_backend {
 
         /// Device settings live in the account's encrypted database.
         fn setting(&self, name: &str) -> Reply<Option<String>> {
+            self.flush_pending_writes();
             let value = self
                 .engine
                 .lock()
@@ -606,6 +939,7 @@ pub(crate) mod shared_backend {
         }
 
         fn set_setting(&self, name: &str, value: String) -> Reply<()> {
+            self.flush_pending_writes();
             let result = match self.engine.lock() {
                 Ok(mut engine) => {
                     let now = std::time::SystemTime::now()
@@ -627,6 +961,7 @@ pub(crate) mod shared_backend {
         }
 
         fn workspace_plugins(&self, workspace: ItemId) -> Reply<Option<String>> {
+            self.flush_pending_writes();
             let value = self.engine.lock().ok().and_then(|engine| {
                 engine
                     .plugin_data(
@@ -641,6 +976,7 @@ pub(crate) mod shared_backend {
         }
 
         fn set_workspace_plugins(&self, workspace: ItemId, value: String) -> Reply<()> {
+            self.flush_pending_writes();
             let result = match self.engine.lock() {
                 Ok(mut engine) => engine
                     .set_plugin_data(
@@ -857,6 +1193,7 @@ impl crate::shared::transfer::Transfer for Backend {
         paths: Vec<std::path::PathBuf>,
     ) -> crate::shared::Reply<Option<crate::shared::transfer::ImportReport>> {
         use refmd_engine::transfer::disk::DirectorySource;
+        self.flush_pending_writes();
         let engine = self.engine.clone();
         let progress = self.import_progress.clone();
         let work = move || -> Result<crate::shared::transfer::ImportReport, String> {

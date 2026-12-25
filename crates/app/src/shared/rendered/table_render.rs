@@ -330,28 +330,25 @@ impl<B: Hooks> RenderedEditor<B> {
             input.set_editor_paddings(Edges::default());
         });
         let scroll_to_caret = self.scroll_to_caret.clone();
-        let scroll_for_caret = self.scroll.clone();
+        let list_for_caret = self.list_state.clone();
         let table_scroller = canvas(
             |_, _, _| {},
             move |bounds, _, window, _| {
                 if scroll_to_caret.get() {
-                    let viewport = scroll_for_caret.bounds();
+                    let viewport = list_for_caret.viewport_bounds();
                     if viewport.size.height <= px(1.) {
                         window.refresh();
                     } else {
                         scroll_to_caret.set(false);
                         let margin = px(48.).min(viewport.size.height / 3.);
-                        let offset = scroll_for_caret.offset();
-                        let max_y = scroll_for_caret.max_offset().y;
-                        let mut next_y = offset.y;
+                        let mut delta = px(0.);
                         if bounds.bottom() + margin > viewport.bottom() {
-                            next_y -= (bounds.bottom() + margin) - viewport.bottom();
+                            delta = (bounds.bottom() + margin) - viewport.bottom();
                         } else if bounds.top() - margin < viewport.top() {
-                            next_y += viewport.top() - (bounds.top() - margin);
+                            delta = -((viewport.top()) - (bounds.top() - margin));
                         }
-                        let clamped_y = next_y.clamp(-max_y, px(0.));
-                        if (f32::from(clamped_y) - f32::from(offset.y)).abs() > 0.5 {
-                            scroll_for_caret.set_offset(point(offset.x, clamped_y));
+                        if f32::from(delta).abs() > 0.5 {
+                            list_for_caret.scroll_by(delta);
                             window.refresh();
                         }
                     }
@@ -460,22 +457,23 @@ impl<B: Hooks> RenderedEditor<B> {
         if !ctx.editable {
             return None;
         }
-        match self.table_menu.as_ref()? {
+        let menu_el = match self.table_menu.as_ref()? {
             TableGrabMenu::Col { unit_index, col }
                 if *unit_index == ctx.index && *col < ctx.cols_count =>
             {
-                Some(
-                    self.render_table_col_menu(ctx, table, *col, cx)
-                        .into_any_element(),
-                )
+                self.render_table_col_menu(ctx, table, *col, cx)
+                    .into_any_element()
             }
             TableGrabMenu::Row { unit_index, row }
                 if *unit_index == ctx.index && *row > 0 && *row < ctx.rows_count =>
             {
-                Some(self.render_table_row_menu(ctx, *row, cx).into_any_element())
+                self.render_table_row_menu(ctx, *row, cx).into_any_element()
             }
-            _ => None,
-        }
+            _ => return None,
+        };
+        Some(super::helpers::masked_deferred(
+            div().relative().size_full().child(menu_el),
+        ))
     }
 
     fn render_table_col_menu(

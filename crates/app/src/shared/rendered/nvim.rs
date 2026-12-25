@@ -334,19 +334,18 @@ impl<B: Hooks> RenderedEditor<B> {
                 cx.notify();
             }
             NvimEditorAction::ScrollDownLines(n) => {
-                let mut offset = self.scroll.offset();
-                offset.y -= px(n as f32 * 26.0);
-                self.scroll.set_offset(offset);
+                self.pending_scroll_fraction.set(None);
+                self.list_state.scroll_by(px(n as f32 * 26.0));
                 cx.notify();
             }
             NvimEditorAction::ScrollUpLines(n) => {
-                let mut offset = self.scroll.offset();
-                offset.y = (offset.y + px(n as f32 * 26.0)).min(px(0.));
-                self.scroll.set_offset(offset);
+                self.pending_scroll_fraction.set(None);
+                self.list_state.scroll_by(px(-(n as f32 * 26.0)));
                 cx.notify();
             }
             NvimEditorAction::FoldOpenAll => {
                 self.folded_starts.clear();
+                self.bump_ui_revision();
                 cx.notify();
             }
             NvimEditorAction::FoldCloseAll => {
@@ -355,6 +354,7 @@ impl<B: Hooks> RenderedEditor<B> {
                         self.folded_starts.insert(unit.range.start);
                     }
                 }
+                self.bump_ui_revision();
                 cx.notify();
             }
             NvimEditorAction::FoldToggle
@@ -386,6 +386,7 @@ impl<B: Hooks> RenderedEditor<B> {
                         }
                         _ => {}
                     }
+                    self.bump_ui_revision();
                     cx.notify();
                 }
             }
@@ -406,8 +407,9 @@ impl<B: Hooks> RenderedEditor<B> {
             return;
         }
         // Pull any text change emitted by Neovim into our local mirror first.
-        let current = self.editor.read(cx).body().read(cx).value().to_string();
-        if current != self.text && !self.input.read(cx).is_composing() {
+        if !self.editor.read(cx).body_matches(&self.text, cx) && !self.input.read(cx).is_composing()
+        {
+            let current = self.editor.read(cx).body().read(cx).value().to_string();
             let prev_table_start = self.active_table.as_ref().map(|cell| {
                 boundary(
                     &current,
@@ -416,6 +418,8 @@ impl<B: Hooks> RenderedEditor<B> {
             });
             self.doc_selection = None;
             self.set_text_local(current);
+            self.last_source_text.clear();
+            self.last_source_matches_text = true;
             if let Some(mapped_table_start) = prev_table_start {
                 let remapped = self.units.iter().find_map(|u| {
                     if u.kind == LiveUnitKind::Table

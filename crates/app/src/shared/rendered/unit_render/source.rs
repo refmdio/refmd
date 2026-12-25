@@ -73,10 +73,19 @@ impl<B: Hooks> RenderedEditor<B> {
     ) -> AnyElement {
         match &ctx.unit.kind {
             LiveUnitKind::CodeFenceOpen {
+                block_start,
                 has_body,
                 has_close,
                 ..
-            } => return self.render_source_code_fence_open(*has_body, *has_close, ctx, cx),
+            } => {
+                return self.render_source_code_fence_open(
+                    *block_start,
+                    *has_body,
+                    *has_close,
+                    ctx,
+                    cx,
+                );
+            }
             LiveUnitKind::CodeLine {
                 block_start,
                 is_last_unclosed,
@@ -135,14 +144,16 @@ impl<B: Hooks> RenderedEditor<B> {
             row_content =
                 row_content.child(div().w(px(8.)).h(lh).rounded(px(2.)).bg(ctx.visual_bg));
         }
-        row_content = row_content.children(self.render_remote_carets_overlay(
-            ctx.source,
-            ctx.source.to_owned(),
-            ctx.start,
-            0,
-            ctx.here,
-            cx,
-        ));
+        if !ctx.here.is_empty() {
+            row_content = row_content.children(self.render_remote_carets_overlay(
+                ctx.source,
+                ctx.source.to_owned(),
+                ctx.start,
+                0,
+                ctx.here,
+                cx,
+            ));
+        }
 
         let index = ctx.index;
         h_flex()
@@ -175,6 +186,7 @@ impl<B: Hooks> RenderedEditor<B> {
 
     fn render_source_code_fence_open(
         &self,
+        block_start: usize,
         has_body: bool,
         has_close: bool,
         ctx: &UnitRenderCtx<'_>,
@@ -212,14 +224,21 @@ impl<B: Hooks> RenderedEditor<B> {
                 Vec::new(),
                 cx,
             ))
-            .children(self.render_remote_carets_overlay(
-                ctx.source,
-                ctx.source.to_owned(),
-                ctx.start,
-                0,
-                ctx.here,
-                cx,
-            ))
+            .child(self.render_code_block_overlay(block_start, "", false, cx))
+            .children(
+                (!ctx.here.is_empty())
+                    .then(|| {
+                        self.render_remote_carets_overlay(
+                            ctx.source,
+                            ctx.source.to_owned(),
+                            ctx.start,
+                            0,
+                            ctx.here,
+                            cx,
+                        )
+                    })
+                    .flatten(),
+            )
             .into_any_element();
         self.wrap_code_row(ctx.index, Some(px(4.)), None, card, cx)
     }
@@ -272,14 +291,20 @@ impl<B: Hooks> RenderedEditor<B> {
             .when(ctx.source.is_empty() && ctx.blank_selected, |this| {
                 this.child(div().w(px(8.)).h(lh).rounded(px(2.)).bg(ctx.visual_bg))
             })
-            .children(self.render_remote_carets_overlay(
-                ctx.source,
-                ctx.source.to_owned(),
-                ctx.start,
-                0,
-                ctx.here,
-                cx,
-            ))
+            .children(
+                (!ctx.here.is_empty())
+                    .then(|| {
+                        self.render_remote_carets_overlay(
+                            ctx.source,
+                            ctx.source.to_owned(),
+                            ctx.start,
+                            0,
+                            ctx.here,
+                            cx,
+                        )
+                    })
+                    .flatten(),
+            )
             .into_any_element();
         self.wrap_code_row(ctx.index, None, None, card, cx)
     }
@@ -317,14 +342,20 @@ impl<B: Hooks> RenderedEditor<B> {
                 Vec::new(),
                 cx,
             ))
-            .children(self.render_remote_carets_overlay(
-                ctx.source,
-                ctx.source.to_owned(),
-                ctx.start,
-                0,
-                ctx.here,
-                cx,
-            ))
+            .children(
+                (!ctx.here.is_empty())
+                    .then(|| {
+                        self.render_remote_carets_overlay(
+                            ctx.source,
+                            ctx.source.to_owned(),
+                            ctx.start,
+                            0,
+                            ctx.here,
+                            cx,
+                        )
+                    })
+                    .flatten(),
+            )
             .into_any_element();
         self.wrap_code_row(ctx.index, None, Some(px(4.)), card, cx)
     }

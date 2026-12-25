@@ -52,9 +52,9 @@ impl<B: Hooks> RenderedEditor<B> {
         }
         self.record_undo(edit.from);
         let next = properties::apply_edit(&self.text, &edit);
-        self.set_text_local(next.clone());
-        self.editor
-            .update(cx, |editor, cx| editor.replace_text(next, window, cx));
+        self.set_text_local(next);
+        self.push_text_to_editor(Some((edit.from..edit.to, &edit.insert)), window, cx);
+        self.bump_ui_revision();
         cx.notify();
         true
     }
@@ -77,6 +77,7 @@ impl<B: Hooks> RenderedEditor<B> {
         self.props_menu = None;
         self.props_collapsed = false;
         self.props_edit = Some(ActivePropEdit::AddKey);
+        self.bump_ui_revision();
         self.props_input.update(cx, |input, cx| {
             input.set_placeholder(tr("properties.property_name"), window, cx);
             input.set_value(String::new(), window, cx);
@@ -441,6 +442,7 @@ impl<B: Hooks> RenderedEditor<B> {
             self.apply_prop_edit(edit, window, cx);
         }
         self.props_types = next_types;
+        self.bump_ui_revision();
         cx.notify();
     }
 
@@ -448,6 +450,7 @@ impl<B: Hooks> RenderedEditor<B> {
         if self.props_edit.is_some() || self.props_menu.is_some() {
             self.props_edit = None;
             self.props_menu = None;
+            self.bump_ui_revision();
             cx.notify();
         }
     }
@@ -855,6 +858,7 @@ impl<B: Hooks> RenderedEditor<B> {
                 cx.stop_propagation();
                 this.props_collapsed = !this.props_collapsed;
                 this.props_menu = None;
+                this.bump_ui_revision();
                 cx.notify();
             }))
             .child(
@@ -1033,6 +1037,7 @@ impl<B: Hooks> RenderedEditor<B> {
                         } else {
                             this.props_menu = Some(key_for_icon.clone());
                         }
+                        this.bump_ui_revision();
                         cx.notify();
                     }))
             })
@@ -1178,7 +1183,7 @@ impl<B: Hooks> RenderedEditor<B> {
                         .child(Icon::new(IconName::Trash).size(px(12.)))
                         .child(tr("properties.delete")),
                 );
-            menu
+            super::helpers::masked_deferred(div().relative().size_full().child(menu))
         });
 
         div()

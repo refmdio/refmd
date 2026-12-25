@@ -72,9 +72,21 @@ impl<B: Hooks> RenderedEditor<B> {
         let trimmed = ctx.source.trim_start();
         let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
         let body = trimmed[hashes..].trim_start();
-        let prefix_chars = ctx.source[..ctx.source.len() - body.len()].chars().count();
-        let display_text = render_inline_styled(body, cx).text;
         let body_offset = ctx.unit.range.start + (ctx.source.len() - body.len());
+        let carets_overlay = (!ctx.here.is_empty())
+            .then(|| {
+                let prefix_chars = ctx.source[..ctx.source.len() - body.len()].chars().count();
+                let display_text = render_inline_styled(body, cx).text;
+                self.render_remote_carets_overlay(
+                    body,
+                    display_text,
+                    ctx.start,
+                    prefix_chars,
+                    ctx.here,
+                    cx,
+                )
+            })
+            .flatten();
         div()
             .relative()
             .w_full()
@@ -89,14 +101,7 @@ impl<B: Hooks> RenderedEditor<B> {
                 false,
                 cx,
             ))
-            .children(self.render_remote_carets_overlay(
-                body,
-                display_text,
-                ctx.start,
-                prefix_chars,
-                ctx.here,
-                cx,
-            ))
+            .children(carets_overlay)
             .into_any_element()
     }
 
@@ -144,7 +149,19 @@ impl<B: Hooks> RenderedEditor<B> {
         }
 
         let (fs, lh, fw) = unit_typography(ActiveBlockStyle::Body);
-        let display_text = render_inline_styled(ctx.source, cx).text;
+        let carets_overlay = (!ctx.here.is_empty())
+            .then(|| {
+                let display_text = render_inline_styled(ctx.source, cx).text;
+                self.render_remote_carets_overlay(
+                    ctx.source,
+                    display_text,
+                    ctx.start,
+                    0,
+                    ctx.here,
+                    cx,
+                )
+            })
+            .flatten();
         let element = div()
             .relative()
             .w_full()
@@ -159,14 +176,7 @@ impl<B: Hooks> RenderedEditor<B> {
                 false,
                 cx,
             ))
-            .children(self.render_remote_carets_overlay(
-                ctx.source,
-                display_text,
-                ctx.start,
-                0,
-                ctx.here,
-                cx,
-            ))
+            .children(carets_overlay)
             .into_any_element();
         UnitLayout::Content(element)
     }
@@ -180,11 +190,23 @@ impl<B: Hooks> RenderedEditor<B> {
     ) -> AnyElement {
         let (fs, lh, fw) = unit_typography(ActiveBlockStyle::Quote);
         let body = ctx.source.get(content_start..).unwrap_or("");
-        let prefix_chars = ctx.source[..content_start.min(ctx.source.len())]
-            .chars()
-            .count();
-        let display_text = render_inline_styled(body, cx).text;
         let body_offset = ctx.unit.range.start + content_start.min(ctx.source.len());
+        let carets_overlay = (!ctx.here.is_empty())
+            .then(|| {
+                let prefix_chars = ctx.source[..content_start.min(ctx.source.len())]
+                    .chars()
+                    .count();
+                let display_text = render_inline_styled(body, cx).text;
+                self.render_remote_carets_overlay(
+                    body,
+                    display_text,
+                    ctx.start,
+                    prefix_chars,
+                    ctx.here,
+                    cx,
+                )
+            })
+            .flatten();
         let mut inner = div()
             .relative()
             .w_full()
@@ -200,14 +222,7 @@ impl<B: Hooks> RenderedEditor<B> {
                 false,
                 cx,
             ))
-            .children(self.render_remote_carets_overlay(
-                body,
-                display_text,
-                ctx.start,
-                prefix_chars,
-                ctx.here,
-                cx,
-            ));
+            .children(carets_overlay);
         for _ in 0..depth.max(1) {
             inner = div()
                 .w_full()
@@ -230,13 +245,25 @@ impl<B: Hooks> RenderedEditor<B> {
     ) -> AnyElement {
         let (fs, lh, fw) = unit_typography(ActiveBlockStyle::Body);
         let body = ctx.source.get(content_start..).unwrap_or("");
-        let prefix_chars = ctx.source[..content_start.min(ctx.source.len())]
-            .chars()
-            .count();
-        let display_text = render_inline_styled(body, cx).text;
         let indent_rem = rems((indent as f32) * 0.6);
         let checked = task.is_some_and(|(c, _)| *c);
         let prefix = self.render_list_item_prefix(ordered, task, fs, lh, ctx, cx);
+        let carets_overlay = (!ctx.here.is_empty())
+            .then(|| {
+                let prefix_chars = ctx.source[..content_start.min(ctx.source.len())]
+                    .chars()
+                    .count();
+                let display_text = render_inline_styled(body, cx).text;
+                self.render_remote_carets_overlay(
+                    body,
+                    display_text,
+                    ctx.start,
+                    prefix_chars,
+                    ctx.here,
+                    cx,
+                )
+            })
+            .flatten();
 
         h_flex()
             .w_full()
@@ -259,14 +286,7 @@ impl<B: Hooks> RenderedEditor<B> {
                         checked,
                         cx,
                     ))
-                    .children(self.render_remote_carets_overlay(
-                        body,
-                        display_text,
-                        ctx.start,
-                        prefix_chars,
-                        ctx.here,
-                        cx,
-                    )),
+                    .children(carets_overlay),
             )
             .into_any_element()
     }
