@@ -31,4 +31,10 @@ defmodule RefmdWeb.SocketAuthTest do
     assert conn.private[:phoenix_transport_auth_token] == "forged"
     assert conn.status == 403
   end
+
+  test "Bandit websocket_options allow 16 MiB frames and fragmented messages after config merges" do
+    ws_opts = RefmdWeb.Endpoint.config(:http)[:websocket_options]
+    assert ws_opts[:max_frame_size] == 16 * 1024 * 1024
+    assert ws_opts[:max_fragmented_message_size] == 16 * 1024 * 1024
+  end
 end

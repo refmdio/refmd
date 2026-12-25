@@ -86,8 +86,17 @@ config :refmd,
 config :refmd, RefmdWeb.Endpoint,
   url: [host: "localhost"],
   adapter: Bandit.PhoenixAdapter,
-  # ML-DSA-87 DPoP proof headers (~10 KiB) exceed Bandit's 10,000-byte HTTP/1.1 default.
-  http: [http_1_options: [max_header_length: 32_768]],
+  # ML-DSA-87 DPoP proof headers (~10 KiB) exceed Bandit's 10,000-byte HTTP/1.1 default,
+  # and E2EE sync submissions (up to 8 MiB binary, larger when base64-encoded in JSON
+  # Phoenix V2 frames and fragmented by browsers) exceed Bandit's 8,000,000-byte WebSocket
+  # defaults (`max_frame_size` and `max_fragmented_message_size`).
+  http: [
+    http_1_options: [max_header_length: 32_768],
+    websocket_options: [
+      max_frame_size: 16 * 1024 * 1024,
+      max_fragmented_message_size: 16 * 1024 * 1024
+    ]
+  ],
   render_errors: [
     formats: [html: RefmdWeb.ErrorHTML, json: RefmdWeb.ErrorJSON],
     layout: false

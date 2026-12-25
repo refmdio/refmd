@@ -340,6 +340,16 @@ impl Engine {
             &signer.certificate,
         )?;
         let state = doc.snapshot()?;
+        // Skip snapshot emission if the encrypted SnapshotV2 + Submission
+        // framing would exceed the 8 MiB wire structure ceiling (avoiding
+        // Writer::opaque panics and server decode rejections on bloated docs).
+        let estimated_wire_bytes = state
+            .len()
+            .saturating_add(covers.len().saturating_mul(64))
+            .saturating_add(32 * 1024);
+        if estimated_wire_bytes > refmd_protocol::wire::codec::MAX_STRUCTURE_SIZE {
+            return Ok(false);
+        }
         self.store_mut()
             .transaction(|transaction| -> Result<(), Error> {
                 let sequence =
