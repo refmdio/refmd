@@ -13,6 +13,8 @@ pub mod authorization;
 pub mod checkpoint;
 pub mod content;
 pub mod federation;
+#[cfg(any(test, feature = "fuzzing"))]
+pub mod fuzz;
 pub mod keys;
 pub mod policy;
 pub mod suite;

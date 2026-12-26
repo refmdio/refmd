@@ -5,6 +5,12 @@ use std::io::Read as _;
 
 use flate2::read::GzDecoder;
 
+/// Default maximum number of tar entries accepted by [`Vfs::unpack_tar_gz`].
+pub const MAX_ARCHIVE_ENTRIES: usize = 8_192;
+
+/// Default maximum cumulative unpacked file bytes accepted by [`Vfs::unpack_tar_gz`] (64 MiB).
+pub const MAX_ARCHIVE_UNPACK_BYTES: usize = 64 * 1024 * 1024;
+
 /// Normalized virtual filesystem rooted at `/nvim`.
 #[derive(Default)]
 pub struct Vfs {
@@ -32,12 +38,38 @@ impl Vfs {
         vfs
     }
 
-    /// Unpacks a gzipped tar archive (e.g. `nvim-runtime-min.tar.gz`) into the VFS.
+    /// Unpacks a gzipped tar archive (e.g. `nvim-runtime-min.tar.gz`) into the VFS,
+    /// enforcing [`MAX_ARCHIVE_ENTRIES`] and [`MAX_ARCHIVE_UNPACK_BYTES`].
     pub fn unpack_tar_gz(&mut self, bytes: &[u8]) -> Result<(), String> {
-        let decoder = GzDecoder::new(bytes);
+        self.unpack_tar_gz_bounded(bytes, MAX_ARCHIVE_ENTRIES, MAX_ARCHIVE_UNPACK_BYTES)
+    }
+
+    /// Unpacks a gzipped tar archive into the VFS while enforcing explicit entry-count
+    /// and cumulative unpacked-byte limits to reject gzip/tar decompression bombs.
+    pub fn unpack_tar_gz_bounded(
+        &mut self,
+        bytes: &[u8],
+        max_entries: usize,
+        max_unpacked_bytes: usize,
+    ) -> Result<(), String> {
+        // Bound total decompressed stream bytes (file payloads + 512-byte tar headers/padding)
+        // so zero-filled tar-header gzip bombs cannot spin unbounded decompression.
+        let stream_cap = (max_unpacked_bytes as u64)
+            .saturating_add((max_entries as u64).saturating_mul(1024))
+            .saturating_add(65_536);
+        let decoder = GzDecoder::new(bytes).take(stream_cap);
         let mut archive = tar::Archive::new(decoder);
         let entries = archive.entries().map_err(|e| e.to_string())?;
+        let mut seen_entries = 0usize;
+        let mut unpacked_bytes = 0usize;
+
         for entry in entries {
+            seen_entries += 1;
+            if seen_entries > max_entries {
+                return Err(format!(
+                    "tar archive exceeds maximum entry count ({max_entries})"
+                ));
+            }
             let mut entry = entry.map_err(|e| e.to_string())?;
             let path = entry.path().map_err(|e| e.to_string())?;
             let norm = normalize(&path.to_string_lossy());
@@ -50,8 +82,19 @@ impl Vfs {
                 if let Some((parent, _)) = norm.rsplit_once('/') {
                     self.mkdir_all(parent);
                 }
+                let remaining = max_unpacked_bytes.saturating_sub(unpacked_bytes);
                 let mut data = Vec::new();
-                entry.read_to_end(&mut data).map_err(|e| e.to_string())?;
+                entry
+                    .by_ref()
+                    .take((remaining as u64).saturating_add(1))
+                    .read_to_end(&mut data)
+                    .map_err(|e| e.to_string())?;
+                if data.len() > remaining {
+                    return Err(format!(
+                        "tar archive exceeds maximum unpacked size ({max_unpacked_bytes} bytes)"
+                    ));
+                }
+                unpacked_bytes += data.len();
                 self.files.insert(norm, data);
             }
         }
@@ -177,5 +220,72 @@ pub fn join_path(base: &str, rel: &str) -> String {
         normalize(rel)
     } else {
         normalize(&format!("{base}/{rel}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use flate2::{Compression, write::GzEncoder};
+    use rstest::rstest;
+    use std::io::Write as _;
+
+    use super::Vfs;
+
+    fn build_tar_gz(files: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut tar_buf = Vec::new();
+        {
+            let mut builder = tar::Builder::new(&mut tar_buf);
+            for (path, body) in files {
+                let mut header = tar::Header::new_gnu();
+                header.set_size(body.len() as u64);
+                header.set_mode(0o644);
+                header.set_cksum();
+                builder
+                    .append_data(&mut header, path, &body[..])
+                    .expect("append tar entry");
+            }
+            builder.finish().expect("finish tar");
+        }
+        let mut gz = GzEncoder::new(Vec::new(), Compression::fast());
+        gz.write_all(&tar_buf).expect("gzip write");
+        gz.finish().expect("gzip finish")
+    }
+
+    #[rstest]
+    #[case(15, 16, true)]
+    #[case(16, 16, true)]
+    #[case(17, 16, false)]
+    fn unpack_tar_gz_bounded_enforces_exact_byte_cap(
+        #[case] payload_len: usize,
+        #[case] max_bytes: usize,
+        #[case] expected_ok: bool,
+    ) {
+        let payload = vec![b'a'; payload_len];
+        let archive = build_tar_gz(&[("runtime/init.lua", &payload)]);
+        let mut vfs = Vfs::new();
+        let res = vfs.unpack_tar_gz_bounded(&archive, 8, max_bytes);
+        assert_eq!(res.is_ok(), expected_ok, "result={res:?}");
+        if expected_ok {
+            assert_eq!(vfs.read_file("runtime/init.lua"), Some(payload.as_slice()));
+        }
+    }
+
+    #[rstest]
+    #[case(2, 3, true)]
+    #[case(3, 3, true)]
+    #[case(4, 3, false)]
+    fn unpack_tar_gz_bounded_enforces_exact_entry_cap(
+        #[case] entry_count: usize,
+        #[case] max_entries: usize,
+        #[case] expected_ok: bool,
+    ) {
+        let names: Vec<String> = (0..entry_count)
+            .map(|i| format!("runtime/f{i}.lua"))
+            .collect();
+        let entries: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), &b"x"[..])).collect();
+        let archive = build_tar_gz(&entries);
+        let mut vfs = Vfs::new();
+        let res = vfs.unpack_tar_gz_bounded(&archive, max_entries, 1024);
+        assert_eq!(res.is_ok(), expected_ok, "result={res:?}");
     }
 }

@@ -1,3 +1,6 @@
+//! Property-based, structural-mutation, and BVA tests for `refmd-git` codec,
+//! merge, pkt-line, packfile, and smart-protocol parsers.
+
 use std::collections::BTreeSet;
 use std::future::Future;
 use std::pin::Pin;
@@ -5,18 +8,17 @@ use std::task::{Context, Poll, Waker};
 
 use proptest::prelude::*;
 use refmd_git::config::{Config, parse_remote_target};
+use refmd_git::fuzz::{
+    fuzz_delta, fuzz_git_codec, fuzz_merge_three_way, fuzz_objects, fuzz_pack, fuzz_paths, fuzz_pkt,
+};
 use refmd_git::host::{
     DocumentInfo, FolderInfo, Host, HostFuture, HttpRequest, HttpResponse, SshExecRequest,
-    SshExecResponse,
+    SshExecResponse, parse_http_date,
 };
-use refmd_git::merge::{ConflictSide, has_conflict_markers, merge, resolve_conflicts};
-use refmd_git::object::{Kind, Object, ObjectId, Store, parse_commit, parse_tree};
-use refmd_git::pack::{apply_delta, read as read_pack};
-use refmd_git::paths::{decode, document_path, document_title, encode};
-use refmd_git::pkt::{Reader as PktReader, demultiplex};
+use refmd_git::object::{Kind, Object, ObjectId, Signature, Store, encode_commit, encode_tree};
+use refmd_git::pack::{apply_delta, read as read_pack, write as write_pack};
 use refmd_git::protocol::{Auth, Depth, Remote};
 use refmd_git::tree::files as tree_files;
-use refmd_git::{GitError, host::parse_http_date};
 use serde_json::Value;
 
 fn block_on_ready<F: Future>(fut: F) -> F::Output {
@@ -155,92 +157,157 @@ fn encode_varint(mut value: usize, out: &mut Vec<u8>) {
     }
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig::with_cases(64))]
+fn mutate_bytes(seed: &[u8], op: u8, pos: usize, extra: &[u8]) -> Vec<u8> {
+    let mut out = seed.to_vec();
+    if out.is_empty() {
+        out.extend_from_slice(extra);
+        return out;
+    }
+    let idx = pos % out.len();
+    match op % 5 {
+        0 => out[idx] ^= 1u8 << ((op >> 3) & 7),
+        1 => out.truncate(idx),
+        2 => out.extend_from_slice(if extra.is_empty() { &[0x42] } else { extra }),
+        3 => {
+            let end = (idx + 1 + (extra.len() % 12)).min(out.len());
+            out.drain(idx..end);
+        }
+        _ => {
+            for (i, &b) in extra.iter().enumerate() {
+                if idx + i < out.len() {
+                    out[idx + i] = b;
+                }
+            }
+        }
+    }
+    out
+}
 
+fn valid_sample_pack() -> Vec<u8> {
+    let blob = Object::new(Kind::Blob, b"# Title\nLine 1\nLine 2\n".to_vec());
+    let tree_data = encode_tree(&[refmd_git::object::TreeEntry {
+        mode: refmd_git::object::MODE_FILE.to_owned(),
+        name: "README.md".to_owned(),
+        id: blob.id(),
+    }]);
+    let tree = Object::new(Kind::Tree, tree_data);
+    let sig = Signature {
+        name: "RefMD".into(),
+        email: "fuzz@refmd.example".into(),
+        time: 1_700_000_000,
+    };
+    let commit = Object::new(
+        Kind::Commit,
+        encode_commit(tree.id(), &[], &sig, "Initial\n"),
+    );
+    write_pack(&[blob, tree, commit])
+}
+
+#[test]
+fn bva_pack_and_pkt_empty_1b_truncated_and_trailing() {
+    let pack = valid_sample_pack();
+    assert_eq!(read_pack(&pack).unwrap().len(), 3);
+    assert!(read_pack(&[]).is_err());
+    assert!(read_pack(b"P").is_err());
+    assert!(read_pack(&pack[..pack.len() - 1]).is_err());
+    let mut trailing = pack.clone();
+    trailing.push(0x00);
+    assert!(read_pack(&trailing).is_err());
+
+    fuzz_pkt(&[]);
+    fuzz_pkt(b"0");
+    fuzz_pkt(b"0000");
+    fuzz_pkt(b"0001");
+    fuzz_pkt(b"0003");
+    fuzz_pkt(b"ffff");
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig {
+        cases: 64,
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    })]
+
+    // EC1 + EC2: Valid PACK round-trip + header-preserving structural mutations.
     #[test]
-    fn pack_read_and_apply_delta_never_panic(
-        pack in proptest::collection::vec(any::<u8>(), 0..512),
-        base in proptest::collection::vec(any::<u8>(), 0..128),
-        delta in proptest::collection::vec(any::<u8>(), 0..256),
+    fn ec1_and_ec2_pack_round_trip_and_mutate(
+        blob_data in prop::collection::vec(any::<u8>(), 0..256),
+        op in any::<u8>(),
+        pos in any::<usize>(),
+        extra in prop::collection::vec(any::<u8>(), 0..16),
     ) {
-        let _ = read_pack(&pack);
-        let _ = apply_delta(&base, &delta);
+        let blob = Object::new(Kind::Blob, blob_data.clone());
+        let id = blob.id();
+        let pack = write_pack(&[blob]);
+        let store = read_pack(&pack).expect("valid pack must read back");
+        prop_assert_eq!(store.get(&id).map(|o| o.data.as_slice()), Some(blob_data.as_slice()));
+
+        fuzz_pack(&mutate_bytes(&pack, op, pos, &extra));
     }
 
+    // EC3: Forged huge PACK object counts & delta target sizes never OOM.
     #[test]
-    fn pack_forged_huge_sizes_never_oom(
-        forged_count in (1_000_000u32..=u32::MAX),
+    fn ec3_pack_forged_huge_sizes_never_oom(
+        forged_count in 1_000_000u32..=u32::MAX,
         forged_target in (65usize << 20)..(usize::MAX / 2),
-        base in proptest::collection::vec(any::<u8>(), 0..32),
-        tail in proptest::collection::vec(any::<u8>(), 0..64),
+        base in prop::collection::vec(any::<u8>(), 0..32),
+        tail in prop::collection::vec(any::<u8>(), 0..64),
     ) {
-        // Forged PACK header with huge object count.
         let mut pack = Vec::with_capacity(32 + tail.len());
         pack.extend_from_slice(b"PACK");
         pack.extend_from_slice(&2u32.to_be_bytes());
         pack.extend_from_slice(&forged_count.to_be_bytes());
         pack.extend_from_slice(&tail);
         pack.extend_from_slice(&[0u8; 20]);
-        assert!(read_pack(&pack).is_err());
+        prop_assert!(read_pack(&pack).is_err());
 
-        // Forged delta with matching source_size and huge target_size.
         let mut delta = Vec::new();
         encode_varint(base.len(), &mut delta);
         encode_varint(forged_target, &mut delta);
         delta.extend_from_slice(&tail);
-        assert!(apply_delta(&base, &delta).is_err());
+        prop_assert!(apply_delta(&base, &delta).is_err());
     }
 
+    // EC4: Multi-line 3-way merge (`(?s)` so real multi-line diffs & conflicts are tested!).
     #[test]
-    fn pkt_reader_and_demultiplex_never_panic(bytes in proptest::collection::vec(any::<u8>(), 0..512)) {
-        let mut reader = PktReader::new(&bytes);
-        for _ in 0..128 {
-            match reader.next_packet() {
-                Ok(Some(_)) => {}
-                Ok(None) | Err(_) => break,
-            }
-        }
-        let mut demux_reader = PktReader::new(&bytes);
-        let _ = demultiplex(&mut demux_reader);
-    }
-
-    #[test]
-    fn object_parsers_never_panic(
-        tree_bytes in proptest::collection::vec(any::<u8>(), 0..512),
-        commit_bytes in proptest::collection::vec(any::<u8>(), 0..512),
-        hex_bytes in proptest::collection::vec(any::<u8>(), 0..64),
+    fn ec4_multiline_three_way_merge_and_conflict_resolution(
+        base in "(?s).{0,128}",
+        local in "(?s).{0,128}",
+        remote in "(?s).{0,128}",
     ) {
-        let _ = parse_tree(&tree_bytes);
-        let _ = parse_commit(&commit_bytes);
-        if let Ok(id) = ObjectId::from_hex(&hex_bytes) {
-            prop_assert_eq!(ObjectId::from_hex(id.to_hex().as_bytes()).ok(), Some(id));
-        }
+        fuzz_merge_three_way(&base, &local, &remote);
     }
 
+    // EC4: Arbitrary bytes & multi-line strings across pack/delta/pkt/objects/config/paths.
     #[test]
-    fn tree_files_never_panics(
-        tree_bytes in proptest::collection::vec(any::<u8>(), 0..256),
-        folder in ".{0,64}",
+    fn ec4_codec_objects_config_and_paths_never_panic(
+        bytes in prop::collection::vec(any::<u8>(), 0..512),
+        base in prop::collection::vec(any::<u8>(), 0..128),
+        delta in prop::collection::vec(any::<u8>(), 0..256),
+        url in "(?s).{0,128}",
+        branch in "(?s).{0,64}",
+        folder in "(?s).{0,64}",
+        username in proptest::option::of("(?s).{0,32}"),
+        fp in proptest::option::of("(?s).{0,64}"),
+        reserve in 0usize..64,
     ) {
-        let obj = Object::new(Kind::Tree, tree_bytes);
+        fuzz_git_codec(&bytes);
+        fuzz_pack(&bytes);
+        fuzz_delta(&base, &delta);
+        fuzz_pkt(&bytes);
+        fuzz_objects(&bytes, &delta, &base);
+
+        let obj = Object::new(Kind::Tree, bytes);
         let root = obj.id();
         let mut store = Store::new();
         store.insert(root, obj);
         let _ = tree_files(&store, root, &folder);
-    }
 
-    #[test]
-    fn config_parsing_and_validation_never_panic(
-        url in ".{0,128}",
-        branch in ".{0,64}",
-        folder in ".{0,64}",
-        username in proptest::option::of(".{0,32}"),
-        fp in proptest::option::of(".{0,64}"),
-    ) {
         let _ = parse_remote_target(&url, username.as_deref());
+        let _ = parse_http_date(&url);
         let cfg = Config {
-            url,
+            url: url.clone(),
             branch,
             folder,
             username,
@@ -249,56 +316,21 @@ proptest! {
             included_folders: BTreeSet::new(),
         };
         let _ = cfg.validated();
+        fuzz_paths(&url, reserve);
     }
 
     #[test]
-    fn host_parse_http_date_never_panics(date in ".{0,96}") {
-        let _ = parse_http_date(&date);
-    }
-
-    #[test]
-    fn paths_codecs_never_panic(
-        title in ".{0,128}",
-        reserve in 0usize..64,
-        location in ".{0,128}",
-    ) {
-        let encoded = encode(&title, reserve);
-        let _ = decode(&encoded);
-        let _ = decode(&title);
-        let doc_path = document_path(&location);
-        let _ = document_title(&doc_path);
-        let _ = document_title(&location);
-    }
-
-    #[test]
-    fn merge_and_conflict_resolution_never_panic(
-        base in ".{0,128}",
-        local in ".{0,128}",
-        remote in ".{0,128}",
-    ) {
-        let merged = merge(&base, &local, &remote);
-        let _ = has_conflict_markers(&merged.text);
-        let _ = has_conflict_markers(&local);
-        let resolved_local = resolve_conflicts(&merged.text, ConflictSide::Ours);
-        let resolved_remote = resolve_conflicts(&merged.text, ConflictSide::Theirs);
-        prop_assert!(!has_conflict_markers(&resolved_local));
-        prop_assert!(!has_conflict_markers(&resolved_remote));
-    }
-
-    #[test]
-    fn protocol_v0_and_v2_ref_and_pack_parsing_never_panic(
-        adv_body in proptest::collection::vec(any::<u8>(), 0..512),
-        fetch_body in proptest::collection::vec(any::<u8>(), 0..512),
+    fn ec4_protocol_v0_and_v2_ref_and_pack_parsing_never_panic(
+        adv_body in prop::collection::vec(any::<u8>(), 0..512),
+        fetch_body in prop::collection::vec(any::<u8>(), 0..512),
         branch in "[a-zA-Z0-9/_-]{1,24}",
     ) {
-        // Exercises parse_v0_refs and v2 ls-refs + read_v0_packfile / read_v2_packfile via Remote.
         let mut remote = Remote::new("https://example.test/org/repo.git", Auth::None);
-        let mut host = MockHost::new(vec![adv_body.clone(), fetch_body.clone()]);
+        let mut host = MockHost::new(vec![adv_body, fetch_body.clone()]);
         if let Ok((Some(tip), session)) = block_on_ready(remote.branch(&mut host, &branch)) {
             let _ = block_on_ready(remote.fetch(&mut host, &session, tip, Depth::One));
         }
 
-        // Also exercise v2 path directly by prefixing a valid v2 advertisement.
         let mut v2_adv = Vec::new();
         refmd_git::pkt::line(&mut v2_adv, "version 2");
         refmd_git::pkt::line(&mut v2_adv, "fetch=shallow");
@@ -315,7 +347,6 @@ proptest! {
             let _ = block_on_ready(remote_v2.fetch(&mut host_v2, &session, tip, Depth::One));
         }
 
-        // Exercise v0 path directly with a valid v0 ref advertisement followed by fuzzed pack body.
         let mut v0_adv = Vec::new();
         refmd_git::pkt::line(&mut v0_adv, "# service=git-upload-pack");
         refmd_git::pkt::flush(&mut v0_adv);
@@ -330,7 +361,6 @@ proptest! {
             let _ = block_on_ready(remote_v0.fetch(&mut host_v0, &session, tip, Depth::One));
         }
 
-        // Ensure GitError type is exercised without unused import warnings.
-        let _: Result<(), GitError> = Ok(());
+        let _ = ObjectId::from_hex(b"0123456789abcdef0123456789abcdef01234567").unwrap();
     }
 }

@@ -4,6 +4,8 @@
 //! which the clients and the engine share without Comrak.
 
 pub mod front_matter;
+#[cfg(any(test, feature = "fuzzing"))]
+pub mod fuzz;
 pub mod media;
 pub mod outline;
 pub mod references;

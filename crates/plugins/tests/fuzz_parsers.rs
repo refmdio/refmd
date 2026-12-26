@@ -1,129 +1,170 @@
-use proptest::prelude::*;
-use refmd_plugins::browser::{limit_memory, redirected_away};
-use refmd_plugins::capability::Capability;
-use refmd_plugins::catalog::{
-    CatalogEntry, is_newer_version, parse_catalog, verify_p384_signature, verify_plugin_package,
-    verify_sha384,
-};
-use refmd_plugins::manifest::Manifest;
-use refmd_plugins::pack::inspect_module;
-use refmd_plugins::sanitize::{decode_data_url, raster_size, sanitize_svg, svg_dimensions};
+//! Property-based, structural-mutation, and BVA tests for `refmd-plugins`.
 
-/// Returns true if any XML start/empty tag in `svg` contains an `on*=` event handler attribute.
-fn has_event_handler_attr(svg: &str) -> bool {
-    let bytes = svg.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'<' {
-            let start = i;
-            while i < bytes.len() && bytes[i] != b'>' {
-                i += 1;
-            }
-            let tag = &svg[start..i.min(bytes.len())].to_ascii_lowercase();
-            // Skip comments / closing tags / processing instructions.
-            if !tag.starts_with("</") && !tag.starts_with("<!--") && !tag.starts_with("<?") {
-                for token in tag.split_whitespace().skip(1) {
-                    if let Some((attr, _)) = token.split_once('=') {
-                        let attr = attr.trim_start_matches(|c: char| !c.is_ascii_alphanumeric());
-                        if attr.starts_with("on") && attr.len() > 2 {
-                            return true;
-                        }
-                    }
+use proptest::prelude::*;
+use refmd_plugins::catalog::{CatalogEntry, verify_plugin_package};
+use refmd_plugins::fuzz::{
+    assert_svg_safe, fuzz_browser_and_capability, fuzz_catalog_crypto, fuzz_manifest_and_catalog,
+    fuzz_raster, fuzz_svg, fuzz_wasm_module,
+};
+use refmd_plugins::sanitize::{MAX_SVG_DEPTH, sanitize_svg};
+
+fn mutate_bytes(seed: &[u8], op: u8, pos: usize, extra: &[u8]) -> Vec<u8> {
+    let mut out = seed.to_vec();
+    if out.is_empty() {
+        out.extend_from_slice(extra);
+        return out;
+    }
+    let idx = pos % out.len();
+    match op % 5 {
+        0 => out[idx] ^= 1u8 << ((op >> 3) & 7),
+        1 => out.truncate(idx),
+        2 => out.extend_from_slice(if extra.is_empty() { &[0x00] } else { extra }),
+        3 => {
+            let end = (idx + 1 + (extra.len() % 12)).min(out.len());
+            out.drain(idx..end);
+        }
+        _ => {
+            for (i, &b) in extra.iter().enumerate() {
+                if idx + i < out.len() {
+                    out[idx + i] = b;
                 }
             }
         }
-        i += 1;
     }
-    false
+    out
 }
 
-fn assert_svg_safe(clean: &str) {
-    let lower = clean.to_ascii_lowercase();
-    assert!(
-        !lower.contains("<script"),
-        "sanitized SVG contained <script: {clean}"
-    );
-    assert!(
-        !lower.contains("javascript:"),
-        "sanitized SVG contained javascript:: {clean}"
-    );
-    assert!(
-        !lower.contains("<foreignobject"),
-        "sanitized SVG contained <foreignObject: {clean}"
-    );
-    assert!(
-        !has_event_handler_attr(clean),
-        "sanitized SVG contained event handler attribute: {clean}"
-    );
+fn nested_svg(depth: usize) -> String {
+    let mut s = String::from(r#"<svg xmlns="http://www.w3.org/2000/svg">"#);
+    for _ in 1..depth {
+        s.push_str("<g>");
+    }
+    s.push_str(r#"<rect width="1" height="1"/>"#);
+    for _ in 1..depth {
+        s.push_str("</g>");
+    }
+    s.push_str("</svg>");
+    s
+}
+
+#[test]
+fn bva_svg_depth_limits_and_adversarial_bypasses() {
+    // 0B & 1B
+    assert!(sanitize_svg("").is_err());
+    assert!(sanitize_svg("<").is_err());
+
+    // Exact nesting depth limits (MAX_SVG_DEPTH = 64):
+    // <svg> (1) + 62 <g> (63) + <rect/> (64) -> Ok
+    let at_limit = nested_svg(MAX_SVG_DEPTH - 1);
+    let clean = sanitize_svg(&at_limit).expect("SVG at MAX_SVG_DEPTH must succeed");
+    assert_svg_safe(&clean);
+
+    // <svg> (1) + 63 <g> (64) + <rect/> (65) -> Err
+    let over_limit = nested_svg(MAX_SVG_DEPTH);
+    assert!(sanitize_svg(&over_limit).is_err());
+
+    // Case-insensitive, whitespace-obfuscated, namespace-prefixed, and dangerous data: URI probes.
+    let adversarial_samples = [
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" ONLOAD=\"alert(1)\"><ScRiPt>alert(2)</ScRiPt></svg>",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:x=\"http://www.w3.org/1999/xlink\"><a x:href=\" \tJaVaScRiPt:alert(1)\"><rect width=\"10\" height=\"10\"/></a></svg>",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\"><a href=\"vbscript:msgbox(1)\"><rect width=\"10\" height=\"10\"/></a></svg>",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\"><image href=\"data:image/svg+xml;base64,PHN2Zz48c2NyaXB0Lz48L3N2Zz4=\"/><image href=\"data:text/html;base64,PHNjcmlwdD4=\"/></svg>",
+        "<!DOCTYPE svg [<!ENTITY xxe SYSTEM \"file:///etc/passwd\">]><?xml-stylesheet href=\"evil.css\"?><svg xmlns=\"http://www.w3.org/2000/svg\"><foreignObject><iframe src=\"https://evil.test\"/></foreignObject><object data=\"x\"/><embed src=\"y\"/></svg>",
+    ];
+    for sample in adversarial_samples {
+        fuzz_svg(sample);
+    }
+}
+
+#[test]
+fn bva_wasm_and_manifest_boundaries() {
+    // 0B, 1B, exact 8B minimal valid WASM header, truncated-by-1, trailing-1-byte.
+    let valid_wasm = b"\0asm\x01\x00\x00\x00";
+    for slice in [
+        &b""[..],
+        &b"\0"[..],
+        &valid_wasm[..7],
+        &valid_wasm[..],
+        b"\0asm\x01\x00\x00\x00\x00",
+    ] {
+        fuzz_wasm_module(slice);
+    }
+
+    let valid_manifest = br#"{"id":"sample","name":"Sample","version":"0.1.0","api":1,"scope":"personal","capabilities":["read_documents"]}"#;
+    fuzz_manifest_and_catalog(valid_manifest);
+    fuzz_manifest_and_catalog(&valid_manifest[..valid_manifest.len() - 1]);
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(64))]
+    #![proptest_config(ProptestConfig {
+        cases: 64,
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    })]
 
+    // EC1 + EC2: Valid SVG trees & adversarial multiline injections + structural mutations.
     #[test]
-    fn sanitize_svg_never_panics_and_preserves_security_invariants(
-        raw in ".{0,512}",
-        attr_val in "[a-zA-Z0-9_()/:; ]{0,48}",
+    fn ec1_and_ec2_svg_sanitizer_oracle_multiline(
+        raw in "(?s).{0,512}",
+        attr_val in "[a-zA-Z0-9_()/:;\n\t ]{0,48}",
+        op in any::<u8>(),
+        pos in any::<usize>(),
     ) {
-        let _ = svg_dimensions(&raw);
-        if let Ok(clean) = sanitize_svg(&raw) {
-            assert_svg_safe(&clean);
-        }
+        fuzz_svg(&raw);
 
         let adversarial = format!(
-            "<svg xmlns=\"http://www.w3.org/2000/svg\" onload=\"{attr_val}\">\
-             <script>{attr_val}</script>\
-             <foreignObject><div>{attr_val}</div></foreignObject>\
-             <a href=\"javascript:{attr_val}\"><rect onclick=\"{attr_val}\" width=\"10\" height=\"10\"/></a>\
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" onload=\"{attr_val}\">\n\
+             <script>{attr_val}</script>\n\
+             <foreignObject><div>{attr_val}</div></foreignObject>\n\
+             <a href=\"java\tscript:{attr_val}\"><rect onclick=\"{attr_val}\" width=\"10\" height=\"10\"/></a>\n\
+             <image href=\"data:text/html,{attr_val}\"/>\n\
              </svg>"
         );
-        if let Ok(clean) = sanitize_svg(&adversarial) {
-            assert_svg_safe(&clean);
+        fuzz_svg(&adversarial);
+
+        // EC2: structural mutation of a valid SVG.
+        let valid_svg = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 40"><style>.a{fill:#333}</style><rect width="120" height="40"/><text x="10" y="25" class="a">Hi</text></svg>"#;
+        let mutated = mutate_bytes(valid_svg, op, pos, attr_val.as_bytes());
+        if let Ok(s) = std::str::from_utf8(&mutated) {
+            fuzz_svg(s);
         }
     }
 
+    // EC2 + EC4: WASM module & manifest JSON with valid header prefix + structural mutation.
     #[test]
-    fn sanitize_data_url_and_raster_size_never_panic(
-        url in ".{0,256}",
-        bytes in proptest::collection::vec(any::<u8>(), 0..256),
+    fn ec2_and_ec4_wasm_and_manifest_never_panic(
+        wasm in prop::collection::vec(any::<u8>(), 0..512),
+        json_bytes in prop::collection::vec(any::<u8>(), 0..256),
+        op in any::<u8>(),
+        pos in any::<usize>(),
     ) {
-        let _ = decode_data_url(&url);
-        let _ = raster_size(&bytes);
-    }
+        fuzz_wasm_module(&wasm);
+        fuzz_manifest_and_catalog(&json_bytes);
+        fuzz_raster(&wasm);
 
-    #[test]
-    fn wasm_pack_manifest_and_memory_limit_never_panic(
-        wasm in proptest::collection::vec(any::<u8>(), 0..512),
-        json_bytes in proptest::collection::vec(any::<u8>(), 0..256),
-    ) {
-        let _ = inspect_module(&wasm);
-        let _ = Manifest::from_module(&wasm);
-        let _ = Manifest::from_json(&json_bytes);
-        let _ = limit_memory(&wasm);
-
-        // Also prefix with valid WASM magic + version header to reach section parsers.
         let mut prefixed = Vec::with_capacity(8 + wasm.len());
         prefixed.extend_from_slice(b"\0asm\x01\x00\x00\x00");
         prefixed.extend_from_slice(&wasm);
-        let _ = inspect_module(&prefixed);
-        let _ = Manifest::from_module(&prefixed);
-        let _ = limit_memory(&prefixed);
+        fuzz_wasm_module(&prefixed);
+
+        let valid_manifest = br#"{"id":"sample","name":"Sample","version":"0.1.0","api":1,"scope":"personal","capabilities":["read_documents"]}"#;
+        fuzz_manifest_and_catalog(&mutate_bytes(valid_manifest, op, pos, &json_bytes[..json_bytes.len().min(16)]));
     }
 
+    // EC4: Catalog, crypto verifiers, browser redirects, and capabilities (multi-line).
     #[test]
-    fn catalog_and_crypto_verifiers_never_panic(
-        json in ".{0,256}",
-        payload in proptest::collection::vec(any::<u8>(), 0..128),
-        hex_str in ".{0,128}",
-        sig_b64 in ".{0,128}",
-        pub_b64 in ".{0,128}",
-        v1 in ".{0,32}",
-        v2 in ".{0,32}",
+    fn ec4_catalog_crypto_and_capability_multiline_never_panic(
+        json in "(?s).{0,256}",
+        payload in prop::collection::vec(any::<u8>(), 0..128),
+        hex_str in "(?s).{0,128}",
+        sig_b64 in "(?s).{0,128}",
+        pub_b64 in "(?s).{0,128}",
+        v1 in "(?s).{0,32}",
+        url1 in "(?s).{0,128}",
+        url2 in "(?s).{0,128}",
     ) {
-        let _ = parse_catalog(&json);
-        let _ = verify_sha384(&payload, &hex_str);
-        let _ = verify_p384_signature(&payload, &sig_b64, &pub_b64);
-        let _ = is_newer_version(&v1, &v2);
+        fuzz_catalog_crypto(&format!("{json}\0{hex_str}\0{pub_b64}"));
+        fuzz_browser_and_capability(&format!("{url1}\0{url2}"));
 
         let entry = CatalogEntry {
             id: "test-plugin".into(),
@@ -137,15 +178,5 @@ proptest! {
         };
         let _ = verify_plugin_package(&payload, &entry, Some(&pub_b64));
         let _ = verify_plugin_package(&payload, &entry, None);
-    }
-
-    #[test]
-    fn browser_redirect_and_capability_parsers_never_panic(
-        url1 in ".{0,128}",
-        url2 in ".{0,128}",
-    ) {
-        let _ = redirected_away(&url1, &url2);
-        let _ = Capability::network_for(&url1);
-        let _ = Capability::user_origin(&url1);
     }
 }

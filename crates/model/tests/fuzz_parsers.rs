@@ -1,149 +1,197 @@
+//! Property-based, structural-mutation, and BVA tests for `refmd-model`.
+
 use proptest::prelude::*;
-use refmd_model::fuzzy::{Query, fuzzy_match, highlight_ranges};
-use refmd_model::theme_package::{
-    classify_theme_entry, is_theme_font_signature, is_valid_theme_id,
+#[cfg(feature = "zip")]
+use refmd_model::fuzz::{FUZZ_ZIP_MAX_ENTRIES, fuzz_zip};
+use refmd_model::fuzz::{
+    RpcDeserializer, fuzz_fuzzy, fuzz_rpc_postcard, fuzz_rpc_with, fuzz_theme_package, fuzz_util,
 };
-use refmd_model::util::{
-    decode_bytes, decode_id, encode_bytes, encode_id, is_federated_handle,
-    is_password_protected_share_url, is_valid_handle_localpart, is_valid_server_name,
-    sanitize_export_name, sanitize_file_name, splice,
-};
-use refmd_model::{
-    BusMessage, Call, IncomingBusMessage, PresenceSender, Reply, Request, Start, Status,
-    TabMessage, WorkerMessage, decode_wire,
-};
+use refmd_model::util::{decode_bytes, decode_id, encode_bytes, encode_id};
+use refmd_model::{Call, Request, Start, WorkerMessage, decode_wire, encode_wire};
 
-proptest! {
-    #![proptest_config(ProptestConfig::with_cases(64))]
+struct JsonRpc;
+impl RpcDeserializer for JsonRpc {
+    fn decode<'a, T: serde::Deserialize<'a>>(&self, bytes: &'a [u8]) {
+        let _ = serde_json::from_slice::<T>(bytes);
+    }
+}
 
-    #[test]
-    fn fuzzy_query_and_matching_never_panic(
-        raw_query in ".{0,64}",
-        text in ".{0,128}",
-        field2 in ".{0,64}",
-        positions in proptest::collection::vec(0usize..160, 0..32),
-    ) {
-        let q = Query::parse(&raw_query);
-        let qi = Query::parse_case_insensitive(&raw_query);
-        if let Some(m) = q.match_text(&text) {
-            let ranges = highlight_ranges(&text, &m.positions);
-            for r in ranges {
-                prop_assert!(r.start <= r.end && r.end <= text.len());
-                prop_assert!(text.is_char_boundary(r.start));
-                prop_assert!(text.is_char_boundary(r.end));
+fn fuzz_rpc_json(bytes: &[u8]) {
+    fuzz_rpc_with(bytes, &JsonRpc);
+}
+
+fn mutate_bytes(seed: &[u8], op: u8, pos: usize, extra: &[u8]) -> Vec<u8> {
+    let mut out = seed.to_vec();
+    if out.is_empty() {
+        out.extend_from_slice(extra);
+        return out;
+    }
+    let idx = pos % out.len();
+    match op % 5 {
+        0 => out[idx] ^= 1u8 << ((op >> 3) & 7),
+        1 => out.truncate(idx),
+        2 => out.extend_from_slice(if extra.is_empty() { &[0x42] } else { extra }),
+        3 => {
+            let end = (idx + 1 + (extra.len() % 12)).min(out.len());
+            out.drain(idx..end);
+        }
+        _ => {
+            for (i, &b) in extra.iter().enumerate() {
+                if idx + i < out.len() {
+                    out[idx + i] = b;
+                }
             }
         }
-        let _ = qi.match_text(&text);
-        let _ = q.match_fields(&[(&text, 10), (&field2, 5)]);
-        let _ = qi.match_fields(&[(&text, 10), (&field2, 5)]);
-        let _ = fuzzy_match(&raw_query, &text);
-        let ranges = highlight_ranges(&text, &positions);
-        for r in ranges {
-            prop_assert!(r.start <= r.end && r.end <= text.len());
-            prop_assert!(text.is_char_boundary(r.start));
-            prop_assert!(text.is_char_boundary(r.end));
-        }
+    }
+    out
+}
+
+#[cfg(feature = "zip")]
+#[test]
+fn bva_zip_entry_cap_path_traversal_and_high_compression() {
+    use refmd_model::zip::{ZipError, entries_up_to, read, write_entries};
+
+    // 0B, 1B, and truncated EOCD.
+    assert_eq!(entries_up_to(&[], 64).unwrap_err(), ZipError::Unreadable);
+    assert_eq!(
+        entries_up_to(&[0x50], 64).unwrap_err(),
+        ZipError::Unreadable
+    );
+
+    // Exact entry cap: 64 accepted, 65 rejected.
+    let names_65: Vec<String> = (0..65).map(|i| format!("file_{i:02}.md")).collect();
+    let entries_64: Vec<(&str, &[u8], bool)> = names_65[..64]
+        .iter()
+        .map(|n| (n.as_str(), b"ok".as_slice(), false))
+        .collect();
+    let zip_64 = write_entries(&entries_64).unwrap();
+    assert_eq!(
+        entries_up_to(&zip_64, FUZZ_ZIP_MAX_ENTRIES).unwrap().len(),
+        64
+    );
+    fuzz_zip(&zip_64);
+    // Truncated-by-1 and trailing-1-byte on valid ZIP.
+    fuzz_zip(&zip_64[..zip_64.len() - 1]);
+    let mut trailing = zip_64.clone();
+    trailing.push(0x00);
+    fuzz_zip(&trailing);
+
+    let entries_65: Vec<(&str, &[u8], bool)> = names_65
+        .iter()
+        .map(|n| (n.as_str(), b"ok".as_slice(), false))
+        .collect();
+    let zip_65 = write_entries(&entries_65).unwrap();
+    assert_eq!(
+        entries_up_to(&zip_65, FUZZ_ZIP_MAX_ENTRIES).unwrap_err(),
+        ZipError::TooLarge
+    );
+
+    // Path traversal & absolute / backslash paths rejected.
+    for bad in ["../evil.md", "a/../../evil.md", "/etc/passwd", "a\\evil.md"] {
+        let z = write_entries(&[(bad, b"x", false)]).unwrap();
+        assert_eq!(
+            entries_up_to(&z, 64).unwrap_err(),
+            ZipError::Entry(bad.into())
+        );
     }
 
+    // High-compression deflated payload (64 KiB of zeros) round-trips cleanly.
+    let zeros = vec![0u8; 64 * 1024];
+    let deflated_zip = write_entries(&[("zeros.bin", &zeros, true)]).unwrap();
+    let parsed = entries_up_to(&deflated_zip, 64).unwrap();
+    assert_eq!(parsed.len(), 1);
+    assert_eq!(read(&deflated_zip, &parsed[0]).unwrap(), zeros);
+    fuzz_zip(&deflated_zip);
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig {
+        cases: 64,
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    })]
+
+    // EC1 + EC2: Valid RPC JSON/postcard envelopes round-trip & survive mutations.
     #[test]
-    fn theme_package_classifiers_never_panic(
-        path in ".{0,128}",
-        data in proptest::collection::vec(any::<u8>(), 0..64),
-        id in ".{0,64}",
-    ) {
-        let _ = classify_theme_entry(&path);
-        let _ = is_theme_font_signature(&data);
-        let _ = is_valid_theme_id(&id);
-    }
-
-    #[test]
-    fn util_codecs_sanitizers_and_validators_never_panic(
-        id_bytes in any::<[u8; 16]>(),
-        raw_bytes in proptest::collection::vec(any::<u8>(), 0..64),
-        a in ".{0,128}",
-        b in ".{0,128}",
-    ) {
-        prop_assert_eq!(decode_id(&encode_id(&id_bytes)), Some(id_bytes));
-        prop_assert_eq!(decode_bytes(&encode_bytes(&raw_bytes)), Some(raw_bytes));
-        let _ = decode_id(&a);
-        let _ = decode_bytes(&a);
-
-        let exp = sanitize_export_name(&a);
-        prop_assert!(!exp.is_empty());
-        let file = sanitize_file_name(&a, "fallback");
-        prop_assert!(!file.is_empty());
-
-        if let Some((start, delete_len, insert)) = splice(&a, &b) {
-            prop_assert!(start <= a.len());
-            prop_assert!(start + delete_len <= a.len());
-            prop_assert!(a.is_char_boundary(start));
-            prop_assert!(a.is_char_boundary(start + delete_len));
-            let mut reconstructed = String::new();
-            reconstructed.push_str(&a[..start]);
-            reconstructed.push_str(insert);
-            reconstructed.push_str(&a[start + delete_len..]);
-            prop_assert_eq!(reconstructed, b);
-        } else {
-            prop_assert_eq!(&a, &b);
-        }
-
-        let _ = is_password_protected_share_url(&a);
-        let _ = is_valid_server_name(a.as_bytes());
-        let _ = is_valid_handle_localpart(&a);
-        let _ = is_federated_handle(&a);
-    }
-
-    #[test]
-    fn web_api_rpc_json_deserializers_never_panic(
-        bytes in proptest::collection::vec(any::<u8>(), 0..512),
-    ) {
-        let _ = serde_json::from_slice::<Request>(&bytes);
-        let _ = serde_json::from_slice::<Call>(&bytes);
-        let _ = serde_json::from_slice::<WorkerMessage>(&bytes);
-        let _ = serde_json::from_slice::<Reply>(&bytes);
-        let _ = serde_json::from_slice::<PresenceSender>(&bytes);
-        let _ = serde_json::from_slice::<BusMessage>(&bytes);
-        let _ = serde_json::from_slice::<IncomingBusMessage>(&bytes);
-        let _ = serde_json::from_slice::<TabMessage>(&bytes);
-        let _ = serde_json::from_slice::<Start>(&bytes);
-        let _ = serde_json::from_slice::<Status>(&bytes);
-    }
-
-    #[test]
-    fn web_api_rpc_postcard_deserializers_never_panic(
-        bytes in proptest::collection::vec(any::<u8>(), 0..512),
-    ) {
-        let _ = decode_wire::<Request>(&bytes);
-        let _ = decode_wire::<Call>(&bytes);
-        let _ = decode_wire::<WorkerMessage>(&bytes);
-        let _ = decode_wire::<Reply>(&bytes);
-        let _ = decode_wire::<PresenceSender>(&bytes);
-        let _ = decode_wire::<BusMessage>(&bytes);
-        let _ = decode_wire::<IncomingBusMessage>(&bytes);
-        let _ = decode_wire::<TabMessage>(&bytes);
-        let _ = decode_wire::<Start>(&bytes);
-        let _ = decode_wire::<Status>(&bytes);
-    }
-
-    #[test]
-    fn web_api_rpc_structured_json_never_panics(
-        tag in "[a-z_]{1,24}",
+    fn ec1_and_ec2_rpc_envelopes_round_trip_and_mutate(
         id in any::<u32>(),
-        field in ".{0,64}",
+        ws_id in any::<[u8; 16]>(),
+        doc_id in any::<[u8; 16]>(),
+        text in "(?s).{0,128}",
+        op in any::<u8>(),
+        pos in any::<usize>(),
+        extra in prop::collection::vec(any::<u8>(), 0..16),
     ) {
-        let req = serde_json::json!({
-            "id": id,
-            "call": { "method": tag, "workspace": field }
-        });
-        let req_bytes = serde_json::to_vec(&req).unwrap();
-        let _ = serde_json::from_slice::<Request>(&req_bytes);
+        let req = Request {
+            id,
+            call: Call::SetText {
+                workspace: encode_id(&ws_id),
+                resource: encode_id(&doc_id),
+                text,
+            },
+        };
+        let json_bytes = serde_json::to_vec(&req).unwrap();
+        prop_assert_eq!(serde_json::from_slice::<Request>(&json_bytes).unwrap(), req.clone());
+        let wire_bytes = encode_wire(&req).unwrap();
+        prop_assert_eq!(decode_wire::<Request>(&wire_bytes).unwrap(), req);
 
-        let msg = serde_json::json!({
-            "kind": tag,
-            "id": id,
-            "message": field,
-        });
-        let msg_bytes = serde_json::to_vec(&msg).unwrap();
-        let _ = serde_json::from_slice::<WorkerMessage>(&msg_bytes);
+        // EC2 structural mutation of valid JSON & postcard frames.
+        fuzz_rpc_json(&mutate_bytes(&json_bytes, op, pos, &extra));
+        fuzz_rpc_postcard(&mutate_bytes(&wire_bytes, op, pos, &extra));
+
+        let msg = WorkerMessage::Response {
+            id,
+            result: Ok(refmd_model::Reply::Started {
+                start: Start::Open {
+                    account: encode_id(&ws_id),
+                    enrolled: true,
+                },
+            }),
+        };
+        let msg_wire = encode_wire(&msg).unwrap();
+        prop_assert_eq!(decode_wire::<WorkerMessage>(&msg_wire).unwrap(), msg);
+        fuzz_rpc_postcard(&mutate_bytes(&msg_wire, op, pos, &extra));
+    }
+
+    // EC1 + EC2: Valid stored & deflated ZIP round-trip + structural mutation.
+    #[cfg(feature = "zip")]
+    #[test]
+    fn ec1_and_ec2_zip_round_trip_and_mutate(
+        name in "[a-zA-Z0-9_-]{1,16}(\\.[a-z]{1,4})?",
+        body in prop::collection::vec(any::<u8>(), 0..256),
+        deflated in any::<bool>(),
+        op in any::<u8>(),
+        pos in any::<usize>(),
+        extra in prop::collection::vec(any::<u8>(), 0..16),
+    ) {
+        let archive = refmd_model::zip::write_entries(&[(&name, &body, deflated)]).unwrap();
+        let entries = refmd_model::zip::entries_up_to(&archive, FUZZ_ZIP_MAX_ENTRIES).unwrap();
+        prop_assert_eq!(entries.len(), 1);
+        prop_assert_eq!(refmd_model::zip::read(&archive, &entries[0]).unwrap(), body);
+
+        fuzz_zip(&mutate_bytes(&archive, op, pos, &extra));
+    }
+
+    // EC4: Arbitrary multi-line Unicode & adversarial bytes.
+    #[test]
+    fn ec4_fuzzy_theme_util_and_rpc_never_panic(
+        raw_query in "(?s).{0,64}",
+        text in "(?s).{0,128}",
+        field2 in "(?s).{0,64}",
+        positions in prop::collection::vec(0usize..160, 0..32),
+        id_bytes in any::<[u8; 16]>(),
+        raw_bytes in prop::collection::vec(any::<u8>(), 0..256),
+    ) {
+        fuzz_fuzzy(&raw_query, &text, &field2, &positions);
+        fuzz_theme_package(&text, &raw_bytes, &raw_query);
+
+        prop_assert_eq!(decode_id(&encode_id(&id_bytes)), Some(id_bytes));
+        prop_assert_eq!(decode_bytes(&encode_bytes(&raw_bytes)), Some(raw_bytes.clone()));
+        fuzz_util(&text, &field2);
+
+        fuzz_rpc_json(&raw_bytes);
+        fuzz_rpc_postcard(&raw_bytes);
+        #[cfg(feature = "zip")]
+        fuzz_zip(&raw_bytes);
     }
 }

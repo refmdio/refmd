@@ -4,6 +4,8 @@
 //! without pulling in cryptography or storage.
 
 pub mod dto;
+#[cfg(any(test, feature = "fuzzing"))]
+pub mod fuzz;
 pub mod fuzzy;
 pub mod rpc;
 pub mod theme_package;

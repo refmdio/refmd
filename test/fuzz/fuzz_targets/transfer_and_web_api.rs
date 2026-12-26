@@ -4,19 +4,23 @@ use std::collections::BTreeSet;
 
 use libfuzzer_sys::fuzz_target;
 use refmd_engine::transfer::{self, TreeSource, markdown, zip::ZipSource};
-use refmd_model::decode_wire;
-use refmd_model::rpc::{
-    BusMessage, Call, IncomingBusMessage, PresenceSender, Reply, Request, TabMessage, WorkerMessage,
-};
+use refmd_model::fuzz::{Deserialize, RpcDeserializer, fuzz_rpc_postcard, fuzz_rpc_with, fuzz_zip};
+
+struct JsonRpc;
+impl RpcDeserializer for JsonRpc {
+    fn decode<'a, T: Deserialize<'a>>(&self, bytes: &'a [u8]) {
+        let _ = serde_json::from_slice::<T>(bytes);
+    }
+}
 
 fuzz_target!(|data: &[u8]| {
     let Some((&mode, payload)) = data.split_first() else {
         return;
     };
 
-    match mode % 8 {
-        // ZIP archive import source (Zip Slip / Zip Bomb / inflate / CRC-32).
+    match mode % 6 {
         0 => {
+            fuzz_zip(payload);
             if let Ok(mut source) = ZipSource::from_bytes(payload.to_vec()) {
                 let paths = source.paths();
                 for path in paths.iter().take(64) {
@@ -32,7 +36,6 @@ fuzz_target!(|data: &[u8]| {
                 let _ = source.skipped();
             }
         }
-        // Transfer Markdown rewriting, front matter tags/aliases, inline tags, percent codec.
         1 => {
             if let Ok(text) = std::str::from_utf8(payload) {
                 let _ = markdown::rewrite_links(text, |_| None);
@@ -53,7 +56,6 @@ fuzz_target!(|data: &[u8]| {
                 let _ = markdown::percent_encode_path(&decoded);
             }
         }
-        // Transfer filename sanitization, uniqueness, classification & item references.
         2 => {
             if let Ok(text) = std::str::from_utf8(payload) {
                 let name = transfer::file_name(text);
@@ -67,33 +69,11 @@ fuzz_target!(|data: &[u8]| {
                 let _ = transfer::item_reference(text);
             }
         }
-        // Web API RPC `Request` JSON + postcard decoding.
-        3 => {
-            let _ = serde_json::from_slice::<Request>(payload);
-            let _ = decode_wire::<Request>(payload);
-        }
-        // Web API RPC `Call` JSON + postcard decoding.
-        4 => {
-            let _ = serde_json::from_slice::<Call>(payload);
-            let _ = decode_wire::<Call>(payload);
-        }
-        // Web API RPC `WorkerMessage` JSON + postcard decoding.
-        5 => {
-            let _ = serde_json::from_slice::<WorkerMessage>(payload);
-            let _ = decode_wire::<WorkerMessage>(payload);
-        }
-        // Web API RPC `Reply` JSON + postcard decoding.
-        6 => {
-            let _ = serde_json::from_slice::<Reply>(payload);
-            let _ = decode_wire::<Reply>(payload);
-        }
-        // Web API RPC `PresenceSender`, `BusMessage`, `IncomingBusMessage`, `TabMessage` decoding.
+        3 => fuzz_rpc_with(payload, &JsonRpc),
+        4 => fuzz_rpc_postcard(payload),
         _ => {
-            let _ = serde_json::from_slice::<PresenceSender>(payload);
-            let _ = decode_wire::<PresenceSender>(payload);
-            let _ = decode_wire::<BusMessage>(payload);
-            let _ = decode_wire::<IncomingBusMessage>(payload);
-            let _ = decode_wire::<TabMessage>(payload);
+            fuzz_rpc_with(payload, &JsonRpc);
+            fuzz_rpc_postcard(payload);
         }
     }
 });
