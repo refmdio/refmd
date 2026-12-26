@@ -11,7 +11,6 @@ use std::sync::{Mutex, Weak};
 #[cfg(not(test))]
 use std::sync::{OnceLock, mpsc};
 
-use base64ct::{Base64, Encoding as _};
 use futures::channel::oneshot;
 use refmd_engine::plugin_host::PluginScope;
 use refmd_engine::session::http::{FetchRequest, MAX_FETCH_BODY as MAX_BODY, fetch};
@@ -20,7 +19,7 @@ use refmd_git::GitError;
 use refmd_git::host::{
     HostFuture, HttpRequest, HttpResponse, SshExecRequest, SshExecResponse, SshKeygenResult,
 };
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::shared::git_sync::{GIT_SYNC_DATA_KEY, GitSyncTransport};
 
@@ -169,29 +168,19 @@ impl GitSyncTransport for DesktopGitTransport {
     }
 
     fn ssh_exec<'a>(&'a mut self, request: &'a SshExecRequest) -> HostFuture<'a, SshExecResponse> {
-        let host = request.host.clone();
-        let port = request.port;
-        let payload = json!({
-            "host": request.host,
-            "port": request.port,
-            "username": request.username,
-            "private_key": request.private_key,
-            "expected_host_fingerprint": request.expected_host_fingerprint,
-            "service": request.service,
-            "repo_path": request.repo_path,
-            "protocol_v2": request.protocol_v2,
-            "stdin": (!request.stdin.is_empty()).then(|| Base64::encode_string(&request.stdin)),
-        });
+        let request = request.clone();
         Box::pin(async move {
             use refmd_git::TokioTcpByteStream;
-            use refmd_git::rpc::{parse_ssh_exec_request, transport_error_code_and_message};
+            use refmd_git::rpc::{parse_host_ssh_exec, transport_error_code_and_message};
             use refmd_git::ssh::ssh_git_exec;
 
             let map_err = |err| {
                 let (code, msg) = transport_error_code_and_message(&err);
                 GitError::from_transport_code(code, &msg)
             };
-            let parsed = parse_ssh_exec_request(&payload, Some(MAX_BODY)).map_err(map_err)?;
+            let host = request.host.clone();
+            let port = request.port;
+            let parsed = parse_host_ssh_exec(&request, Some(MAX_BODY)).map_err(map_err)?;
             let (tx, rx) = oneshot::channel();
             std::thread::spawn(move || {
                 let outcome = refmd_engine::session::run_blocking(async move {
@@ -217,23 +206,15 @@ impl GitSyncTransport for DesktopGitTransport {
         algorithm: &'a str,
         comment: &'a str,
     ) -> HostFuture<'a, SshKeygenResult> {
-        let request = json!({
-            "algorithm": algorithm,
-            "comment": comment,
-        });
+        let algorithm = algorithm.to_owned();
+        let comment = comment.to_owned();
         Box::pin(async move {
             let (tx, rx) = oneshot::channel();
             std::thread::spawn(move || {
-                let outcome = refmd_git::rpc::ssh_keygen_json(&request)
-                    .map_err(|err| {
+                let outcome =
+                    refmd_git::rpc::ssh_keygen_host(&algorithm, &comment).map_err(|err| {
                         let (code, msg) = refmd_git::rpc::transport_error_code_and_message(&err);
                         GitError::from_transport_code(code, &msg)
-                    })
-                    .map(|v| SshKeygenResult {
-                        algorithm: v["algorithm"].as_str().unwrap_or_default().to_owned(),
-                        private_key: v["private_key"].as_str().unwrap_or_default().to_owned(),
-                        public_key: v["public_key"].as_str().unwrap_or_default().to_owned(),
-                        fingerprint: v["fingerprint"].as_str().unwrap_or_default().to_owned(),
                     });
                 let _ = tx.send(outcome);
             });

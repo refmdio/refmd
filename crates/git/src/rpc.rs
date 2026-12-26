@@ -35,22 +35,75 @@ impl ParsedSshExec {
     }
 }
 
+/// Generates an SSH key pair directly into a typed [`crate::host::SshKeygenResult`].
+pub fn ssh_keygen_host(
+    algorithm: &str,
+    comment: &str,
+) -> Result<crate::host::SshKeygenResult, TransportError> {
+    let kind = SshKeyKind::from_name(algorithm).unwrap_or(SshKeyKind::EcdsaP384);
+    let comment = if comment.is_empty() { "refmd" } else { comment };
+    let pair = SshKeyPair::generate(kind, comment)?;
+    let generated = pair.to_generated()?;
+    Ok(crate::host::SshKeygenResult {
+        algorithm: generated.algorithm.to_owned(),
+        private_key: generated.private_key_openssh,
+        public_key: generated.public_key_openssh,
+        fingerprint: generated.fingerprint,
+    })
+}
+
 /// Generates an SSH key pair from a JSON `ssh_keygen` request and serializes
 /// the response object.
 pub fn ssh_keygen_json(request: &Value) -> Result<Value, TransportError> {
-    let kind = request["algorithm"]
-        .as_str()
-        .and_then(SshKeyKind::from_name)
-        .unwrap_or(SshKeyKind::EcdsaP384);
+    let algorithm = request["algorithm"].as_str().unwrap_or("");
     let comment = request["comment"].as_str().unwrap_or("refmd");
-    let pair = SshKeyPair::generate(kind, comment)?;
-    let generated = pair.to_generated()?;
+    let res = ssh_keygen_host(algorithm, comment)?;
     Ok(json!({
-        "algorithm": generated.algorithm,
-        "private_key": generated.private_key_openssh,
-        "public_key": generated.public_key_openssh,
-        "fingerprint": generated.fingerprint,
+        "algorithm": res.algorithm,
+        "private_key": res.private_key,
+        "public_key": res.public_key,
+        "fingerprint": res.fingerprint,
     }))
+}
+
+/// Validates and parses a typed [`crate::host::SshExecRequest`] without JSON/base64 round-tripping.
+pub fn parse_host_ssh_exec(
+    request: &crate::host::SshExecRequest,
+    max_stdin_bytes: Option<usize>,
+) -> Result<ParsedSshExec, TransportError> {
+    if let Some(limit) = max_stdin_bytes
+        && request.stdin.len() > limit
+    {
+        return Err(TransportError::Limit(format!(
+            "SSH stdin is larger than {} MiB",
+            limit >> 20
+        )));
+    }
+    let username = if request.username.is_empty() {
+        "git".to_owned()
+    } else {
+        request.username.clone()
+    };
+    let key = SshKeyPair::parse_openssh_private_key(&request.private_key)?;
+    let expected_host_fingerprint = request
+        .expected_host_fingerprint
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_owned);
+    let service = GitSshService::from_name(request.service)
+        .ok_or_else(|| TransportError::InvalidInput("invalid Git SSH service".into()))?;
+    if request.repo_path.is_empty() {
+        return Err(TransportError::InvalidInput("missing repo_path".into()));
+    }
+    Ok(ParsedSshExec {
+        username,
+        key,
+        expected_host_fingerprint,
+        service,
+        repo_path: request.repo_path.clone(),
+        protocol_v2: request.protocol_v2,
+        stdin: request.stdin.clone(),
+    })
 }
 
 /// Parses the transport-independent fields of a JSON `ssh_exec` request.

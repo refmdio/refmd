@@ -7,12 +7,11 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use base64ct::{Base64, Encoding as _};
 use refmd_git::GitError;
 use refmd_git::host::{
     HostFuture, HttpRequest, HttpResponse, SshExecRequest, SshExecResponse, SshKeygenResult,
 };
-use serde_json::{Map, Value, json};
+use serde_json::Value;
 
 use crate::shared::git_sync::{GIT_SYNC_DATA_KEY, GitSyncTransport};
 use crate::shared::model::ItemId;
@@ -84,82 +83,27 @@ impl<T: Transport> GitSyncTransport for WebGitTransport<T> {
 
     fn fetch<'a>(&'a mut self, request: &'a HttpRequest) -> HostFuture<'a, HttpResponse> {
         let relay = self.relay.clone();
-        let headers: Map<String, Value> = request
-            .headers
-            .iter()
-            .map(|(k, v)| (k.clone(), Value::String(v.clone())))
-            .collect();
-        let params = json!({
-            "url": request.url,
-            "method": request.method,
-            "headers": headers,
-            "body": request.body.as_ref().map(|b| Base64::encode_string(b)),
-        });
+        let params = request.to_rpc_json();
         Box::pin(async move {
             let client = Self::ensure_relay(&relay).await?;
             let value = client
                 .https_fetch(&params)
                 .await
                 .map_err(|err| GitError::from_transport_code(err.code, &err.message))?;
-            let status = value["status"].as_u64().unwrap_or(0) as u16;
-            let mut resp_headers = Vec::new();
-            if let Some(obj) = value["headers"].as_object() {
-                for (k, v) in obj {
-                    if let Some(s) = v.as_str() {
-                        resp_headers.push((k.clone(), s.to_owned()));
-                    }
-                }
-            } else if let Some(arr) = value["headers"].as_array() {
-                for pair in arr {
-                    if let (Some(k), Some(v)) = (pair[0].as_str(), pair[1].as_str()) {
-                        resp_headers.push((k.to_owned(), v.to_owned()));
-                    }
-                }
-            }
-            let body = match value["body"].as_str() {
-                Some(b64) if !b64.is_empty() => Base64::decode_vec(b64)
-                    .map_err(|_| GitError::Host("invalid response body base64".into()))?,
-                _ => Vec::new(),
-            };
-            Ok(HttpResponse {
-                status,
-                headers: resp_headers,
-                body,
-            })
+            HttpResponse::from_rpc_json(&value)
         })
     }
 
     fn ssh_exec<'a>(&'a mut self, request: &'a SshExecRequest) -> HostFuture<'a, SshExecResponse> {
         let relay = self.relay.clone();
-        let params = json!({
-            "host": request.host,
-            "port": request.port,
-            "username": request.username,
-            "private_key": request.private_key,
-            "expected_host_fingerprint": request.expected_host_fingerprint,
-            "service": request.service,
-            "repo_path": request.repo_path,
-            "protocol_v2": request.protocol_v2,
-            "stdin": (!request.stdin.is_empty()).then(|| Base64::encode_string(&request.stdin)),
-        });
+        let params = request.to_rpc_json();
         Box::pin(async move {
             let client = Self::ensure_relay(&relay).await?;
             let value = client
                 .ssh_exec(&params)
                 .await
                 .map_err(|err| GitError::from_transport_code(err.code, &err.message))?;
-            let stdout = match value["stdout"].as_str() {
-                Some(b64) if !b64.is_empty() => Base64::decode_vec(b64)
-                    .map_err(|_| GitError::Host("invalid SSH stdout base64".into()))?,
-                _ => Vec::new(),
-            };
-            let stderr = value["stderr"].as_str().unwrap_or_default().to_owned();
-            let exit_status = value["exit_status"].as_u64().unwrap_or(0) as u32;
-            Ok(SshExecResponse {
-                stdout,
-                stderr,
-                exit_status,
-            })
+            SshExecResponse::from_rpc_json(&value)
         })
     }
 
@@ -169,22 +113,14 @@ impl<T: Transport> GitSyncTransport for WebGitTransport<T> {
         comment: &'a str,
     ) -> HostFuture<'a, SshKeygenResult> {
         let relay = self.relay.clone();
-        let params = json!({
-            "algorithm": algorithm,
-            "comment": comment,
-        });
+        let params = SshKeygenResult::request_json(algorithm, comment);
         Box::pin(async move {
             let client = Self::ensure_relay(&relay).await?;
             let value = client
                 .ssh_keygen(&params)
                 .await
                 .map_err(|err| GitError::from_transport_code(err.code, &err.message))?;
-            Ok(SshKeygenResult {
-                algorithm: value["algorithm"].as_str().unwrap_or_default().to_owned(),
-                private_key: value["private_key"].as_str().unwrap_or_default().to_owned(),
-                public_key: value["public_key"].as_str().unwrap_or_default().to_owned(),
-                fingerprint: value["fingerprint"].as_str().unwrap_or_default().to_owned(),
-            })
+            Ok(SshKeygenResult::from_rpc_json(&value))
         })
     }
 }

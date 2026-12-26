@@ -2,9 +2,10 @@
 //! abstracting workspace storage and network/SSH transport across Desktop,
 //! Web, and native unit tests.
 
+use base64ct::{Base64, Encoding as _};
 use futures::future::LocalBoxFuture;
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Map, Value, json};
 
 use crate::GitError;
 
@@ -43,6 +44,23 @@ pub struct HttpRequest {
     pub body: Option<Vec<u8>>,
 }
 
+impl HttpRequest {
+    /// Encodes this request into the JSON RPC envelope expected by the web Git transport worker.
+    pub fn to_rpc_json(&self) -> Value {
+        let headers: Map<String, Value> = self
+            .headers
+            .iter()
+            .map(|(k, v)| (k.clone(), Value::String(v.clone())))
+            .collect();
+        json!({
+            "url": self.url,
+            "method": self.method,
+            "headers": headers,
+            "body": self.body.as_ref().map(|b| Base64::encode_string(b)),
+        })
+    }
+}
+
 /// An HTTPS response from a Git remote.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HttpResponse {
@@ -58,6 +76,35 @@ impl HttpResponse {
             .iter()
             .find(|(key, _)| key.eq_ignore_ascii_case(name))
             .map(|(_, value)| value.as_str())
+    }
+
+    /// Decodes a JSON RPC response returned by the web Git transport worker.
+    pub fn from_rpc_json(value: &Value) -> Result<Self, GitError> {
+        let status = value["status"].as_u64().unwrap_or(0) as u16;
+        let mut headers = Vec::new();
+        if let Some(obj) = value["headers"].as_object() {
+            for (k, v) in obj {
+                if let Some(s) = v.as_str() {
+                    headers.push((k.clone(), s.to_owned()));
+                }
+            }
+        } else if let Some(arr) = value["headers"].as_array() {
+            for pair in arr {
+                if let (Some(k), Some(v)) = (pair[0].as_str(), pair[1].as_str()) {
+                    headers.push((k.to_owned(), v.to_owned()));
+                }
+            }
+        }
+        let body = match value["body"].as_str() {
+            Some(b64) if !b64.is_empty() => Base64::decode_vec(b64)
+                .map_err(|_| GitError::Host("invalid response body base64".into()))?,
+            _ => Vec::new(),
+        };
+        Ok(Self {
+            status,
+            headers,
+            body,
+        })
     }
 }
 
@@ -75,12 +122,45 @@ pub struct SshExecRequest {
     pub stdin: Vec<u8>,
 }
 
+impl SshExecRequest {
+    /// Encodes this SSH command request into the JSON RPC envelope expected by the transport worker.
+    pub fn to_rpc_json(&self) -> Value {
+        json!({
+            "host": self.host,
+            "port": self.port,
+            "username": self.username,
+            "private_key": self.private_key,
+            "expected_host_fingerprint": self.expected_host_fingerprint,
+            "service": self.service,
+            "repo_path": self.repo_path,
+            "protocol_v2": self.protocol_v2,
+            "stdin": (!self.stdin.is_empty()).then(|| Base64::encode_string(&self.stdin)),
+        })
+    }
+}
+
 /// The result of a Git-over-SSH command invocation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SshExecResponse {
     pub stdout: Vec<u8>,
     pub stderr: String,
     pub exit_status: u32,
+}
+
+impl SshExecResponse {
+    /// Decodes a JSON RPC `ssh_exec` response returned by the transport worker.
+    pub fn from_rpc_json(value: &Value) -> Result<Self, GitError> {
+        let stdout = match value["stdout"].as_str() {
+            Some(b64) if !b64.is_empty() => Base64::decode_vec(b64)
+                .map_err(|_| GitError::Host("invalid SSH stdout base64".into()))?,
+            _ => Vec::new(),
+        };
+        Ok(Self {
+            stdout,
+            stderr: value["stderr"].as_str().unwrap_or_default().to_owned(),
+            exit_status: value["exit_status"].as_u64().unwrap_or(0) as u32,
+        })
+    }
 }
 
 /// A freshly generated SSH keypair.
@@ -90,6 +170,26 @@ pub struct SshKeygenResult {
     pub private_key: String,
     pub public_key: String,
     pub fingerprint: String,
+}
+
+impl SshKeygenResult {
+    /// Builds the JSON RPC `ssh_keygen` request envelope.
+    pub fn request_json(algorithm: &str, comment: &str) -> Value {
+        json!({
+            "algorithm": algorithm,
+            "comment": comment,
+        })
+    }
+
+    /// Decodes a JSON RPC `ssh_keygen` response object.
+    pub fn from_rpc_json(value: &Value) -> Self {
+        Self {
+            algorithm: value["algorithm"].as_str().unwrap_or_default().to_owned(),
+            private_key: value["private_key"].as_str().unwrap_or_default().to_owned(),
+            public_key: value["public_key"].as_str().unwrap_or_default().to_owned(),
+            fingerprint: value["fingerprint"].as_str().unwrap_or_default().to_owned(),
+        }
+    }
 }
 
 pub type HostFuture<'a, T> = LocalBoxFuture<'a, Result<T, GitError>>;
