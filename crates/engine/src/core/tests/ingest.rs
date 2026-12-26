@@ -6,13 +6,8 @@ use refmd_protocol::sync::{AnyObject, ObjectBatch, StoredObject, Submission};
 use rusqlite::params;
 
 use crate::document::KIND_MARKDOWN;
-use crate::store::{DatabaseKey, Store};
-use crate::testing::LocalServer;
+use crate::testing::{LocalServer, engine};
 use crate::{Engine, Id, Scope, counters};
-
-fn engine() -> Engine {
-    Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap()).unwrap()
-}
 
 /// Alice's workspace with Bob as an editor and a document both hold.
 fn shared() -> (LocalServer, Engine, Engine, Id, Id) {

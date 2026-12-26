@@ -655,5 +655,4 @@ impl GuestEngine {
 
 // The tests use files; the web client is tested in tests/web.rs.
 #[cfg(all(test, not(target_arch = "wasm32")))]
-#[path = "../guest_tests.rs"]
 mod tests;

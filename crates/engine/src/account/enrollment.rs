@@ -938,5 +938,5 @@ fn open_requests<'a>(
 }
 
 #[cfg(test)]
-#[path = "enrollment_tests.rs"]
+#[path = "tests/enrollment.rs"]
 mod tests;

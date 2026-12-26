@@ -1,13 +1,8 @@
 //! Tests of attachments.
 
 use crate::document::KIND_MARKDOWN;
-use crate::store::{DatabaseKey, Store};
-use crate::testing::LocalServer;
+use crate::testing::{LocalServer, engine};
 use crate::{Engine, Error};
-
-fn engine() -> Engine {
-    Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap()).unwrap()
-}
 
 #[test]
 fn attachments_upload_in_chunks_before_their_manifest_and_download_on_demand() {

@@ -5,13 +5,8 @@ use refmd_protocol::sync::{AnyObject, Object, ObjectBatch, StoredObject};
 use refmd_protocol::wire::{Id, decode};
 use rusqlite::params;
 
-use crate::store::{DatabaseKey, Store};
-use crate::testing::LocalServer;
+use crate::testing::{LocalServer, engine};
 use crate::{Engine, Scope};
-
-fn engine() -> Engine {
-    Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap()).unwrap()
-}
 
 /// The object stored at `position` of a scope on a device.
 fn stored_object(engine: &Engine, scope: Scope, position: u64) -> Object {

@@ -958,5 +958,5 @@ fn notification_known(connection: &rusqlite::Connection, hash: &Hash) -> Result<
 }
 
 #[cfg(test)]
-#[path = "notifications_tests.rs"]
+#[path = "tests/notifications.rs"]
 mod tests;

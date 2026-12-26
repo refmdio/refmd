@@ -708,5 +708,5 @@ impl Engine {
 }
 
 #[cfg(test)]
-#[path = "restricted_tests.rs"]
+#[path = "tests/restricted.rs"]
 mod tests;

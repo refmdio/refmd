@@ -1,18 +1,9 @@
 //! Tests of tags and links between documents.
 
+use crate::Engine;
 use crate::document::KIND_MARKDOWN;
-use crate::store::{DatabaseKey, Store};
-use crate::testing::LocalServer;
+use crate::testing::{LocalServer, person};
 use crate::transfer::item_link;
-use crate::{Engine, Id};
-
-fn person(server: &mut LocalServer) -> (Engine, Id) {
-    let mut engine =
-        Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap()).unwrap();
-    let account = engine.create_account(1).unwrap().account;
-    server.sync(&mut engine).unwrap();
-    (engine, account)
-}
 
 fn titles(hits: Vec<crate::queries::SearchHit>) -> Vec<String> {
     hits.into_iter().map(|hit| hit.title).collect()
@@ -304,4 +295,32 @@ fn workspace_graph_collects_nodes_edges_and_tags() {
     assert!(graph.edges.contains(&(a, b)));
     let node_a = graph.nodes.iter().find(|n| n.resource == a).unwrap();
     assert_eq!(node_a.tags, ["shared"]);
+}
+
+mod fuzz {
+    use proptest::prelude::*;
+    use refmd_protocol::wire::Id;
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 256, ..ProptestConfig::default() })]
+
+        /// Fuzzes `references::linked_documents` against multiline Unicode and
+        /// malformed `refmd://items/...` link strings.
+        #[test]
+        fn fuzz_references_linked_documents(
+            workspace_bytes in prop::array::uniform16(any::<u8>()),
+            text in "(?s).{0,256}",
+            seg_a in "[A-Za-z0-9_=-]{0,40}",
+            seg_b in "[A-Za-z0-9_=-]{0,40}",
+        ) {
+            let workspace = Id(workspace_bytes);
+            let _ = crate::references::linked_documents(workspace, &text);
+
+            let ws_enc = crate::encode_id(&workspace);
+            let synthetic = format!(
+                "[a](refmd://items/{ws_enc}/{seg_a})\n[b](refmd://items/{seg_a}/{seg_b})\n{text}"
+            );
+            let _ = crate::references::linked_documents(workspace, &synthetic);
+        }
+    }
 }

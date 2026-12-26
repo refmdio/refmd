@@ -136,7 +136,6 @@ mod collaboration {
     use refmd_protocol::sync::{AccountView, AnyObject, ObjectBatch, StoredObject, Submission};
     use refmd_protocol::wire::Id;
 
-    use crate::store::{DatabaseKey, Store};
     use crate::{Engine, Scope, outbox};
 
     /// A server that evaluates submissions like the real one and numbers the
@@ -235,9 +234,7 @@ mod collaboration {
         }
     }
 
-    fn engine() -> Engine {
-        Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap()).unwrap()
-    }
+    use crate::testing::engine;
 
     #[test]
     fn two_members_edit_one_document() {
@@ -486,12 +483,8 @@ mod unknown_objects {
     use refmd_protocol::wire::{Writer, encode};
 
     use crate::store::{DatabaseKey, Store, StoreError};
-    use crate::testing::LocalServer;
+    use crate::testing::{LocalServer, engine};
     use crate::{Engine, Error, Scope};
-
-    fn engine() -> Engine {
-        Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap()).unwrap()
-    }
 
     /// A batch the server pushed, as bytes, with an object of a type this
     /// client does not know at `unknown_at`.
@@ -748,3 +741,7 @@ mod unknown_objects {
         }
     }
 }
+
+mod channel_wire_fuzz;
+mod ep_bva;
+mod lifecycle;

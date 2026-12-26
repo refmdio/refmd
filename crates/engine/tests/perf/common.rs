@@ -1,4 +1,4 @@
-#![allow(dead_code)]
+#![allow(dead_code, unused_imports)]
 
 use std::path::Path;
 pub(crate) use std::time::{Duration, Instant};
@@ -6,7 +6,7 @@ pub(crate) use std::time::{Duration, Instant};
 pub(crate) use refmd_engine::document::{KIND_FOLDER, KIND_MARKDOWN};
 pub(crate) use refmd_engine::members::Intent;
 pub(crate) use refmd_engine::store::{DatabaseKey, Store};
-pub(crate) use refmd_engine::testing::LocalServer;
+pub(crate) use refmd_engine::testing::{LocalServer, learn, role};
 pub(crate) use refmd_engine::{Engine, Id, Scope};
 pub(crate) use refmd_perf_support::{Corpus, Rng, is_full_mode, time};
 pub(crate) use refmd_protocol::authorization::KeyReplacementReason;
@@ -25,23 +25,6 @@ pub(crate) fn person(server: &mut LocalServer, path: &Path) -> (Engine, Id, Data
     let account = engine.create_account(now()).unwrap().account;
     server.sync(&mut engine).unwrap();
     (engine, account, key)
-}
-
-pub(crate) fn learn(engine: &mut Engine, other: &Engine) {
-    let account = other.account().unwrap().unwrap();
-    for record in other.account_records(account).unwrap() {
-        engine.add_account_record(account, &record).unwrap();
-    }
-}
-
-pub(crate) fn role(engine: &Engine, workspace: Id, name: &str) -> Id {
-    engine
-        .roles(workspace)
-        .unwrap()
-        .into_iter()
-        .find(|(_, role, _)| role == name)
-        .unwrap()
-        .0
 }
 
 pub(crate) fn ms(duration: Duration) -> f64 {

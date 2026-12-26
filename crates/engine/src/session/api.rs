@@ -668,11 +668,7 @@ mod tests {
     use super::*;
     use crate::encode_id;
     use crate::session::auth::{DESKTOP_CLIENT, Tokens};
-    use crate::store::{DatabaseKey, Store};
-
-    fn engine() -> Engine {
-        Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap()).unwrap()
-    }
+    use crate::testing::engine;
 
     /// Answers the token, account lookup, and invitation endpoints.
     async fn api_server(listener: TcpListener, account: Id, log: String) {

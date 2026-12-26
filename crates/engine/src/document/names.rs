@@ -437,13 +437,7 @@ impl Engine {
 
 #[cfg(test)]
 mod tests {
-    use crate::Engine;
-    use crate::store::{DatabaseKey, Store};
-    use crate::testing::LocalServer;
-
-    fn engine() -> Engine {
-        Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap()).unwrap()
-    }
+    use crate::testing::{LocalServer, engine};
 
     /// Bob and Carol, added by Alice, see each other's addresses as Alice
     /// attested them, and the names they publish.

@@ -1622,7 +1622,7 @@ fn body_ast_field(
 }
 
 #[cfg(test)]
-#[path = "plugin_host_tests.rs"]
+#[path = "tests/plugin_host.rs"]
 mod tests;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

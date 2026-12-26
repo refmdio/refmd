@@ -387,5 +387,5 @@ pub fn parse_refusal(refusal: &serde_json::Value) -> Option<Removal> {
 }
 
 #[cfg(test)]
-#[path = "forget_tests.rs"]
+#[path = "tests/forget.rs"]
 mod tests;

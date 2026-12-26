@@ -622,5 +622,5 @@ pub(crate) fn fold_comment_events<A>(
 }
 
 #[cfg(test)]
-#[path = "comments_tests.rs"]
+#[path = "tests/comments.rs"]
 mod tests;

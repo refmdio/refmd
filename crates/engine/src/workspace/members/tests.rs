@@ -2,50 +2,8 @@
 
 use crate::document::KIND_MARKDOWN;
 use crate::members::{Intent, Rebuilt};
-use crate::store::{DatabaseKey, Store};
-use crate::testing::LocalServer;
+use crate::testing::{LocalServer, learn, person, role};
 use crate::{Engine, Error, Id, Scope, outbox};
-
-fn engine() -> Engine {
-    Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap()).unwrap()
-}
-
-/// An engine with an account that the server has stored.
-fn person(server: &mut LocalServer) -> (Engine, Id) {
-    let mut engine = engine();
-    let created = engine.create_account(1).unwrap();
-    server.sync(&mut engine).unwrap();
-    (engine, created.account)
-}
-
-/// Teaches `engine` the account log of `other`.
-fn learn(engine: &mut Engine, other: &Engine) {
-    let account = other.account().unwrap().unwrap();
-    let log = other.account_log(&account).unwrap();
-    for sequence in 0..=log.sequence() {
-        let record: Vec<u8> = other
-            .store()
-            .connection()
-            .query_row(
-                "SELECT record FROM account_records WHERE account = ?1 AND sequence = ?2",
-                rusqlite::params![account.0.to_vec(), sequence as i64],
-                |row| row.get(0),
-            )
-            .unwrap();
-        let record = refmd_protocol::wire::decode(&record).unwrap();
-        engine.add_account_record(account, &record).unwrap();
-    }
-}
-
-fn role(engine: &Engine, workspace: Id, name: &str) -> Id {
-    engine
-        .roles(workspace)
-        .unwrap()
-        .into_iter()
-        .find(|(_, role, _)| role == name)
-        .unwrap()
-        .0
-}
 
 fn members(engine: &Engine, workspace: Id) -> Vec<Id> {
     let mut accounts: Vec<Id> = engine

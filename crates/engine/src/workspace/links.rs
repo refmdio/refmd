@@ -658,5 +658,5 @@ impl Engine {
 }
 
 #[cfg(test)]
-#[path = "links_tests.rs"]
+#[path = "tests/links.rs"]
 mod tests;

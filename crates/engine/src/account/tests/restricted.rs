@@ -5,13 +5,8 @@ use refmd_protocol::authorization::{KeyReplacementReason, Permission, Permission
 
 use crate::document::KIND_MARKDOWN;
 use crate::enrollment::{DeviceAccess, Enrolling};
-use crate::store::{DatabaseKey, Store};
-use crate::testing::LocalServer;
+use crate::testing::{LocalServer, engine};
 use crate::{Changes, Engine, Error, Intent};
-
-fn engine() -> Engine {
-    Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap()).unwrap()
-}
 
 #[test]
 fn a_restricted_device_reads_and_edits_only_its_scope() {

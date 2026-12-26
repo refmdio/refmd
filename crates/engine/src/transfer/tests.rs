@@ -468,3 +468,121 @@ fn full_backup_round_trips_plugin_docs_tags_comments_and_plugin_data() {
         Some(r#"{"nodes":[{"id":"n1"}]}"#)
     );
 }
+
+mod fuzz {
+    use proptest::prelude::*;
+
+    use crate::testing::mutate_blob;
+    use crate::transfer::TreeSource as _;
+    use crate::transfer::markdown::{
+        Link, front_matter_aliases, inline_tags, normalize_tag, percent_decode,
+        percent_encode_path, rewrite_links, split_front_matter, take_front_matter_tags,
+    };
+    use crate::transfer::zip::{ZipSource, build_test_zip};
+
+    fn zip_prefixed_bytes() -> impl Strategy<Value = Vec<u8>> {
+        prop_oneof![
+            prop::collection::vec(any::<u8>(), 0..512),
+            (
+                prop::sample::select(vec![
+                    b"PK\x03\x04".to_vec(),
+                    b"PK\x01\x02".to_vec(),
+                    b"PK\x05\x06\x00\x00\x00\x00\x01\x00\x01\x00".to_vec(),
+                ]),
+                prop::collection::vec(any::<u8>(), 0..512),
+            )
+                .prop_map(|(mut prefix, rest)| {
+                    prefix.extend_from_slice(&rest);
+                    prefix
+                }),
+        ]
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 256, ..ProptestConfig::default() })]
+
+        /// Fuzzes `transfer::zip::ZipSource::from_bytes` and `TreeSource` reads on
+        /// arbitrary bytes, ZIP-header-prefixed bytes, and mutated valid archives.
+        #[test]
+        fn fuzz_zip_source_never_panics_or_traverses(
+            raw in zip_prefixed_bytes(),
+            op in any::<u8>(),
+            pos in any::<usize>(),
+            extra in prop::collection::vec(any::<u8>(), 0..24),
+            entry_name in "(?s)[a-zA-Z0-9._/\\\\\\n-]{0,48}",
+            entry_body in prop::collection::vec(any::<u8>(), 0..128),
+            deflate in any::<bool>(),
+        ) {
+            if let Ok(mut zip) = ZipSource::from_bytes(raw) {
+                for path in zip.paths() {
+                    prop_assert!(!path.is_empty());
+                    for seg in &path {
+                        prop_assert!(!seg.is_empty());
+                        prop_assert_ne!(seg.as_str(), "..");
+                        prop_assert!(!seg.contains('/'));
+                        prop_assert!(!seg.contains('\\'));
+                    }
+                    let _ = zip.read(&path);
+                }
+            }
+
+            let valid_zip = build_test_zip(&[
+                ("notes/hello.md", b"# Hello\n", false),
+                (&entry_name, &entry_body, deflate),
+            ]);
+            let mutated = mutate_blob(&valid_zip, op, pos, &extra);
+            if let Ok(mut zip) = ZipSource::from_bytes(mutated) {
+                for path in zip.paths() {
+                    prop_assert!(!path.is_empty());
+                    for seg in &path {
+                        prop_assert!(!seg.is_empty());
+                        prop_assert_ne!(seg.as_str(), "..");
+                        prop_assert!(!seg.contains('/'));
+                        prop_assert!(!seg.contains('\\'));
+                    }
+                    let _ = zip.read(&path);
+                }
+            }
+        }
+
+        /// Fuzzes all `transfer::markdown::*` parsers against multiline Unicode.
+        #[test]
+        fn fuzz_transfer_markdown_parsers(
+            text in "(?s).{0,256}",
+            word in "(?s).{0,64}",
+        ) {
+            let identity = rewrite_links(&text, |_| None);
+            prop_assert_eq!(identity, text.as_str());
+
+            let _ = rewrite_links(&text, |link| {
+                let target = match link {
+                    Link::Wiki { target, .. } => target,
+                    Link::Markdown { url, .. } => url,
+                };
+                Some(format!("[x]({target})"))
+            });
+
+            let (front, body) = split_front_matter(&text);
+            prop_assert!(text.ends_with(body));
+            if let Some(front) = front {
+                let _ = take_front_matter_tags(front);
+                let _ = front_matter_aliases(front);
+            }
+            let _ = take_front_matter_tags(&text);
+            let _ = front_matter_aliases(&text);
+
+            if let Some(tag) = normalize_tag(&word) {
+                prop_assert!(!tag.is_empty());
+                prop_assert_eq!(normalize_tag(&tag), Some(tag));
+            }
+
+            for tag in inline_tags(&text) {
+                prop_assert!(!tag.is_empty());
+            }
+
+            let _ = percent_decode(&text);
+            let encoded = percent_encode_path(&text);
+            prop_assert_eq!(percent_decode(&encoded), text);
+        }
+    }
+}

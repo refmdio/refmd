@@ -267,5 +267,5 @@ impl Engine {
 }
 
 #[cfg(test)]
-#[path = "references_tests.rs"]
+#[path = "tests/references.rs"]
 mod tests;

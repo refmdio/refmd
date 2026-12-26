@@ -1019,4 +1019,230 @@ mod tests {
             400
         );
     }
+
+    fn setup_oauth_client(oauth: &mut OAuthServer, name: &str) -> String {
+        let reg = oauth.register_client(
+            json!({
+                "client_name": name,
+                "redirect_uris": ["https://client.example/cb"]
+            })
+            .to_string()
+            .as_bytes(),
+        );
+        assert_eq!(reg.status, 201);
+        serde_json::from_str::<Value>(&reg.body).unwrap()["client_id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    #[test]
+    fn oauth_passcode_lockout_at_max_attempts_boundary() {
+        let mut oauth = OAuthServer::new(
+            "https://mcp.example".into(),
+            "correct-passcode".into(),
+            "scope".into(),
+        );
+        let client_id = setup_oauth_client(&mut oauth, "LockoutTest");
+        let verifier = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+        let challenge = Base64UrlUnpadded::encode_string(&Sha256::digest(verifier.as_bytes()));
+        let query = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("response_type", "code")
+            .append_pair("client_id", &client_id)
+            .append_pair("redirect_uri", "https://client.example/cb")
+            .append_pair("code_challenge", &challenge)
+            .append_pair("code_challenge_method", "S256")
+            .finish();
+        assert_eq!(oauth.authorize_get(&query).status, 200);
+
+        // Attempts 1..(MAX_PASSCODE_ATTEMPTS - 1): 4 wrong attempts keep pending challenge alive.
+        for attempt in 1..MAX_PASSCODE_ATTEMPTS {
+            let csrf = oauth.pending.keys().next().unwrap().clone();
+            let form = url::form_urlencoded::Serializer::new(String::new())
+                .append_pair("csrf", &csrf)
+                .append_pair("action", "approve")
+                .append_pair("passcode", "wrong")
+                .finish();
+            let resp = oauth.authorize_post(form.as_bytes());
+            assert_eq!(resp.status, 403, "attempt {attempt}");
+            assert_eq!(
+                oauth.pending.len(),
+                1,
+                "pending challenge must remain alive after {attempt} wrong attempts"
+            );
+        }
+
+        // Exact MAX_PASSCODE_ATTEMPTS (5th wrong attempt): locks out and deletes pending challenge.
+        let csrf_last = oauth.pending.keys().next().unwrap().clone();
+        let wrong_final = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("csrf", &csrf_last)
+            .append_pair("action", "approve")
+            .append_pair("passcode", "wrong")
+            .finish();
+        let locked = oauth.authorize_post(wrong_final.as_bytes());
+        assert_eq!(locked.status, 302);
+        assert!(
+            locked
+                .headers
+                .iter()
+                .any(|(k, v)| *k == "Location" && v.contains("error=access_denied")),
+            "lockout must redirect with error=access_denied"
+        );
+        assert!(
+            oauth.pending.is_empty(),
+            "pending challenge must be destroyed at MAX_PASSCODE_ATTEMPTS"
+        );
+
+        // Attempt MAX_PASSCODE_ATTEMPTS + 1 (even with the correct passcode) is rejected.
+        let retry_correct = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("csrf", &csrf_last)
+            .append_pair("action", "approve")
+            .append_pair("passcode", "correct-passcode")
+            .finish();
+        assert_eq!(oauth.authorize_post(retry_correct.as_bytes()).status, 400);
+    }
+
+    #[test]
+    fn oauth_pkce_s256_mismatch_rejects_and_consumes_code() {
+        let mut oauth = OAuthServer::new(
+            "https://mcp.example".into(),
+            "secret".into(),
+            "scope".into(),
+        );
+        let client_id = setup_oauth_client(&mut oauth, "PkceTest");
+        let verifier = "valid-pkce-verifier-0123456789abcdefghijklmnopqrstuvwxyz";
+        let challenge = Base64UrlUnpadded::encode_string(&Sha256::digest(verifier.as_bytes()));
+        let code = "test-auth-code".to_owned();
+        oauth.codes.insert(
+            code.clone(),
+            AuthorizationCode {
+                client_id: client_id.clone(),
+                redirect_uri: "https://client.example/cb".into(),
+                code_challenge: challenge,
+                scope: "mcp".into(),
+                expires: Instant::now() + CODE_TTL,
+            },
+        );
+
+        let bad_form = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("grant_type", "authorization_code")
+            .append_pair("code", &code)
+            .append_pair("client_id", &client_id)
+            .append_pair("redirect_uri", "https://client.example/cb")
+            .append_pair(
+                "code_verifier",
+                "wrong-verifier-0123456789abcdefghijklmnopqrstuvwxyz",
+            )
+            .finish();
+        assert_eq!(
+            oauth.token_post(bad_form.as_bytes(), None, None).status,
+            400
+        );
+
+        // Even with the right verifier afterward, the single-use code was already consumed.
+        let good_form = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("grant_type", "authorization_code")
+            .append_pair("code", &code)
+            .append_pair("client_id", &client_id)
+            .append_pair("redirect_uri", "https://client.example/cb")
+            .append_pair("code_verifier", verifier)
+            .finish();
+        assert_eq!(
+            oauth.token_post(good_form.as_bytes(), None, None).status,
+            400
+        );
+    }
+
+    #[test]
+    fn oauth_expiry_boundaries_for_pending_code_and_access_token() {
+        let mut oauth = OAuthServer::new(
+            "https://mcp.example".into(),
+            "secret".into(),
+            "scope".into(),
+        );
+        let now = Instant::now();
+        // Access token: expires_at + 10s valid, expires_at (now) and expires_at - 1s rejected.
+        oauth.access_tokens.insert(
+            "tok-alive".into(),
+            AccessToken {
+                expires: now + Duration::from_secs(10),
+            },
+        );
+        oauth
+            .access_tokens
+            .insert("tok-exact".into(), AccessToken { expires: now });
+        oauth.access_tokens.insert(
+            "tok-past".into(),
+            AccessToken {
+                expires: now - Duration::from_secs(1),
+            },
+        );
+        assert!(oauth.verify_bearer("tok-alive"));
+        assert!(!oauth.verify_bearer("tok-exact"));
+        assert!(!oauth.verify_bearer("tok-past"));
+
+        // Expired pending authorization and auth code are pruned cleanly.
+        oauth.pending.insert(
+            "csrf-expired".into(),
+            PendingAuthorization {
+                client_id: "c".into(),
+                client_name: "c".into(),
+                redirect_uri: "https://client.example/cb".into(),
+                code_challenge: "ch".into(),
+                state: None,
+                scope: "mcp".into(),
+                resource: None,
+                expires: now - Duration::from_secs(1),
+                attempts: 0,
+            },
+        );
+        oauth.codes.insert(
+            "code-expired".into(),
+            AuthorizationCode {
+                client_id: "c".into(),
+                redirect_uri: "https://client.example/cb".into(),
+                code_challenge: "ch".into(),
+                scope: "mcp".into(),
+                expires: now - Duration::from_secs(1),
+            },
+        );
+        oauth.prune_expired();
+        assert!(!oauth.pending.contains_key("csrf-expired"));
+        assert!(!oauth.codes.contains_key("code-expired"));
+    }
+
+    #[test]
+    fn oauth_max_clients_and_max_tokens_table_eviction_bva() {
+        let mut oauth = OAuthServer::new(
+            "https://mcp.example".into(),
+            "secret".into(),
+            "scope".into(),
+        );
+        // Fill clients to MAX_CLIENTS (128), age client 0, register 129th -> evicts client 0.
+        let mut ids = Vec::new();
+        for i in 0..MAX_CLIENTS {
+            ids.push(setup_oauth_client(&mut oauth, &format!("C{i}")));
+        }
+        assert_eq!(oauth.clients.len(), MAX_CLIENTS);
+        oauth.clients.get_mut(&ids[0]).unwrap().created = Instant::now() - Duration::from_secs(60);
+        let _extra = setup_oauth_client(&mut oauth, "C-overflow");
+        assert_eq!(oauth.clients.len(), MAX_CLIENTS);
+        assert!(!oauth.clients.contains_key(&ids[0]));
+
+        // Fill access_tokens to MAX_TOKENS (256), issue 257th -> caps at MAX_TOKENS and evicts oldest.
+        let now = Instant::now();
+        for i in 0..MAX_TOKENS {
+            oauth.access_tokens.insert(
+                format!("tok-{i}"),
+                AccessToken {
+                    expires: now + Duration::from_secs(60 + i as u64),
+                },
+            );
+        }
+        assert_eq!(oauth.access_tokens.len(), MAX_TOKENS);
+        let resp = oauth.issue_token_pair(&ids[1], "mcp");
+        assert_eq!(resp.status, 200);
+        assert_eq!(oauth.access_tokens.len(), MAX_TOKENS);
+        assert!(!oauth.access_tokens.contains_key("tok-0"));
+    }
 }

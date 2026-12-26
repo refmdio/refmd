@@ -338,12 +338,7 @@ impl Engine {
 mod tests {
     use super::*;
     use crate::document::KIND_MARKDOWN;
-    use crate::store::{DatabaseKey, Store};
-    use crate::testing::LocalServer;
-
-    fn engine() -> Engine {
-        Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap()).unwrap()
-    }
+    use crate::testing::{LocalServer, engine};
 
     #[test]
     fn both_accounts_compute_the_same_safety_number() {

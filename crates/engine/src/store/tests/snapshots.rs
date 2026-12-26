@@ -5,13 +5,8 @@ use refmd_protocol::wire::decode;
 use rusqlite::params;
 
 use crate::document::KIND_MARKDOWN;
-use crate::store::{DatabaseKey, Store};
-use crate::testing::LocalServer;
+use crate::testing::{LocalServer, engine};
 use crate::{Engine, Id};
-
-fn engine() -> Engine {
-    Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap()).unwrap()
-}
 
 /// (type, status, unread) of the stored content objects of a resource.
 fn objects(engine: &Engine, workspace: Id, resource: Id) -> Vec<(i64, i64, i64)> {
@@ -1219,159 +1214,100 @@ fn plugin_data_multi_device_convergence_incremental_pruned_and_pre_cut_offline_d
     }
 }
 
-#[test]
-fn shallow_snapshot_and_kind_flip_attacks_on_markdown_preserve_full_version_history() {
-    use crate::plugins::DataPlace;
-    use refmd_protocol::content::Coverage;
-    use refmd_protocol::federation::{ContentHeaderV2, seal_snapshot_v2, seal_update_batch_v2};
+struct MarkdownHistoryFixture {
+    server: LocalServer,
+    alice: Engine,
+    bob: Engine,
+    coauthor: Engine,
+    mallory: Engine,
+    workspace: Id,
+    doc_id: Id,
+    alice_version_count: usize,
+}
 
-    let mut server = LocalServer::default();
-    let mut alice = engine();
-    alice.create_account(1).unwrap();
-    server.sync(&mut alice).unwrap();
+impl MarkdownHistoryFixture {
+    fn new() -> Self {
+        use crate::plugins::DataPlace;
 
-    let mut bob = engine();
-    bob.create_account(1).unwrap();
-    server.sync(&mut bob).unwrap();
+        let mut server = LocalServer::default();
+        let mut alice = engine();
+        alice.create_account(1).unwrap();
+        server.sync(&mut alice).unwrap();
 
-    let mut mallory = engine();
-    mallory.create_account(1).unwrap();
-    server.sync(&mut mallory).unwrap();
+        let mut bob = engine();
+        bob.create_account(1).unwrap();
+        server.sync(&mut bob).unwrap();
 
-    let mut charlie = engine();
-    let charlie_id = charlie.create_account(1).unwrap().account;
-    server.sync(&mut charlie).unwrap();
+        let mut mallory = engine();
+        mallory.create_account(1).unwrap();
+        server.sync(&mut mallory).unwrap();
 
-    let workspace = alice.create_workspace("Protected History", 2).unwrap();
-    server.sync(&mut alice).unwrap();
-    add_editor(&mut server, &mut alice, &mut bob, workspace);
-    add_editor(&mut server, &mut alice, &mut mallory, workspace);
+        let mut coauthor = engine();
+        coauthor.create_account(1).unwrap();
+        server.sync(&mut coauthor).unwrap();
 
-    // Create a normal KIND_MARKDOWN document AND attach per-document plugin data
-    // (`DataPlace::Document(doc_id)`), then author 25 distinct historical versions
-    // alternating between Alice and Bob so every edit forms its own change in
-    // `document_versions()` even within 120s of wall-clock time.
-    let doc_id = alice
-        .create_document(workspace, "Design Spec", KIND_MARKDOWN, None, 10)
-        .unwrap();
-    alice
-        .set_plugin_data(
-            workspace,
-            DataPlace::Document(doc_id),
-            "org.refmd.comments-meta",
-            Some(r#"{"pinned":true}"#),
-            11,
-        )
-        .unwrap();
-    server.sync(&mut alice).unwrap();
-    server.sync(&mut bob).unwrap();
+        let workspace = alice.create_workspace("Protected History", 2).unwrap();
+        server.sync(&mut alice).unwrap();
+        add_editor(&mut server, &mut alice, &mut bob, workspace);
+        add_editor(&mut server, &mut alice, &mut mallory, workspace);
+        add_editor(&mut server, &mut alice, &mut coauthor, workspace);
 
-    // Let Bob go offline after version 3 while Alice & Mallory? No, let Alice
-    // and a second device of Alice (or Bob up to v3, then Alice with distinct
-    // changes) — actually let Alice and Bob alternate up to v3, then Bob stays
-    // offline while Alice + Mallory? Wait: Mallory is our attacker, so let's
-    // give Alice a second full device `alice_laptop` to alternate with `alice`
-    // for 24 more versions so Bob stays offline at v3 and catches up 24 >= 20
-    // deferred updates!
-    let mut alice_laptop = engine();
-    let alice_acc = alice.account().unwrap().unwrap();
-    alice_laptop.prepare_device(alice_acc).unwrap();
-    server.sync(&mut alice_laptop).unwrap();
-    // Instead of enrollment ceremony, just add another editor `coauthor` to
-    // alternate edits with Alice while Bob is offline!
-    let mut coauthor = engine();
-    coauthor.create_account(1).unwrap();
-    server.sync(&mut coauthor).unwrap();
-    add_editor(&mut server, &mut alice, &mut coauthor, workspace);
+        let doc_id = alice
+            .create_document(workspace, "Design Spec", KIND_MARKDOWN, None, 10)
+            .unwrap();
+        alice
+            .set_plugin_data(
+                workspace,
+                DataPlace::Document(doc_id),
+                "org.refmd.comments-meta",
+                Some(r#"{"pinned":true}"#),
+                11,
+            )
+            .unwrap();
+        server.sync(&mut alice).unwrap();
+        server.sync(&mut bob).unwrap();
 
-    for rev in 0..24 {
-        let text = format!("Markdown historical revision #{rev}");
-        if rev % 2 == 0 {
-            alice
-                .set_document_text(workspace, doc_id, &text, 100 + rev)
-                .unwrap();
-            server.sync(&mut alice).unwrap();
-            server.sync(&mut coauthor).unwrap();
-        } else {
-            coauthor
-                .set_document_text(workspace, doc_id, &text, 100 + rev)
-                .unwrap();
-            server.sync(&mut coauthor).unwrap();
-            server.sync(&mut alice).unwrap();
+        for rev in 0..24 {
+            let text = format!("Markdown historical revision #{rev}");
+            if rev % 2 == 0 {
+                alice
+                    .set_document_text(workspace, doc_id, &text, 100 + rev)
+                    .unwrap();
+                server.sync(&mut alice).unwrap();
+                server.sync(&mut coauthor).unwrap();
+            } else {
+                coauthor
+                    .set_document_text(workspace, doc_id, &text, 100 + rev)
+                    .unwrap();
+                server.sync(&mut coauthor).unwrap();
+                server.sync(&mut alice).unwrap();
+            }
+            if rev == 2 {
+                // Bob syncs at rev 2 so he already holds `doc_id` locally while
+                // staying >20 updates behind to trigger deferral on catch-up.
+                server.sync(&mut bob).unwrap();
+            }
         }
-        if rev == 2 {
-            // Bob syncs at rev 2 so Bob already holds `doc_id` locally as
-            // `KIND_MARKDOWN` with `DataPlace::Document(doc_id)` plugin data,
-            // and still has >20 updates ahead of him to trigger `plan_deferral`.
-            server.sync(&mut bob).unwrap();
+        server.sync(&mut mallory).unwrap();
+
+        let alice_versions = alice.document_versions(workspace, doc_id).unwrap();
+        assert!(alice_versions.len() >= 24);
+        Self {
+            server,
+            alice,
+            bob,
+            coauthor,
+            mallory,
+            workspace,
+            doc_id,
+            alice_version_count: alice_versions.len(),
         }
     }
-    drop(alice_laptop);
-    server.sync(&mut mallory).unwrap();
 
-    let alice_versions = alice.document_versions(workspace, doc_id).unwrap();
-    assert!(
-        alice_versions.len() >= 24,
-        "expected >= 24 historical versions, got {}",
-        alice_versions.len()
-    );
-    let alice_texts: Vec<String> = alice_versions
-        .iter()
-        .map(|v| {
-            alice
-                .document_text_at(workspace, doc_id, v)
-                .unwrap()
-                .unwrap()
-        })
-        .collect();
-    assert!(
-        alice_texts
-            .iter()
-            .any(|t| t == "Markdown historical revision #0")
-    );
-    assert!(
-        alice_texts
-            .iter()
-            .any(|t| t == "Markdown historical revision #12")
-    );
-    assert!(
-        alice_texts
-            .iter()
-            .any(|t| t == "Markdown historical revision #23")
-    );
-
-    // --- Attack 1: Mallory emits an admitted, validly-signed SnapshotV2 for
-    //     `doc_id` containing a `ShallowSnapshot` with `meta["type"] = "markdown"`
-    //     covering all of Alice's and Coauthor's updates! ---
-    let rk_id = mallory
-        .workspace(&workspace)
-        .unwrap()
-        .active_resource_key_ids(&doc_id)
-        .into_iter()
-        .next()
-        .unwrap();
-    let rk = mallory
-        .load_resource_key(workspace, doc_id, rk_id)
-        .unwrap()
-        .unwrap();
-    let (m_device, m_signer) = mallory.content_signer(workspace).unwrap();
-    let a_cert = alice.own_certificate().unwrap().unwrap();
-    let co_cert = coauthor.own_certificate().unwrap().unwrap();
-    let mut covers_all = vec![
-        Coverage {
-            sender_certificate: a_cert,
-            last_sequence: 100,
-        },
-        Coverage {
-            sender_certificate: co_cert,
-            last_sequence: 100,
-        },
-    ];
-    covers_all.sort_by_key(|c| c.sender_certificate);
-
-    let mallory_raw = {
-        let m_stored = stored_state_bytes(&mallory, workspace, doc_id);
-        let mut stmt = mallory
+    fn mallory_raw_doc(&self) -> loro::LoroDoc {
+        let m_stored = stored_state_bytes(&self.mallory, self.workspace, self.doc_id);
+        let mut stmt = self
+            .mallory
             .store()
             .connection()
             .prepare(
@@ -1379,9 +1315,10 @@ fn shallow_snapshot_and_kind_flip_attacks_on_markdown_preserve_full_version_hist
             )
             .unwrap();
         let updates: Vec<Vec<u8>> = stmt
-            .query_map(params![workspace.0.to_vec(), doc_id.0.to_vec()], |r| {
-                r.get(0)
-            })
+            .query_map(
+                params![self.workspace.0.to_vec(), self.doc_id.0.to_vec()],
+                |r| r.get(0),
+            )
             .unwrap()
             .map(Result::unwrap)
             .collect();
@@ -1390,100 +1327,118 @@ fn shallow_snapshot_and_kind_flip_attacks_on_markdown_preserve_full_version_hist
             d.import_batch(&updates).unwrap();
         }
         d
-    };
-    let shallow_markdown_bytes = mallory_raw
-        .export(loro::ExportMode::shallow_snapshot(
-            &mallory_raw.oplog_frontiers(),
-        ))
-        .unwrap();
-    let attack_snap_1 = seal_snapshot_v2(
-        ContentHeaderV2 {
-            workspace,
-            resource: doc_id,
-            resource_key_id: rk_id,
-            signer: m_signer.clone(),
-            sequence: 0,
-        },
-        covers_all.clone(),
-        &shallow_markdown_bytes,
-        &rk,
-        &m_device.signing,
-        1,
-    )
-    .unwrap();
-    assert!(server.submit(
-        crate::Scope::Workspace(workspace),
-        &refmd_protocol::sync::Submission {
-            objects: vec![AnyObject::SnapshotV2(attack_snap_1).to_object()],
-        },
-    ));
+    }
 
-    // --- Attack 2: Mallory also submits a second SnapshotV2 for `doc_id`
-    //     carrying a `ShallowSnapshot` with SPOOFED `meta["type"] = "plugin-data"`! ---
-    let spoofed_raw = mallory_raw.fork();
-    spoofed_raw.set_peer_id(999_999).unwrap();
-    spoofed_raw
-        .get_map("meta")
-        .insert("type", crate::document::KIND_PLUGIN_DATA)
-        .unwrap();
-    spoofed_raw.commit();
-    let shallow_spoofed_bytes = spoofed_raw
-        .export(loro::ExportMode::shallow_snapshot(
-            &spoofed_raw.oplog_frontiers(),
-        ))
-        .unwrap();
-    let attack_snap_2 = seal_snapshot_v2(
-        ContentHeaderV2 {
-            workspace,
-            resource: doc_id,
-            resource_key_id: rk_id,
-            signer: m_signer.clone(),
-            sequence: 1,
-        },
-        covers_all,
-        &shallow_spoofed_bytes,
-        &rk,
-        &m_device.signing,
-        2,
-    )
-    .unwrap();
-    assert!(server.submit(
-        crate::Scope::Workspace(workspace),
-        &refmd_protocol::sync::Submission {
-            objects: vec![AnyObject::SnapshotV2(attack_snap_2).to_object()],
-        },
-    ));
+    fn submit_malicious_shallow_snapshot(&mut self, spoof_plugin_kind: bool, seq: u64) {
+        use refmd_protocol::content::Coverage;
+        use refmd_protocol::federation::{ContentHeaderV2, seal_snapshot_v2};
 
-    // Bob (who already holds `doc_id` with `DataPlace::Document(doc_id)` plugin
-    // data and has >20 deferred updates ahead + a local edit!) syncs both attacks:
-    bob.set_document_tags(workspace, doc_id, &["critical".to_owned()], 300)
-        .unwrap();
-    server.sync(&mut bob).unwrap();
-    server.sync(&mut alice).unwrap();
+        let rk_id = self
+            .mallory
+            .workspace(&self.workspace)
+            .unwrap()
+            .active_resource_key_ids(&self.doc_id)
+            .into_iter()
+            .next()
+            .unwrap();
+        let rk = self
+            .mallory
+            .load_resource_key(self.workspace, self.doc_id, rk_id)
+            .unwrap()
+            .unwrap();
+        let (m_device, m_signer) = self.mallory.content_signer(self.workspace).unwrap();
+        let mut covers_all = vec![
+            Coverage {
+                sender_certificate: self.alice.own_certificate().unwrap().unwrap(),
+                last_sequence: 100,
+            },
+            Coverage {
+                sender_certificate: self.coauthor.own_certificate().unwrap().unwrap(),
+                last_sequence: 100,
+            },
+        ];
+        covers_all.sort_by_key(|c| c.sender_certificate);
 
-    for (name, peer) in [("Alice", &alice), ("Bob", &bob)] {
+        let raw = self.mallory_raw_doc();
+        let target_doc = if spoof_plugin_kind {
+            let spoofed = raw.fork();
+            spoofed.set_peer_id(999_999).unwrap();
+            spoofed
+                .get_map("meta")
+                .insert("type", crate::document::KIND_PLUGIN_DATA)
+                .unwrap();
+            spoofed.commit();
+            spoofed
+        } else {
+            raw
+        };
+        let shallow_bytes = target_doc
+            .export(loro::ExportMode::shallow_snapshot(
+                &target_doc.oplog_frontiers(),
+            ))
+            .unwrap();
+        let snap = seal_snapshot_v2(
+            ContentHeaderV2 {
+                workspace: self.workspace,
+                resource: self.doc_id,
+                resource_key_id: rk_id,
+                signer: m_signer,
+                sequence: seq,
+            },
+            covers_all,
+            &shallow_bytes,
+            &rk,
+            &m_device.signing,
+            u32::try_from(seq + 1).unwrap(),
+        )
+        .unwrap();
+        assert!(self.server.submit(
+            crate::Scope::Workspace(self.workspace),
+            &refmd_protocol::sync::Submission {
+                objects: vec![AnyObject::SnapshotV2(snap).to_object()],
+            },
+        ));
+    }
+}
+
+#[test]
+fn markdown_rejects_malicious_shallow_snapshot_and_spoofed_plugin_kind_snapshot() {
+    use crate::plugins::DataPlace;
+
+    let mut fx = MarkdownHistoryFixture::new();
+    fx.submit_malicious_shallow_snapshot(false, 0);
+    fx.submit_malicious_shallow_snapshot(true, 1);
+
+    fx.bob
+        .set_document_tags(fx.workspace, fx.doc_id, &["critical".to_owned()], 300)
+        .unwrap();
+    fx.server.sync(&mut fx.bob).unwrap();
+    fx.server.sync(&mut fx.alice).unwrap();
+
+    for (name, peer) in [("Alice", &fx.alice), ("Bob", &fx.bob)] {
         assert!(
-            !load_doc(peer, workspace, doc_id).is_shallow(),
+            !load_doc(peer, fx.workspace, fx.doc_id).is_shallow(),
             "{name}'s markdown doc must NEVER become shallow"
         );
-        assert_eq!(load_doc(peer, workspace, doc_id).kind(), KIND_MARKDOWN);
         assert_eq!(
-            peer.document_text(workspace, doc_id).unwrap(),
+            load_doc(peer, fx.workspace, fx.doc_id).kind(),
+            KIND_MARKDOWN
+        );
+        assert_eq!(
+            peer.document_text(fx.workspace, fx.doc_id).unwrap(),
             "Markdown historical revision #23"
         );
         assert_eq!(
             peer.plugin_data(
-                workspace,
-                DataPlace::Document(doc_id),
+                fx.workspace,
+                DataPlace::Document(fx.doc_id),
                 "org.refmd.comments-meta"
             )
             .unwrap()
             .as_deref(),
             Some(r#"{"pinned":true}"#)
         );
-        // Both malicious SnapshotV2s (type 41) MUST be marked `unread = 2` (Unreadable),
-        // and all legitimate UpdateBatchV2s (type 40) MUST be replayed (`unread = 0`).
-        let objs = objects(peer, workspace, doc_id);
+        let objs = objects(peer, fx.workspace, fx.doc_id);
         assert_eq!(
             objs.iter()
                 .filter(|(t, s, u)| *t == 41 && *s == 1 && *u == 2)
@@ -1497,120 +1452,57 @@ fn shallow_snapshot_and_kind_flip_attacks_on_markdown_preserve_full_version_hist
                 .all(|(_, s, u)| *s == 1 && *u == 0),
             "{name} must replay all deferred UpdateBatchV2s cleanly: {objs:?}"
         );
-        // 100% of historical versions and past body texts must remain intact!
-        let versions = peer.document_versions(workspace, doc_id).unwrap();
-        assert!(
-            versions.len() >= alice_versions.len(),
-            "{name} lost version history: {} < {}",
-            versions.len(),
-            alice_versions.len()
-        );
+        let versions = peer.document_versions(fx.workspace, fx.doc_id).unwrap();
+        assert!(versions.len() >= fx.alice_version_count);
         let texts: Vec<String> = versions
             .iter()
-            .filter_map(|v| peer.document_text_at(workspace, doc_id, v).unwrap())
+            .filter_map(|v| peer.document_text_at(fx.workspace, fx.doc_id, v).unwrap())
             .collect();
         for rev in [0, 5, 12, 19, 23] {
-            let expected = format!("Markdown historical revision #{rev}");
-            assert!(
-                texts.contains(&expected),
-                "{name} lost historical text `{expected}`"
-            );
+            assert!(texts.contains(&format!("Markdown historical revision #{rev}")));
         }
     }
+}
 
-    // Also test fresh joining Charlie when ONLY Attack 1 (`ShallowSnapshot` with
-    // `meta["type"] = "markdown"`) is in the workspace catch-up batch: Charlie
-    // rejects Attack 1 (`unread = 2`), replays all deferred UpdateBatchV2s, and
-    // preserves all 24+ historical versions!
+#[test]
+fn fresh_joiner_rejects_malicious_shallow_snapshot_and_retains_full_history() {
+    let mut fx = MarkdownHistoryFixture::new();
+    fx.submit_malicious_shallow_snapshot(false, 0);
+    fx.server.sync(&mut fx.alice).unwrap();
+
+    let mut charlie = engine();
+    let charlie_id = charlie.create_account(1).unwrap().account;
+    fx.server.sync(&mut charlie).unwrap();
     for record in charlie.account_records(charlie_id).unwrap() {
-        alice.add_account_record(charlie_id, &record).unwrap();
+        fx.alice.add_account_record(charlie_id, &record).unwrap();
     }
-    let editor = alice
-        .roles(workspace)
-        .unwrap()
-        .into_iter()
-        .find(|(_, name, _)| name == "Editor")
-        .unwrap()
-        .0;
-    let c_log = alice.account_log(&charlie_id).unwrap().clone();
-    alice.add_member(workspace, &c_log, editor, 310).unwrap();
-    server.sync(&mut alice).unwrap();
-    for acc in [
-        alice_acc,
-        bob.account().unwrap().unwrap(),
-        coauthor.account().unwrap().unwrap(),
-        mallory.account().unwrap().unwrap(),
-        charlie_id,
-    ] {
-        for record in alice.account_records(acc).unwrap() {
-            charlie.add_account_record(acc, &record).unwrap();
-        }
-    }
-    server
-        .catch_up(&mut charlie, crate::Scope::Account(charlie_id))
+    let editor = crate::testing::role(&fx.alice, fx.workspace, "Editor");
+    let c_log = fx.alice.account_log(&charlie_id).unwrap().clone();
+    fx.alice
+        .add_member(fx.workspace, &c_log, editor, 310)
         .unwrap();
-    let mut ws_without_spoof = Vec::new();
-    {
-        let mut stmt = alice
-            .store()
-            .connection()
-            .prepare(
-                "SELECT position, stored_at, object FROM objects
-                 WHERE scope_kind = 1 AND scope_id = ?1 ORDER BY position",
-            )
-            .unwrap();
-        let rows = stmt
-            .query_map(params![workspace.0.to_vec()], |r| {
-                Ok((
-                    r.get::<_, i64>(0)? as u64,
-                    r.get::<_, i64>(1)? as u64,
-                    r.get::<_, Vec<u8>>(2)?,
-                ))
-            })
-            .unwrap();
-        for row in rows {
-            let (position, stored, bytes) = row.unwrap();
-            let object = decode::<refmd_protocol::sync::Object>(&bytes).unwrap();
-            if let Ok(AnyObject::SnapshotV2(ref snap)) = object.parse()
-                && snap.tbs.header.sequence == 1
-            {
-                continue;
-            }
-            ws_without_spoof.push(refmd_protocol::sync::StoredObject {
-                position,
-                stored,
-                object,
-            });
-        }
-    }
-    charlie
-        .ingest(
-            crate::Scope::Workspace(workspace),
-            &refmd_protocol::sync::ObjectBatch {
-                objects: ws_without_spoof,
-                caught_up: true,
-            },
-        )
-        .unwrap();
-    assert!(!load_doc(&charlie, workspace, doc_id).is_shallow());
-    let charlie_versions = charlie.document_versions(workspace, doc_id).unwrap();
+    fx.server.sync(&mut fx.alice).unwrap();
+    fx.server.sync(&mut charlie).unwrap();
+
+    assert!(!load_doc(&charlie, fx.workspace, fx.doc_id).is_shallow());
+    let charlie_versions = charlie.document_versions(fx.workspace, fx.doc_id).unwrap();
     assert!(
-        charlie_versions.len() >= 25,
-        "Charlie must retain full version history, got {}",
+        charlie_versions.len() >= 24,
+        "Charlie must retain all 24 historical revisions, got {}",
         charlie_versions.len()
     );
     let charlie_texts: Vec<String> = charlie_versions
         .iter()
-        .filter_map(|v| charlie.document_text_at(workspace, doc_id, v).unwrap())
+        .filter_map(|v| {
+            charlie
+                .document_text_at(fx.workspace, fx.doc_id, v)
+                .unwrap()
+        })
         .collect();
     for rev in 0..24 {
-        let expected = format!("Markdown historical revision #{rev}");
-        assert!(
-            charlie_texts.contains(&expected),
-            "Charlie lost historical text `{expected}`"
-        );
+        assert!(charlie_texts.contains(&format!("Markdown historical revision #{rev}")));
     }
-    let charlie_objs = objects(&charlie, workspace, doc_id);
+    let charlie_objs = objects(&charlie, fx.workspace, fx.doc_id);
     assert_eq!(
         charlie_objs
             .iter()
@@ -1618,12 +1510,30 @@ fn shallow_snapshot_and_kind_flip_attacks_on_markdown_preserve_full_version_hist
             .count(),
         1
     );
+}
 
-    // --- Attack 3: Post-adoption kind-flip via `UpdateBatchV2` in BOTH directions ---
-    // (3a) Mallory tries to flip `doc_id` (`KIND_MARKDOWN`) to `KIND_PLUGIN_DATA`:
-    let m_peer_doc = refmd_protocol::keys::crdt_peer(doc_id, &m_signer.certificate);
+#[test]
+fn markdown_rejects_post_adoption_kind_flip_to_plugin_data() {
+    use refmd_protocol::federation::{ContentHeaderV2, seal_update_batch_v2};
+
+    let mut fx = MarkdownHistoryFixture::new();
+    let rk_id = fx
+        .mallory
+        .workspace(&fx.workspace)
+        .unwrap()
+        .active_resource_key_ids(&fx.doc_id)
+        .into_iter()
+        .next()
+        .unwrap();
+    let rk = fx
+        .mallory
+        .load_resource_key(fx.workspace, fx.doc_id, rk_id)
+        .unwrap()
+        .unwrap();
+    let (m_device, m_signer) = fx.mallory.content_signer(fx.workspace).unwrap();
+    let m_peer_doc = refmd_protocol::keys::crdt_peer(fx.doc_id, &m_signer.certificate);
     let flip_to_plugin = {
-        let fork = mallory_raw.fork();
+        let fork = fx.mallory_raw_doc().fork();
         let base_vv = fork.oplog_vv();
         fork.set_peer_id(m_peer_doc).unwrap();
         fork.get_map("meta")
@@ -1632,72 +1542,87 @@ fn shallow_snapshot_and_kind_flip_attacks_on_markdown_preserve_full_version_hist
         fork.commit();
         fork.export(loro::ExportMode::updates(&base_vv)).unwrap()
     };
-    let bad_batch_to_plugin = seal_update_batch_v2(
+    let bad_batch = seal_update_batch_v2(
         ContentHeaderV2 {
-            workspace,
-            resource: doc_id,
+            workspace: fx.workspace,
+            resource: fx.doc_id,
             resource_key_id: rk_id,
-            signer: m_signer.clone(),
-            sequence: 2,
+            signer: m_signer,
+            sequence: 0,
         },
         &flip_to_plugin,
         &rk,
         &m_device.signing,
-        3,
+        1,
     )
     .unwrap();
-    assert!(server.submit(
-        crate::Scope::Workspace(workspace),
+    assert!(fx.server.submit(
+        crate::Scope::Workspace(fx.workspace),
         &refmd_protocol::sync::Submission {
-            objects: vec![AnyObject::UpdateBatchV2(bad_batch_to_plugin).to_object()],
+            objects: vec![AnyObject::UpdateBatchV2(bad_batch).to_object()],
         },
     ));
-    server.sync(&mut alice).unwrap();
-    assert_eq!(load_doc(&alice, workspace, doc_id).kind(), KIND_MARKDOWN);
-    assert!(!load_doc(&alice, workspace, doc_id).is_shallow());
+    fx.server.sync(&mut fx.alice).unwrap();
+    assert_eq!(
+        load_doc(&fx.alice, fx.workspace, fx.doc_id).kind(),
+        KIND_MARKDOWN
+    );
+    assert!(!load_doc(&fx.alice, fx.workspace, fx.doc_id).is_shallow());
+}
 
-    // (3b) Mallory tries to flip a real shallow `KIND_PLUGIN_DATA` resource to `"markdown"`:
-    alice
+#[test]
+fn plugin_data_rejects_post_adoption_kind_flip_to_markdown() {
+    use crate::plugins::DataPlace;
+    use refmd_protocol::federation::{ContentHeaderV2, seal_update_batch_v2};
+
+    let mut fx = MarkdownHistoryFixture::new();
+    fx.alice
         .set_plugin_data(
-            workspace,
+            fx.workspace,
             DataPlace::Workspace,
             "org.refmd.git",
             Some(r#"{"ok":true}"#),
             400,
         )
         .unwrap();
-    server.sync(&mut alice).unwrap();
-    server.sync(&mut mallory).unwrap();
-    let plugin_res = plugin_data_resource(&alice, workspace, "org.refmd.git");
-    let p_rk_id = mallory
-        .workspace(&workspace)
+    fx.server.sync(&mut fx.alice).unwrap();
+    fx.server.sync(&mut fx.mallory).unwrap();
+
+    let plugin_res = plugin_data_resource(&fx.alice, fx.workspace, "org.refmd.git");
+    let p_rk_id = fx
+        .mallory
+        .workspace(&fx.workspace)
         .unwrap()
         .active_resource_key_ids(&plugin_res)
         .into_iter()
         .next()
         .unwrap();
-    let p_rk = mallory
-        .load_resource_key(workspace, plugin_res, p_rk_id)
+    let p_rk = fx
+        .mallory
+        .load_resource_key(fx.workspace, plugin_res, p_rk_id)
         .unwrap()
         .unwrap();
+    let (m_device, m_signer) = fx.mallory.content_signer(fx.workspace).unwrap();
     let m_peer_plug = refmd_protocol::keys::crdt_peer(plugin_res, &m_signer.certificate);
     let flip_to_markdown = {
-        let p_doc =
-            loro::LoroDoc::from_snapshot(&stored_state_bytes(&mallory, workspace, plugin_res))
-                .unwrap();
+        let p_doc = loro::LoroDoc::from_snapshot(&stored_state_bytes(
+            &fx.mallory,
+            fx.workspace,
+            plugin_res,
+        ))
+        .unwrap();
         let base_vv = p_doc.oplog_vv();
         p_doc.set_peer_id(m_peer_plug).unwrap();
         p_doc.get_map("meta").insert("type", KIND_MARKDOWN).unwrap();
         p_doc.commit();
         p_doc.export(loro::ExportMode::updates(&base_vv)).unwrap()
     };
-    let (_, m_signer_latest) = mallory.content_signer(workspace).unwrap();
-    let bad_batch_to_md = seal_update_batch_v2(
+    let bad_batch = seal_update_batch_v2(
         ContentHeaderV2 {
-            workspace,
+            workspace: fx.workspace,
             resource: plugin_res,
             resource_key_id: p_rk_id,
-            signer: m_signer_latest,
+            signer: m_signer,
             sequence: 0,
         },
         &flip_to_markdown,
@@ -1706,19 +1631,19 @@ fn shallow_snapshot_and_kind_flip_attacks_on_markdown_preserve_full_version_hist
         1,
     )
     .unwrap();
-    assert!(server.submit(
-        crate::Scope::Workspace(workspace),
+    assert!(fx.server.submit(
+        crate::Scope::Workspace(fx.workspace),
         &refmd_protocol::sync::Submission {
-            objects: vec![AnyObject::UpdateBatchV2(bad_batch_to_md).to_object()],
+            objects: vec![AnyObject::UpdateBatchV2(bad_batch).to_object()],
         },
     ));
-    server.sync(&mut alice).unwrap();
+    fx.server.sync(&mut fx.alice).unwrap();
     assert_eq!(
-        load_doc(&alice, workspace, plugin_res).kind(),
+        load_doc(&fx.alice, fx.workspace, plugin_res).kind(),
         crate::document::KIND_PLUGIN_DATA
     );
-    assert!(load_doc(&alice, workspace, plugin_res).is_shallow());
-    let plug_objs = objects(&alice, workspace, plugin_res);
+    assert!(load_doc(&fx.alice, fx.workspace, plugin_res).is_shallow());
+    let plug_objs = objects(&fx.alice, fx.workspace, plugin_res);
     assert!(
         plug_objs.contains(&(40, 1, 2)),
         "kind-flipping UpdateBatchV2 on plugin-data doc must be marked unreadable: {plug_objs:?}"

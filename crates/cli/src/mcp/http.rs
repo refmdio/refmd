@@ -789,11 +789,17 @@ fn handle_connection(
 
 fn read_http_request(stream: &TcpStream) -> Result<HttpRequest, (u16, &'static str)> {
     let mut reader = BufReader::new(stream);
+    read_http_request_from(&mut reader)
+}
+
+fn read_http_request_from<R: BufRead + Read>(
+    reader: &mut R,
+) -> Result<HttpRequest, (u16, &'static str)> {
     let mut total_header_bytes = 0usize;
 
     let mut request_line = String::new();
-    let n = read_line_capped(&mut reader, &mut request_line, MAX_HEADER_BYTES)
-        .map_err(|_| (400, "failed to read request line"))?;
+    let n = read_line_capped(reader, &mut request_line, MAX_HEADER_BYTES)
+        .map_err(|_| (431, "request headers too large"))?;
     if n == 0 {
         return Err((400, "empty request"));
     }
@@ -813,7 +819,7 @@ fn read_http_request(stream: &TcpStream) -> Result<HttpRequest, (u16, &'static s
     loop {
         let mut line = String::new();
         let read = read_line_capped(
-            &mut reader,
+            reader,
             &mut line,
             MAX_HEADER_BYTES.saturating_sub(total_header_bytes),
         )
@@ -829,7 +835,17 @@ fn read_http_request(stream: &TcpStream) -> Result<HttpRequest, (u16, &'static s
         let Some((name, value)) = trimmed.split_once(':') else {
             return Err((400, "malformed HTTP header"));
         };
-        headers.insert(name.trim().to_ascii_lowercase(), value.trim().to_owned());
+        let key = name.trim().to_ascii_lowercase();
+        if key == "content-length" && headers.contains_key("content-length") {
+            return Err((400, "duplicate Content-Length header"));
+        }
+        headers.insert(key, value.trim().to_owned());
+    }
+
+    let has_te = headers.contains_key("transfer-encoding");
+    let has_cl = headers.contains_key("content-length");
+    if has_te && has_cl {
+        return Err((400, "conflicting Transfer-Encoding and Content-Length"));
     }
 
     let is_chunked = headers
@@ -837,7 +853,7 @@ fn read_http_request(stream: &TcpStream) -> Result<HttpRequest, (u16, &'static s
         .is_some_and(|v| v.to_ascii_lowercase().contains("chunked"));
 
     let body = if is_chunked {
-        read_chunked_body(&mut reader)?
+        read_chunked_body(reader)?
     } else if let Some(raw_len) = headers.get("content-length") {
         let len: usize = raw_len
             .parse()
@@ -863,11 +879,7 @@ fn read_http_request(stream: &TcpStream) -> Result<HttpRequest, (u16, &'static s
     })
 }
 
-fn read_line_capped(
-    reader: &mut BufReader<&TcpStream>,
-    out: &mut String,
-    cap: usize,
-) -> Result<usize, ()> {
+fn read_line_capped<R: BufRead>(reader: &mut R, out: &mut String, cap: usize) -> Result<usize, ()> {
     let mut total = 0usize;
     loop {
         let buf = reader.fill_buf().map_err(|_| ())?;
@@ -895,7 +907,7 @@ fn read_line_capped(
     }
 }
 
-fn read_chunked_body(reader: &mut BufReader<&TcpStream>) -> Result<Vec<u8>, (u16, &'static str)> {
+fn read_chunked_body<R: BufRead + Read>(reader: &mut R) -> Result<Vec<u8>, (u16, &'static str)> {
     let mut body = Vec::new();
     loop {
         let mut size_line = String::new();
@@ -1222,5 +1234,170 @@ mod tests {
         .err()
         .expect("should refuse --no-auth with --public-url");
         assert!(err.message.contains("--no-auth"));
+    }
+
+    #[rstest::rstest]
+    #[case::header_cap_minus_1(MAX_HEADER_BYTES - 1, Ok(()))]
+    #[case::header_cap_exact(MAX_HEADER_BYTES, Ok(()))]
+    #[case::header_cap_plus_1(MAX_HEADER_BYTES + 1, Err(431))]
+    fn http_header_size_cap_bva(#[case] total_bytes: usize, #[case] expected: Result<(), u16>) {
+        let prefix = "GET /mcp HTTP/1.1\r\nX-Pad: ";
+        let suffix = "\r\n\r\n";
+        let pad_len = total_bytes - prefix.len() - suffix.len();
+        let raw = format!("{prefix}{}{suffix}", "a".repeat(pad_len));
+        assert_eq!(raw.len(), total_bytes);
+        let mut cursor = std::io::Cursor::new(raw.as_bytes());
+        let res = read_http_request_from(&mut cursor);
+        match expected {
+            Ok(()) => assert!(
+                res.is_ok(),
+                "expected Ok for {total_bytes}B: {:?}",
+                res.err()
+            ),
+            Err(code) => assert_eq!(res.err().map(|(s, _)| s), Some(code)),
+        }
+    }
+
+    #[rstest::rstest]
+    #[case::body_over_max(
+        format!("POST /mcp HTTP/1.1\r\nContent-Length: {}\r\n\r\n", MAX_BODY_BYTES + 1),
+        413
+    )]
+    #[case::negative_content_length(
+        "POST /mcp HTTP/1.1\r\nContent-Length: -1\r\n\r\n".to_owned(),
+        400
+    )]
+    #[case::non_numeric_content_length(
+        "POST /mcp HTTP/1.1\r\nContent-Length: abc\r\n\r\n".to_owned(),
+        400
+    )]
+    #[case::duplicate_content_length(
+        "POST /mcp HTTP/1.1\r\nContent-Length: 2\r\nContent-Length: 4\r\n\r\nhi".to_owned(),
+        400
+    )]
+    #[case::te_and_cl_smuggling(
+        "POST /mcp HTTP/1.1\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\n0\r\n\r\n".to_owned(),
+        400
+    )]
+    #[case::truncated_body(
+        "POST /mcp HTTP/1.1\r\nContent-Length: 10\r\n\r\nshort".to_owned(),
+        400
+    )]
+    fn http_request_framing_and_smuggling_bva(#[case] raw: String, #[case] expected_status: u16) {
+        let mut cursor = std::io::Cursor::new(raw.as_bytes());
+        let err = read_http_request_from(&mut cursor)
+            .err()
+            .expect("must reject malformed/smuggled request");
+        assert_eq!(err.0, expected_status);
+    }
+
+    #[test]
+    fn http_session_table_capacity_64_eviction_and_idle_ttl_bva() {
+        let mut rpc = MockRpc;
+        let resolved = ResolvedConfig {
+            local_addr: "127.0.0.1:8787".parse().unwrap(),
+            issuer: "http://127.0.0.1:8787".into(),
+            operator_secret: None,
+            generated_secret: false,
+            allowed_origins: BTreeSet::new(),
+            scope_summary: "test".into(),
+        };
+        let mut router = HttpRouter::new(&mut rpc, resolved);
+        let init_body = br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#.to_vec();
+
+        // Fill table to exact MAX_SESSIONS (64).
+        let mut sids = Vec::new();
+        for _ in 0..MAX_SESSIONS {
+            let resp = router.route(HttpRequest {
+                method: "POST".into(),
+                path: "/mcp".into(),
+                query: String::new(),
+                headers: BTreeMap::new(),
+                body: init_body.clone(),
+            });
+            assert_eq!(resp.status, 200);
+            let sid = resp
+                .headers
+                .iter()
+                .find(|(k, _)| *k == "MCP-Session-Id")
+                .unwrap()
+                .1
+                .clone();
+            sids.push(sid);
+        }
+        assert_eq!(router.sessions.len(), MAX_SESSIONS);
+
+        // Age session 0 so it is guaranteed oldest, then create 65th session -> evicts session 0.
+        router.sessions.get_mut(&sids[0]).unwrap().last_used =
+            Instant::now() - Duration::from_secs(60);
+        let resp65 = router.route(HttpRequest {
+            method: "POST".into(),
+            path: "/mcp".into(),
+            query: String::new(),
+            headers: BTreeMap::new(),
+            body: init_body,
+        });
+        assert_eq!(resp65.status, 200);
+        assert_eq!(router.sessions.len(), MAX_SESSIONS);
+        assert!(!router.sessions.contains_key(&sids[0]));
+
+        // Idle TTL boundary: ttl - 1s stays, ttl and ttl + 1s are pruned.
+        let now = Instant::now();
+        router.sessions.get_mut(&sids[1]).unwrap().last_used =
+            now - (SESSION_IDLE_TTL - Duration::from_secs(5));
+        router.sessions.get_mut(&sids[2]).unwrap().last_used = now - SESSION_IDLE_TTL;
+        router.sessions.get_mut(&sids[3]).unwrap().last_used =
+            now - (SESSION_IDLE_TTL + Duration::from_secs(1));
+        router.prune_sessions();
+        assert!(router.sessions.contains_key(&sids[1]));
+        assert!(!router.sessions.contains_key(&sids[2]));
+        assert!(!router.sessions.contains_key(&sids[3]));
+    }
+
+    #[rstest::rstest]
+    #[case::loopback_ipv4_allowed("http://127.0.0.1:8787", true)]
+    #[case::loopback_localhost_allowed("http://localhost:8787", true)]
+    #[case::evil_origin_rejected("https://evil.example", false)]
+    #[case::dns_rebinding_prefix_rejected("http://127.0.0.1.evil.example:8787", false)]
+    #[case::userinfo_spoof_rejected("http://localhost@evil.example:8787", false)]
+    #[case::null_origin_rejected("null", false)]
+    fn http_origin_dns_rebinding_bva(#[case] origin: &str, #[case] allowed: bool) {
+        let mut rpc = MockRpc;
+        let mut allowed_origins = BTreeSet::new();
+        allowed_origins.insert("http://127.0.0.1:8787".into());
+        allowed_origins.insert("http://localhost:8787".into());
+        let resolved = ResolvedConfig {
+            local_addr: "127.0.0.1:8787".parse().unwrap(),
+            issuer: "http://127.0.0.1:8787".into(),
+            operator_secret: None,
+            generated_secret: false,
+            allowed_origins,
+            scope_summary: "test".into(),
+        };
+        let mut router = HttpRouter::new(&mut rpc, resolved);
+        let mut headers = BTreeMap::new();
+        headers.insert("origin".into(), origin.into());
+        let resp = router.route(HttpRequest {
+            method: "OPTIONS".into(),
+            path: "/mcp".into(),
+            query: String::new(),
+            headers,
+            body: Vec::new(),
+        });
+        assert_eq!(resp.status == 204, allowed, "origin={origin:?}");
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig { cases: 256, ..Default::default() })]
+
+        #[test]
+        fn fuzz_http_request_parser_never_panics_and_bounds_memory(
+            raw in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..2048),
+        ) {
+            let mut cursor = std::io::Cursor::new(raw.as_slice());
+            if let Ok(req) = read_http_request_from(&mut cursor) {
+                proptest::prop_assert!(req.body.len() <= MAX_BODY_BYTES);
+            }
+        }
     }
 }

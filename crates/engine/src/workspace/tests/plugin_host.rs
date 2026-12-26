@@ -8,21 +8,17 @@ use serde_json::json;
 use super::{PluginScope, document_id, workspace_id};
 use crate::Engine;
 use crate::document::KIND_MARKDOWN;
-use crate::store::{DatabaseKey, Store};
-use crate::testing::LocalServer;
+use crate::testing::{LocalServer, engine, person};
 
-fn engine() -> (Engine, LocalServer) {
+fn synced_engine() -> (Engine, LocalServer) {
     let mut server = LocalServer::default();
-    let mut engine =
-        Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap()).unwrap();
-    engine.create_account(1).unwrap();
-    server.sync(&mut engine).unwrap();
+    let (engine, _) = person(&mut server);
     (engine, server)
 }
 
 #[test]
 fn plugins_read_and_change_only_what_the_user_lets_them() {
-    let (mut engine, mut server) = engine();
+    let (mut engine, mut server) = synced_engine();
     let granted = engine.create_workspace("Granted", 2).unwrap();
     let other = engine.create_workspace("Other", 2).unwrap();
     server.sync(&mut engine).unwrap();
@@ -240,7 +236,7 @@ fn plugins_read_and_change_only_what_the_user_lets_them() {
 /// document it was given.
 #[test]
 fn plugins_edit_their_own_documents_given_to_them() {
-    let (mut engine, mut server) = engine();
+    let (mut engine, mut server) = synced_engine();
     let workspace = engine.create_workspace("Notes", 2).unwrap();
     server.sync(&mut engine).unwrap();
     let journal = engine
@@ -335,7 +331,7 @@ fn plugins_edit_their_own_documents_given_to_them() {
 /// a workspace not given.
 #[test]
 fn plugins_use_their_own_documents_in_the_workspace_shown() {
-    let (mut engine, mut server) = engine();
+    let (mut engine, mut server) = synced_engine();
     let shown = engine.create_workspace("Shown", 2).unwrap();
     let other = engine.create_workspace("Other", 2).unwrap();
     server.sync(&mut engine).unwrap();
@@ -464,7 +460,7 @@ fn granted(workspace: crate::Id) -> PluginScope {
 /// and front matter.
 #[test]
 fn plugins_query_the_metadata_of_documents() {
-    let (mut engine, mut server) = engine();
+    let (mut engine, mut server) = synced_engine();
     let workspace = engine.create_workspace("Notes", 2).unwrap();
     server.sync(&mut engine).unwrap();
     let folder = engine
@@ -578,7 +574,7 @@ fn plugins_query_the_metadata_of_documents() {
 /// and deleted with documents:write only.
 #[test]
 fn plugins_search_and_organize_documents() {
-    let (mut engine, mut server) = engine();
+    let (mut engine, mut server) = synced_engine();
     let workspace = engine.create_workspace("Notes", 2).unwrap();
     let other = engine.create_workspace("Other", 2).unwrap();
     server.sync(&mut engine).unwrap();
@@ -729,7 +725,7 @@ fn plugins_search_and_organize_documents() {
 /// that refers to them, and read back.
 #[test]
 fn plugins_attach_and_read_files() {
-    let (mut engine, mut server) = engine();
+    let (mut engine, mut server) = synced_engine();
     let workspace = engine.create_workspace("Notes", 2).unwrap();
     server.sync(&mut engine).unwrap();
     let plan = engine
@@ -809,7 +805,7 @@ fn plugins_attach_and_read_files() {
 /// plugin may name.
 #[test]
 fn plugins_open_documents_at_positions() {
-    let (mut engine, mut server) = engine();
+    let (mut engine, mut server) = synced_engine();
     let workspace = engine.create_workspace("Notes", 2).unwrap();
     server.sync(&mut engine).unwrap();
     let plan = engine
@@ -860,12 +856,9 @@ fn plugins_open_documents_at_positions() {
 #[test]
 fn personal_plugins_and_export_permissions_are_enforced_by_role() {
     let mut server = LocalServer::default();
-    let mut alice =
-        Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap()).unwrap();
-    let mut bob =
-        Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap()).unwrap();
-    let mut carol =
-        Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap()).unwrap();
+    let mut alice = engine();
+    let mut bob = engine();
+    let mut carol = engine();
     alice.create_account(1).unwrap();
     let b = bob.create_account(1).unwrap().account;
     let c = carol.create_account(1).unwrap().account;

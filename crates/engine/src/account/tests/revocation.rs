@@ -1,13 +1,8 @@
 //! Tests of removing devices.
 
+use crate::Error;
 use crate::document::KIND_MARKDOWN;
-use crate::store::{DatabaseKey, Store};
-use crate::testing::LocalServer;
-use crate::{Engine, Error};
-
-fn engine() -> Engine {
-    Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap()).unwrap()
-}
+use crate::testing::{LocalServer, engine};
 
 #[test]
 fn removing_a_full_device_replaces_the_account_and_workspace_keys() {

@@ -641,12 +641,7 @@ mod hub {
 mod tests {
     use super::*;
     use crate::document::KIND_MARKDOWN;
-    use crate::store::{DatabaseKey, Store};
-    use crate::testing::LocalServer;
-
-    fn engine() -> Engine {
-        Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap()).unwrap()
-    }
+    use crate::testing::{LocalServer, engine};
 
     #[test]
     fn members_see_each_other_s_selection_after_their_edits() {

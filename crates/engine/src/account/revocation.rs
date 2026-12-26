@@ -361,5 +361,5 @@ fn store_secrets(
 }
 
 #[cfg(test)]
-#[path = "revocation_tests.rs"]
+#[path = "tests/revocation.rs"]
 mod tests;

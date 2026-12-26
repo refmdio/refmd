@@ -5,13 +5,8 @@ use refmd_protocol::authorization::ShareLevel;
 use crate::document::KIND_MARKDOWN;
 use crate::members::Intent;
 use crate::notifications::NotificationKind;
-use crate::store::{DatabaseKey, Store};
-use crate::testing::LocalServer;
+use crate::testing::{LocalServer, engine};
 use crate::{Engine, Id};
-
-fn engine() -> Engine {
-    Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap()).unwrap()
-}
 
 /// Alice's workspace "Team" with a document, a tag, a share link, and an
 /// audit seed, and a second workspace "Other"; Bob is a member of both.

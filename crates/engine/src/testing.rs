@@ -10,6 +10,119 @@ use refmd_protocol::wire::Id;
 
 use crate::{Changes, Engine, Error, Scope};
 
+/// Opens an [`Engine`] backed by a fresh in-memory [`crate::store::Store`] with
+/// a freshly generated database key.
+pub fn engine() -> Engine {
+    let key = crate::store::DatabaseKey::generate().unwrap();
+    Engine::open(crate::store::Store::open_in_memory(&key).unwrap()).unwrap()
+}
+
+/// Opens a fresh in-memory [`Engine`], creates an account on it at timestamp 1,
+/// and syncs it with `server`, returning `(engine, account_id)`.
+pub fn person(server: &mut LocalServer) -> (Engine, Id) {
+    let mut eng = engine();
+    let created = eng.create_account(1).unwrap();
+    server.sync(&mut eng).unwrap();
+    (eng, created.account)
+}
+
+/// Teaches `target` every account record from `source`'s account log.
+pub fn learn(target: &mut Engine, source: &Engine) {
+    let account = source.account().unwrap().unwrap();
+    for record in source.account_records(account).unwrap() {
+        target.add_account_record(account, &record).unwrap();
+    }
+}
+
+/// Returns the role ID matching `name` in `workspace`.
+pub fn role(engine: &Engine, workspace: Id, name: &str) -> Id {
+    engine
+        .roles(workspace)
+        .unwrap()
+        .into_iter()
+        .find(|(_, role_name, _)| role_name == name)
+        .unwrap()
+        .0
+}
+
+/// Runs the full device enrollment ceremony for `new_device` into `owner`'s
+/// account with the requested [`crate::enrollment::DeviceAccess`].
+pub fn enroll_device(
+    server: &mut LocalServer,
+    owner: &mut Engine,
+    new_device: &mut Engine,
+    name: &str,
+    access: crate::enrollment::DeviceAccess,
+    now: u64,
+) -> Result<(), Error> {
+    let account = owner.account()?.ok_or(Error::NoAccount)?;
+    new_device.prepare_device(account)?;
+    server.sync(new_device)?;
+    new_device.request_enrollment(name, now)?;
+    server.sync(new_device)?;
+    server.sync(owner)?;
+    owner.answer_enrollment_requests(now)?;
+    server.sync(owner)?;
+    server.sync(new_device)?;
+    let crate::enrollment::Enrolling::Compare { emoji } = new_device.enrollment_progress(now)?
+    else {
+        return Err(Error::Internal("missing enrollment answer"));
+    };
+    server.sync(new_device)?;
+    server.sync(owner)?;
+    let prompt = owner
+        .enrollment_prompts(now)?
+        .into_iter()
+        .find(|p| p.description == name)
+        .ok_or(Error::Internal("missing enrollment prompt"))?;
+    owner.approve_enrollment(prompt.request, &emoji, access, now + 1)?;
+    server.sync(owner)?;
+    server.sync(new_device)?;
+    if new_device.enrollment_progress(now + 2)? != crate::enrollment::Enrolling::Enrolled {
+        return Err(Error::Internal("device did not finish enrollment"));
+    }
+    server.sync(new_device)?;
+    Ok(())
+}
+
+/// Applies a deterministic byte-level mutation (bit flip, truncation, append,
+/// slice deletion, or overwrite) to `seed` for structure-aware fuzzing.
+pub fn mutate_blob(seed: &[u8], op: u8, pos: usize, extra: &[u8]) -> Vec<u8> {
+    let mut out = seed.to_vec();
+    if out.is_empty() {
+        out.extend_from_slice(extra);
+        return out;
+    }
+    let idx = pos % out.len();
+    match op % 5 {
+        0 => {
+            out[idx] ^= 1u8 << ((op >> 3) & 7);
+        }
+        1 => {
+            out.truncate(idx);
+        }
+        2 => {
+            if extra.is_empty() {
+                out.push(0xa5);
+            } else {
+                out.extend_from_slice(extra);
+            }
+        }
+        3 => {
+            let end = (idx + 1 + (extra.len() % 16)).min(out.len());
+            out.drain(idx..end);
+        }
+        _ => {
+            for (offset, &b) in extra.iter().enumerate() {
+                if idx + offset < out.len() {
+                    out[idx + offset] = b;
+                }
+            }
+        }
+    }
+    out
+}
+
 /// A server held in memory.
 #[derive(Default)]
 pub struct LocalServer {
@@ -542,13 +655,9 @@ fn log_records(stored: &[StoredObject]) -> Vec<refmd_protocol::account::AccountR
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::{DatabaseKey, Store};
 
     #[test]
     fn synchronizes_engines_through_the_local_server() {
-        let engine = || {
-            Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap()).unwrap()
-        };
         let mut server = LocalServer::default();
         let mut alice = engine();
         alice.create_account(1).unwrap();

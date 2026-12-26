@@ -2046,7 +2046,9 @@ impl Engine {
 
 // The tests use files; the web client is tested in tests/web.rs.
 #[cfg(all(test, not(target_arch = "wasm32")))]
-mod document_tests;
+#[path = "tests/document.rs"]
+mod tests;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
-mod document_fuzz_tests;
+#[path = "tests/fuzz.rs"]
+mod fuzz_tests;

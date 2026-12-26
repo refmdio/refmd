@@ -9,13 +9,8 @@ use refmd_protocol::sync::{AnyObject, Submission};
 use refmd_protocol::wire::{Hash, Id, KemPublicKey, SignaturePublicKey};
 
 use super::{DeviceAccess, Enrolling, EnrollmentPrompt};
-use crate::store::{DatabaseKey, Store};
-use crate::testing::LocalServer;
+use crate::testing::{LocalServer, engine};
 use crate::{Engine, Error, Scope};
-
-fn engine() -> Engine {
-    Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap()).unwrap()
-}
 
 /// A new device of `account` that has asked to join it.
 fn requesting(server: &mut LocalServer, account: Id, description: &str) -> Engine {

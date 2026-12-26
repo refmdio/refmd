@@ -560,9 +560,11 @@ fn store_record(connection: &Connection, record: &AccountRecord) -> rusqlite::Re
 }
 
 #[cfg(test)]
+#[path = "tests/ingest.rs"]
 mod ingest_tests;
 
 #[cfg(test)]
+#[path = "tests/integrity.rs"]
 mod integrity_tests;
 
 // The unit tests use files; the web client is tested in tests/web.rs.

@@ -673,5 +673,5 @@ impl Engine {
 }
 
 #[cfg(test)]
-#[path = "snapshots_tests.rs"]
+#[path = "tests/snapshots.rs"]
 mod tests;

@@ -924,12 +924,8 @@ fn refuses_to_expose_content_through_share_links() {
     assert_eq!(ok(&created)["share_link"], "view");
 }
 
-#[test]
-fn supports_tags_comments_attachments_history_trash_graph_prompts_and_subscriptions() {
-    let mut local = device();
-    let mut server = Server::new(&mut local, Access::default());
-
-    // Create a typed document and a regular markdown document.
+fn setup_plan_workspace(local: &mut Local) -> (String, String) {
+    let mut server = Server::new(local, Access::default());
     let created_base = one(
         &mut server,
         call(
@@ -953,8 +949,16 @@ fn supports_tags_comments_attachments_history_trash_graph_prompts_and_subscripti
         ),
     );
     let plan_uri = ok(&created_plan)["uri"].as_str().unwrap().to_owned();
+    let tracker_uri = ok(&created_base)["uri"].as_str().unwrap().to_owned();
+    (plan_uri, tracker_uri)
+}
 
-    // Subscribe to Plan and confirm edits emit notifications/resources/updated.
+#[test]
+fn mcp_resource_subscriptions_emit_update_notifications() {
+    let mut local = device();
+    let (plan_uri, _) = setup_plan_workspace(&mut local);
+    let mut server = Server::new(&mut local, Access::default());
+
     let sub = one(
         &mut server,
         modern(3, "resources/subscribe", json!({ "uri": plan_uri })),
@@ -983,8 +987,14 @@ fn supports_tags_comments_attachments_history_trash_graph_prompts_and_subscripti
         &mut server,
         modern(5, "resources/unsubscribe", json!({ "uri": plan_uri })),
     );
+}
 
-    // Tags.
+#[test]
+fn mcp_tags_and_workspace_tag_listing() {
+    let mut local = device();
+    let _ = setup_plan_workspace(&mut local);
+    let mut server = Server::new(&mut local, Access::default());
+
     let set_tags = one(
         &mut server,
         call(
@@ -999,8 +1009,14 @@ fn supports_tags_comments_attachments_history_trash_graph_prompts_and_subscripti
         call(7, "list_workspace_tags", json!({ "workspace": "Notes" })),
     );
     assert_eq!(ok(&ws_tags)["tags"].as_array().unwrap().len(), 2);
+}
 
-    // Comments.
+#[test]
+fn mcp_comments_and_thread_resolution() {
+    let mut local = device();
+    let _ = setup_plan_workspace(&mut local);
+    let mut server = Server::new(&mut local, Access::default());
+
     let posted = one(
         &mut server,
         call(
@@ -1019,8 +1035,14 @@ fn supports_tags_comments_attachments_history_trash_graph_prompts_and_subscripti
         ),
     );
     assert_eq!(ok(&resolved)["resolved"], true);
+}
 
-    // Attachments (add, list, get, delete).
+#[test]
+fn mcp_attachments_add_get_and_delete() {
+    let mut local = device();
+    let _ = setup_plan_workspace(&mut local);
+    let mut server = Server::new(&mut local, Access::default());
+
     let added = one(
         &mut server,
         call(
@@ -1052,8 +1074,14 @@ fn supports_tags_comments_attachments_history_trash_graph_prompts_and_subscripti
         ),
     );
     assert_eq!(ok(&del)["deleted"], true);
+}
 
-    // History (list, get_version_text, restore_version).
+#[test]
+fn mcp_history_versions_and_snapshots() {
+    let mut local = device();
+    let _ = setup_plan_workspace(&mut local);
+    let mut server = Server::new(&mut local, Access::default());
+
     let versions = one(
         &mut server,
         call(13, "list_versions", json!({ "document": "Notes/Plan" })),
@@ -1073,15 +1101,20 @@ fn supports_tags_comments_attachments_history_trash_graph_prompts_and_subscripti
         ),
     );
     assert!(ok(&snap)["text"].as_str().is_some());
+}
 
-    // Graph & backlinks.
+#[test]
+fn mcp_workspace_graph_and_trash_restore() {
+    let mut local = device();
+    let _ = setup_plan_workspace(&mut local);
+    let mut server = Server::new(&mut local, Access::default());
+
     let graph = one(
         &mut server,
         call(15, "get_workspace_graph", json!({ "workspace": "Notes" })),
     );
     assert_eq!(ok(&graph)["nodes"].as_array().unwrap().len(), 2);
 
-    // Trash & restore_from_trash.
     let _ = one(
         &mut server,
         call(
@@ -1100,8 +1133,25 @@ fn supports_tags_comments_attachments_history_trash_graph_prompts_and_subscripti
         call(18, "restore_from_trash", json!({ "item": trashed_uri })),
     );
     assert_eq!(ok(&restored)["restored"], true);
+}
 
-    // Prompts.
+#[test]
+fn mcp_prompts_list_and_get() {
+    let mut local = device();
+    let _ = setup_plan_workspace(&mut local);
+    let mut server = Server::new(&mut local, Access::default());
+    let _ = one(
+        &mut server,
+        call(
+            4,
+            "edit_document",
+            json!({
+                "document": "Notes/Plan",
+                "edits": [{ "old_text": "v1 body", "new_text": "v2 body" }]
+            }),
+        ),
+    );
+
     let prompts = one(&mut server, modern(19, "prompts/list", json!({})));
     assert_eq!(prompts["result"]["prompts"].as_array().unwrap().len(), 3);
     let prompt = one(

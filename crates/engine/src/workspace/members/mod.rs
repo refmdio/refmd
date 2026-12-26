@@ -422,5 +422,4 @@ impl Engine {
 }
 
 #[cfg(test)]
-#[path = "../members_tests.rs"]
-mod scenario_tests;
+mod tests;

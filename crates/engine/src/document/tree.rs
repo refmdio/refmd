@@ -170,8 +170,10 @@ impl Engine {
         for document in descendants.iter().rev() {
             self.queue_purge_tombstone(workspace, document.resource, created)?;
             self.queue_request(workspace, "purge", document.resource)?;
+            self.invalidate_hot_document(workspace, document.resource);
         }
         self.queue_purge_tombstone(workspace, resource, created)?;
+        self.invalidate_hot_document(workspace, resource);
         self.queue_request(workspace, "purge", resource)
     }
 
@@ -663,5 +665,5 @@ impl Engine {
 }
 
 #[cfg(test)]
-#[path = "tree_tests.rs"]
+#[path = "tests/tree.rs"]
 mod tests;

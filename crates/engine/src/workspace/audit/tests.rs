@@ -6,27 +6,8 @@ use refmd_protocol::sync::AnyObject;
 use super::{AuditAction, AuditActor, AuditItem};
 use crate::document::KIND_MARKDOWN;
 use crate::members::Intent;
-use crate::store::{DatabaseKey, Store};
-use crate::testing::LocalServer;
+use crate::testing::{LocalServer, person, role};
 use crate::{Engine, Id, Scope, outbox};
-
-fn person(server: &mut LocalServer) -> (Engine, Id) {
-    let mut engine =
-        Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap()).unwrap();
-    let created = engine.create_account(1).unwrap();
-    server.sync(&mut engine).unwrap();
-    (engine, created.account)
-}
-
-fn role(engine: &Engine, workspace: Id, name: &str) -> Id {
-    engine
-        .roles(workspace)
-        .unwrap()
-        .into_iter()
-        .find(|(_, role, _)| role == name)
-        .unwrap()
-        .0
-}
 
 /// Lets each engine maintain the audit key and syncs it, twice, so that
 /// keys recorded by one reach the others.
