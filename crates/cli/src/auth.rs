@@ -28,14 +28,21 @@ pub(crate) fn open_browser(url: &str, browser: &Browser) {
     }
 }
 
+fn sign_in_with(
+    context: &Context,
+    open_url: impl FnOnce(&str),
+) -> Result<refmd_engine::session::SignedIn, CliError> {
+    let server = context.server_to_sign_in()?;
+    let sign_in = SignIn::begin(context.options.clone(), server)?;
+    open_url(sign_in.url());
+    Ok(run_blocking(sign_in.finish())??)
+}
+
 fn sign_in(
     context: &Context,
     browser: &Browser,
 ) -> Result<refmd_engine::session::SignedIn, CliError> {
-    let server = context.server_to_sign_in()?;
-    let sign_in = SignIn::begin(context.options.clone(), server)?;
-    open_browser(sign_in.url(), browser);
-    Ok(run_blocking(sign_in.finish())??)
+    sign_in_with(context, |url| open_browser(url, browser))
 }
 
 /// How long the user has to approve this device on another device.
@@ -746,5 +753,165 @@ pub(crate) fn workspace_invite(
             report.warnings = warnings;
             Ok(report)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Read as _, Write as _};
+
+    use super::*;
+    use crate::commands::write;
+    use crate::testing::{empty_context, temp_context};
+
+    #[test]
+    fn emoji_names_wraps_indices_and_formats_seven_words() {
+        let names = emoji_names(&[0, 1, 63, 64, 65, 128, 255]);
+        let words: Vec<&str> = names.split(' ').collect();
+        assert_eq!(words.len(), 7);
+        assert!(!names.contains('_'));
+        // Index 64 wraps to 0.
+        assert_eq!(words[0], words[3]);
+        assert_eq!(words[1], words[4]);
+    }
+
+    #[test]
+    fn open_browser_no_browser_does_not_launch_os_browser() {
+        open_browser(
+            "https://refmd.example/oauth/authorize?state=test",
+            &Browser { no_browser: true },
+        );
+    }
+
+    #[test]
+    fn status_and_device_list_handle_empty_signed_in_and_missing_key() {
+        // Empty context -> "Not signed in".
+        let (_dir, empty) = empty_context();
+        let st_empty = status(&empty).unwrap();
+        assert_eq!(st_empty.text, "Not signed in");
+        assert_eq!(st_empty.json["profiles"], json!([]));
+
+        // Signed-in context -> shows default profile, workspace count, and this device.
+        let tc = temp_context();
+        let st = status(&tc.context).unwrap();
+        assert!(st.text.contains("(default)"));
+        assert!(st.text.contains("1 workspace(s)"));
+        assert_eq!(st.json["profiles"][0]["default"], true);
+        assert_eq!(st.json["profiles"][0]["workspaces"], 1);
+        assert_eq!(st.json["profiles"][0]["added"], true);
+
+        let devices = device_list(&tc.context).unwrap();
+        assert!(devices.text.contains("(this device)"));
+        let arr = devices.json.as_array().unwrap();
+        assert_eq!(arr.len(), 1);
+        assert_eq!(arr[0]["this_device"], true);
+        assert_eq!(arr[0]["full"], true);
+
+        // Missing database key surfaces as an error entry on status().
+        let server = refmd_engine::session::Server::parse(&tc.profile.server).unwrap();
+        let key_name = refmd_engine::session::Paths::key_name(&server, &tc.profile.account);
+        tc.context.options.keys.delete(&key_name).unwrap();
+        let st_missing = status(&tc.context).unwrap();
+        assert!(st_missing.json["profiles"][0]["error"].as_str().is_some());
+    }
+
+    #[test]
+    fn logout_refuses_unsent_changes_without_force_and_succeeds_with_force() {
+        let tc = temp_context();
+        // Queue an offline document change so the outbox is non-empty.
+        {
+            let offline = tc.context.open_offline(&tc.profile).unwrap();
+            write(&offline, "Notes/Unsent", "draft", false).unwrap();
+        }
+        let refused = logout(&tc.context, false).unwrap_err();
+        assert_eq!(refused.kind, ErrorKind::Usage);
+        assert!(refused.message.contains("not been sent"));
+
+        // With --force, logout succeeds and clears local profile.
+        let ok = logout(&tc.context, true).unwrap();
+        assert!(ok.text.contains("Signed out of"));
+        assert!(tc.context.options.paths.profiles().is_empty());
+    }
+
+    #[test]
+    fn account_and_workspace_invite_validation_errors() {
+        let tc = temp_context();
+
+        // account_sign_out_everywhere requires --yes.
+        assert_eq!(
+            account_sign_out_everywhere(&tc.context, false)
+                .unwrap_err()
+                .kind,
+            ErrorKind::Usage
+        );
+
+        // workspace_invite validates target syntax and workspace path.
+        assert_eq!(
+            workspace_invite(&tc.context, "Notes", "not-an-email-or-handle", "Editor")
+                .unwrap_err()
+                .kind,
+            ErrorKind::Usage
+        );
+        assert_eq!(
+            workspace_invite(&tc.context, "Notes/Doc", "alice@example.com", "Editor")
+                .unwrap_err()
+                .kind,
+            ErrorKind::Usage
+        );
+
+        // account_delete requires --yes and either --password or --code.
+        assert_eq!(
+            account_delete(&tc.context, false, Some("pw"), None, false)
+                .unwrap_err()
+                .kind,
+            ErrorKind::Usage
+        );
+        assert_eq!(
+            account_delete(&tc.context, false, None, None, true)
+                .unwrap_err()
+                .kind,
+            ErrorKind::Usage
+        );
+    }
+
+    #[test]
+    fn sign_in_loopback_validates_pkce_state_and_handles_access_denied() {
+        let (_dir, mut ctx) = empty_context();
+        ctx.server = Some("https://refmd.example".into());
+
+        // Drive the real local loopback listener started by `SignIn::begin`
+        // without launching any OS browser.
+        let err = match sign_in_with(&ctx, |auth_url| {
+            let parsed = url::Url::parse(auth_url).unwrap();
+            let params: std::collections::BTreeMap<String, String> = parsed
+                .query_pairs()
+                .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                .collect();
+            assert_eq!(
+                params.get("code_challenge_method").map(String::as_str),
+                Some("S256")
+            );
+            assert!(params.get("code_challenge").is_some_and(|c| c.len() >= 40));
+            let state = params.get("state").cloned().unwrap();
+            let redirect = url::Url::parse(params.get("redirect_uri").unwrap()).unwrap();
+            let host = redirect.host_str().unwrap().to_owned();
+            let port = redirect.port().unwrap();
+            let path = redirect.path().to_owned();
+
+            // Send an OAuth access_denied callback to the loopback listener on a worker thread.
+            std::thread::spawn(move || {
+                let mut stream = std::net::TcpStream::connect((host.as_str(), port)).unwrap();
+                let req = format!(
+                    "GET {path}?error=access_denied&state={state} HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: close\r\n\r\n"
+                );
+                stream.write_all(req.as_bytes()).unwrap();
+                let mut resp = String::new();
+                let _ = stream.read_to_string(&mut resp);
+            });
+        }) {
+            Ok(_) => panic!("expected OAuth access_denied failure"),
+            Err(err) => err,
+        };
+        assert_eq!(err.kind, ErrorKind::Failure);
     }
 }

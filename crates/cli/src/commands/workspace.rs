@@ -281,3 +281,144 @@ pub fn workspace_transfer_owner(
         }),
     ))
 }
+
+#[cfg(test)]
+mod tests {
+    use refmd_engine::testing::learn;
+
+    use super::*;
+    use crate::error::ErrorKind;
+    use crate::path::Segment;
+    use crate::testing::{device, second_account};
+
+    fn add_bob(
+        alice: &mut crate::testing::Local,
+        workspace_name: &str,
+    ) -> (crate::testing::Local, String) {
+        let (bob, bob_id) = second_account(&alice.server);
+        let ws = path::resolve_workspace(
+            &alice.lock().unwrap(),
+            &Segment::Title(workspace_name.into()),
+        )
+        .unwrap();
+        {
+            let mut a = alice.lock().unwrap();
+            let b = bob.lock().unwrap();
+            learn(&mut a, &b);
+            let editor = a
+                .roles(ws)
+                .unwrap()
+                .into_iter()
+                .find(|(_, name, _)| name == "Editor")
+                .unwrap()
+                .0;
+            a.add_member_by_address(ws, bob_id, "bob@example.com", editor, now())
+                .unwrap();
+        }
+        alice.sync().unwrap();
+        (bob, format!("@{}", id_text(&bob_id)))
+    }
+
+    #[test]
+    fn workspace_members_roles_promote_transfer_remove_leave_and_delete() {
+        let mut alice = device();
+        workspace_create(&alice, "Team").unwrap();
+        alice.sync().unwrap();
+
+        // Sole owner cannot leave.
+        let sole_leave = workspace_leave(&alice, "Team").unwrap_err();
+        assert_eq!(sole_leave.kind, ErrorKind::Usage);
+        assert!(sole_leave.message.contains("only owner"));
+
+        // Item path rejected across workspace commands.
+        assert_eq!(
+            workspace_delete(&alice, "Team/Doc").unwrap_err().kind,
+            ErrorKind::Usage
+        );
+        assert_eq!(
+            workspace_leave(&alice, "Team/Doc").unwrap_err().kind,
+            ErrorKind::Usage
+        );
+        assert_eq!(
+            workspace_members(&alice, "Team/Doc").unwrap_err().kind,
+            ErrorKind::Usage
+        );
+
+        let (mut bob, bob_ref) = add_bob(&mut alice, "Team");
+        bob.sync().unwrap();
+
+        // List members shows Alice (you) and Bob.
+        let members = workspace_members(&alice, "Team").unwrap();
+        assert_eq!(members.json.as_array().unwrap().len(), 2);
+        assert!(members.text.contains("(you)"));
+
+        // Change Bob's role case-insensitively; unknown role fails with NotFound.
+        let set_role = workspace_set_role(&alice, "Team", &bob_ref, "admin").unwrap();
+        assert_eq!(set_role.json["role"], "Admin");
+        alice.sync().unwrap();
+        assert_eq!(
+            workspace_set_role(&alice, "Team", &bob_ref, "NoSuchRole")
+                .unwrap_err()
+                .kind,
+            ErrorKind::NotFound
+        );
+        assert_eq!(
+            workspace_set_role(&alice, "Team/Doc", &bob_ref, "Admin")
+                .unwrap_err()
+                .kind,
+            ErrorKind::Usage
+        );
+
+        // Promote Bob to co-owner, then Alice can leave Team.
+        let promoted = workspace_promote_owner(&alice, "Team", &bob_ref).unwrap();
+        assert_eq!(promoted.json["role"], "Owner");
+        alice.sync().unwrap();
+        assert_eq!(
+            workspace_promote_owner(&alice, "Team/Doc", &bob_ref)
+                .unwrap_err()
+                .kind,
+            ErrorKind::Usage
+        );
+
+        let left = workspace_leave(&alice, "Team").unwrap();
+        assert_eq!(left.json["left"], true);
+        alice.sync().unwrap();
+
+        // In Notes: transfer ownership to Bob with explicit demote role, then remove/delete in another ws.
+        let (_bob2, bob2_ref) = add_bob(&mut alice, "Notes");
+        assert_eq!(
+            workspace_transfer_owner(&alice, "Notes", &bob2_ref, Some("NoSuchRole"))
+                .unwrap_err()
+                .kind,
+            ErrorKind::NotFound
+        );
+        assert_eq!(
+            workspace_transfer_owner(&alice, "Notes/Doc", &bob2_ref, None)
+                .unwrap_err()
+                .kind,
+            ErrorKind::Usage
+        );
+        let transferred =
+            workspace_transfer_owner(&alice, "Notes", &bob2_ref, Some("Editor")).unwrap();
+        assert_eq!(transferred.json["demoted_to"], "Editor");
+        alice.sync().unwrap();
+
+        // Create a third workspace, add a member, remove them, then delete the workspace.
+        workspace_create(&alice, "Temp").unwrap();
+        alice.sync().unwrap();
+        let (_bob3, bob3_ref) = add_bob(&mut alice, "Temp");
+        let removed = workspace_remove_member(&alice, "Temp", &bob3_ref).unwrap();
+        assert_eq!(removed.json["removed"], true);
+        assert_eq!(
+            workspace_remove_member(&alice, "Temp/Doc", &bob3_ref)
+                .unwrap_err()
+                .kind,
+            ErrorKind::Usage
+        );
+        alice.sync().unwrap();
+
+        let deleted = workspace_delete(&alice, "Temp").unwrap();
+        assert_eq!(deleted.json["deleted"], true);
+        alice.sync().unwrap();
+    }
+}

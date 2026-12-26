@@ -480,3 +480,381 @@ fn read_theme_manifest(bytes: &[u8]) -> Result<(String, String), CliError> {
 
     Ok((id, name))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error::ErrorKind;
+    use crate::testing::temp_context;
+
+    fn read_local() -> Read_ {
+        Read_ { sync: false }
+    }
+
+    fn change_offline() -> Change {
+        Change { offline: true }
+    }
+
+    fn build_zip(files: &[(&[&str], &[u8])]) -> Vec<u8> {
+        let owned: Vec<(String, Vec<u8>)> = files
+            .iter()
+            .map(|(path, data)| (path.join("/"), data.to_vec()))
+            .collect();
+        refmd_model::zip::write_stored(&owned).unwrap()
+    }
+
+    fn valid_manifest_json(extra_fonts: Value) -> Vec<u8> {
+        let mut obj = json!({
+            "id": "org.example.solar",
+            "name": "Solar",
+            "version": "1.0.0",
+            "names": 1,
+            "themes": [
+                { "name": "Solar Dark", "mode": "dark" },
+                { "name": "Solar Light", "mode": "light" }
+            ]
+        });
+        if !extra_fonts.is_null() {
+            obj["fonts"] = extra_fonts;
+        }
+        serde_json::to_vec(&obj).unwrap()
+    }
+
+    #[test]
+    fn config_list_get_set_and_unset_roundtrip() {
+        let tc = temp_context();
+
+        // Initially empty.
+        let empty = run_config(&tc.context, ConfigCommand::List { read: read_local() }).unwrap();
+        assert_eq!(empty.text, "No synchronized settings set.");
+        assert_eq!(empty.json, json!({}));
+
+        let missing = run_config(
+            &tc.context,
+            ConfigCommand::Get {
+                key: "language".into(),
+                read: read_local(),
+            },
+        )
+        .unwrap();
+        assert_eq!(missing.text, "");
+        assert_eq!(missing.json["value"], Value::Null);
+
+        // Set a key and verify Get + List.
+        let set = run_config(
+            &tc.context,
+            ConfigCommand::Set {
+                key: "language".into(),
+                value: "ja".into(),
+                change: change_offline(),
+            },
+        )
+        .unwrap();
+        assert_eq!(set.text, "Set language.");
+        assert_eq!(set.json["key"], "language");
+        assert_eq!(set.json["value"], "ja");
+
+        let got = run_config(
+            &tc.context,
+            ConfigCommand::Get {
+                key: "language".into(),
+                read: read_local(),
+            },
+        )
+        .unwrap();
+        assert_eq!(got.text, "ja");
+        assert_eq!(got.json["value"], "ja");
+
+        let listed = run_config(&tc.context, ConfigCommand::List { read: read_local() }).unwrap();
+        assert!(listed.text.contains("language = ja"));
+        assert_eq!(listed.json["language"], "ja");
+
+        // Unset clears the key.
+        let unset = run_config(
+            &tc.context,
+            ConfigCommand::Unset {
+                key: "language".into(),
+                change: change_offline(),
+            },
+        )
+        .unwrap();
+        assert_eq!(unset.text, "Cleared language.");
+        let after = run_config(
+            &tc.context,
+            ConfigCommand::Get {
+                key: "language".into(),
+                read: read_local(),
+            },
+        )
+        .unwrap();
+        assert_eq!(after.text, "");
+    }
+
+    #[test]
+    fn theme_install_list_use_and_remove_lifecycle() {
+        let tc = temp_context();
+        let tmp = tempfile::tempdir().unwrap();
+
+        // Default theme list before installing custom theme.
+        let initial = run_theme(&tc.context, ThemeCommand::List { read: read_local() }).unwrap();
+        assert!(initial.text.contains("* default (Default)"));
+        assert_eq!(initial.json["active"], "default");
+        assert_eq!(initial.json["mode"], "system");
+        assert_eq!(initial.json["custom"], Value::Null);
+
+        // Build a valid .refmd-theme zip with style.css and an OpenType font header ("OTTO").
+        let font_bytes = b"OTTO\x00\x01\x00\x00\x00\x00\x00\x00";
+        let zip = build_zip(&[
+            (
+                &["theme.json"],
+                &valid_manifest_json(json!([{ "file": "mono.otf" }])),
+            ),
+            (&["style.css"], b"body { color: #111; }"),
+            (&["fonts", "mono.otf"], font_bytes),
+        ]);
+        let pkg_path = tmp.path().join("solar.refmd-theme");
+        std::fs::write(&pkg_path, &zip).unwrap();
+
+        // Install without --use.
+        let installed = run_theme(
+            &tc.context,
+            ThemeCommand::Install {
+                path: pkg_path.clone(),
+                use_now: false,
+                mode: None,
+                change: change_offline(),
+            },
+        )
+        .unwrap();
+        assert!(
+            installed
+                .text
+                .contains("Run `refmd theme use org.example.solar`")
+        );
+        assert_eq!(installed.json["id"], "org.example.solar");
+        assert_eq!(installed.json["applied"], false);
+
+        // Config list summarizes theme_package as <N bytes>.
+        let cfg_list = run_config(&tc.context, ConfigCommand::List { read: read_local() }).unwrap();
+        assert!(cfg_list.text.contains("theme_package = <"));
+        assert_eq!(cfg_list.json["theme_package"]["bytes"], zip.len());
+
+        // Install with --use and --mode dark.
+        let applied = run_theme(
+            &tc.context,
+            ThemeCommand::Install {
+                path: pkg_path,
+                use_now: true,
+                mode: Some("dark".into()),
+                change: change_offline(),
+            },
+        )
+        .unwrap();
+        assert!(applied.text.contains("Installed and applied"));
+        assert_eq!(applied.json["applied"], true);
+
+        let listed = run_theme(&tc.context, ThemeCommand::List { read: read_local() }).unwrap();
+        assert!(listed.text.contains("* org.example.solar (Solar"));
+        assert!(listed.text.contains("Mode: dark"));
+        assert_eq!(listed.json["active"], "installed:org.example.solar");
+        assert_eq!(listed.json["custom"]["id"], "org.example.solar");
+
+        // Switch via `theme use` (high-contrast alias, installed: prefix, bare id, default).
+        let hc = run_theme(
+            &tc.context,
+            ThemeCommand::Use {
+                id: "high-contrast".into(),
+                mode: Some("light".into()),
+                change: change_offline(),
+            },
+        )
+        .unwrap();
+        assert_eq!(hc.json["theme"], "high_contrast");
+        assert_eq!(hc.json["mode"], "light");
+
+        let pref = run_theme(
+            &tc.context,
+            ThemeCommand::Use {
+                id: "installed:org.example.solar".into(),
+                mode: None,
+                change: change_offline(),
+            },
+        )
+        .unwrap();
+        assert_eq!(pref.json["theme"], "installed:org.example.solar");
+
+        // Removing while custom theme is active resets to default.
+        let removed = run_theme(
+            &tc.context,
+            ThemeCommand::Remove {
+                change: change_offline(),
+            },
+        )
+        .unwrap();
+        assert_eq!(removed.json["removed"], true);
+        assert_eq!(removed.json["reset_to_default"], true);
+
+        // Removing again when already on default reports reset_to_default = false.
+        let removed_again = run_theme(
+            &tc.context,
+            ThemeCommand::Remove {
+                change: change_offline(),
+            },
+        )
+        .unwrap();
+        assert_eq!(removed_again.json["reset_to_default"], false);
+
+        // Invalid mode rejected.
+        let bad_mode = run_theme(
+            &tc.context,
+            ThemeCommand::Use {
+                id: "default".into(),
+                mode: Some("sepia".into()),
+                change: change_offline(),
+            },
+        )
+        .unwrap_err();
+        assert_eq!(bad_mode.kind, ErrorKind::Usage);
+
+        // Missing file and oversized package rejected.
+        let missing_file = run_theme(
+            &tc.context,
+            ThemeCommand::Install {
+                path: tmp.path().join("nope.refmd-theme"),
+                use_now: false,
+                mode: None,
+                change: change_offline(),
+            },
+        )
+        .unwrap_err();
+        assert_eq!(missing_file.kind, ErrorKind::Usage);
+
+        let huge_path = tmp.path().join("huge.refmd-theme");
+        std::fs::write(&huge_path, vec![0u8; MAX_SYNCED_THEME_BYTES + 1]).unwrap();
+        let too_big = run_theme(
+            &tc.context,
+            ThemeCommand::Install {
+                path: huge_path,
+                use_now: false,
+                mode: None,
+                change: change_offline(),
+            },
+        )
+        .unwrap_err();
+        assert_eq!(too_big.kind, ErrorKind::Usage);
+    }
+
+    #[test]
+    fn read_theme_manifest_rejects_malformed_and_unsafe_archives() {
+        // Not a zip.
+        assert!(read_theme_manifest(b"not a zip").is_err());
+
+        // Missing theme.json.
+        let no_manifest = build_zip(&[(&["style.css"], b"body {}")]);
+        assert!(
+            read_theme_manifest(&no_manifest)
+                .unwrap_err()
+                .message
+                .contains("missing theme.json")
+        );
+
+        // Disallowed entry path.
+        let bad_entry = build_zip(&[
+            (&["theme.json"], &valid_manifest_json(Value::Null)),
+            (&["script.js"], b"alert(1)"),
+        ]);
+        assert!(
+            read_theme_manifest(&bad_entry)
+                .unwrap_err()
+                .message
+                .contains("disallowed entry")
+        );
+
+        // Disallowed CSS directive (@import and javascript:).
+        let bad_css_import = build_zip(&[
+            (&["theme.json"], &valid_manifest_json(Value::Null)),
+            (&["style.css"], b"@IMPORT url(https://evil.example);"),
+        ]);
+        assert!(
+            read_theme_manifest(&bad_css_import)
+                .unwrap_err()
+                .message
+                .contains("disallowed directives")
+        );
+
+        let bad_css_utf8 = build_zip(&[
+            (&["theme.json"], &valid_manifest_json(Value::Null)),
+            (&["style.css"], &[0xFF, 0xFE]),
+        ]);
+        assert!(
+            read_theme_manifest(&bad_css_utf8)
+                .unwrap_err()
+                .message
+                .contains("not valid UTF-8")
+        );
+
+        // Invalid font signature.
+        let bad_font = build_zip(&[
+            (&["theme.json"], &valid_manifest_json(Value::Null)),
+            (&["fonts", "bad.ttf"], b"not-a-font-header"),
+        ]);
+        assert!(
+            read_theme_manifest(&bad_font)
+                .unwrap_err()
+                .message
+                .contains("not a valid OpenType/TrueType font")
+        );
+
+        // Invalid JSON in theme.json.
+        let bad_json = build_zip(&[(&["theme.json"], b"{not json")]);
+        assert!(read_theme_manifest(&bad_json).is_err());
+
+        // Non-reverse-domain id.
+        let bad_id = build_zip(&[(
+            &["theme.json"],
+            br#"{"id":"simple","name":"X","version":"1","names":1,"themes":[{"name":"T","mode":"dark"}]}"#,
+        )]);
+        assert!(
+            read_theme_manifest(&bad_id)
+                .unwrap_err()
+                .message
+                .contains("reverse-domain")
+        );
+
+        // Invalid names (0).
+        let bad_names = build_zip(&[(
+            &["theme.json"],
+            br#"{"id":"org.example.x","name":"X","version":"1","names":0,"themes":[{"name":"T","mode":"dark"}]}"#,
+        )]);
+        assert!(read_theme_manifest(&bad_names).is_err());
+
+        // Empty themes array and invalid theme entry mode.
+        let empty_themes = build_zip(&[(
+            &["theme.json"],
+            br#"{"id":"org.example.x","name":"X","version":"1","names":1,"themes":[]}"#,
+        )]);
+        assert!(read_theme_manifest(&empty_themes).is_err());
+
+        let bad_theme_mode = build_zip(&[(
+            &["theme.json"],
+            br#"{"id":"org.example.x","name":"X","version":"1","names":1,"themes":[{"name":"T","mode":"neon"}]}"#,
+        )]);
+        assert!(read_theme_manifest(&bad_theme_mode).is_err());
+
+        // Declared font missing from fonts/ and non-array fonts field.
+        let missing_font = build_zip(&[(
+            &["theme.json"],
+            &valid_manifest_json(json!([{ "file": "ghost.ttf" }])),
+        )]);
+        assert!(
+            read_theme_manifest(&missing_font)
+                .unwrap_err()
+                .message
+                .contains("missing from `fonts/`")
+        );
+
+        let non_array_fonts =
+            build_zip(&[(&["theme.json"], &valid_manifest_json(json!("not-an-array")))]);
+        assert!(read_theme_manifest(&non_array_fonts).is_err());
+    }
+}

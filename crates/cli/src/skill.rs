@@ -95,7 +95,7 @@ pub fn install_to(skills_root: &Path, force: bool) -> Result<PathBuf, CliError> 
 
 #[cfg(test)]
 mod tests {
-    use super::{SKILL_MD, install_to};
+    use super::{SKILL_MD, SkillCommand, install_to, resolve_base_dir, run};
 
     #[test]
     fn installs_and_respects_force_flag() {
@@ -112,5 +112,32 @@ mod tests {
         assert!(install_to(dir.path(), false).is_err());
         install_to(dir.path(), true).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), SKILL_MD);
+    }
+
+    #[test]
+    fn run_print_and_install_and_resolve_base_dir() {
+        let printed = run(SkillCommand::Print).unwrap();
+        assert!(printed.raw);
+        assert_eq!(printed.text, SKILL_MD);
+        assert_eq!(printed.json["skill"], SKILL_MD);
+
+        let dir = tempfile::tempdir().unwrap();
+        let installed = run(SkillCommand::Install {
+            project: false,
+            dir: Some(dir.path().to_path_buf()),
+            force: false,
+        })
+        .unwrap();
+        assert_eq!(installed.json["installed"], true);
+        assert!(installed.text.contains("Installed RefMD agent skill to"));
+        assert!(dir.path().join("refmd").join("SKILL.md").is_file());
+
+        let project_dir = resolve_base_dir(true, None).unwrap();
+        assert!(project_dir.ends_with(std::path::Path::new(".agents").join("skills")));
+
+        if dirs::home_dir().is_some() {
+            let home_dir = resolve_base_dir(false, None).unwrap();
+            assert!(home_dir.ends_with(std::path::Path::new(".agents").join("skills")));
+        }
     }
 }

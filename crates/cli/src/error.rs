@@ -124,3 +124,67 @@ impl From<std::io::Error> for CliError {
         Self::failure(error.to_string())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use rstest::rstest;
+
+    use super::*;
+
+    #[rstest]
+    #[case(ErrorKind::Failure, "failure", ExitCode::from(1))]
+    #[case(ErrorKind::Usage, "usage", ExitCode::from(2))]
+    #[case(ErrorKind::SignedOut, "signed_out", ExitCode::from(3))]
+    #[case(ErrorKind::NotFound, "not_found", ExitCode::from(4))]
+    #[case(ErrorKind::Offline, "offline", ExitCode::from(5))]
+    fn error_kind_names_and_exit_codes(
+        #[case] kind: ErrorKind,
+        #[case] name: &str,
+        #[case] code: ExitCode,
+    ) {
+        assert_eq!(kind.name(), name);
+        assert_eq!(kind.exit_code(), code);
+    }
+
+    #[test]
+    fn constructors_and_display() {
+        assert_eq!(CliError::failure("f").to_string(), "f");
+        assert_eq!(CliError::usage("u").kind, ErrorKind::Usage);
+        assert_eq!(CliError::not_found("n").kind, ErrorKind::NotFound);
+        assert_eq!(CliError::signed_out("s").kind, ErrorKind::SignedOut);
+    }
+
+    #[test]
+    fn converts_engine_session_auth_and_io_errors() {
+        let e1 = CliError::from(refmd_engine::Error::NoAccount);
+        assert_eq!(e1.kind, ErrorKind::SignedOut);
+        assert!(e1.message.contains("account create"));
+
+        let e2 = CliError::from(refmd_engine::Error::NoWorkspace);
+        assert_eq!(e2.kind, ErrorKind::NotFound);
+
+        let e3 = CliError::from(refmd_engine::Error::Refused("permission"));
+        assert_eq!(e3.kind, ErrorKind::Failure);
+        assert!(e3.message.contains("role"));
+
+        let e4 = CliError::from(refmd_engine::Error::Refused("other"));
+        assert_eq!(e4.kind, ErrorKind::Failure);
+
+        let s1 = CliError::from(AuthError::SignedOut);
+        assert_eq!(s1.kind, ErrorKind::SignedOut);
+
+        let s2 = CliError::from(SessionError::Connection("timeout".into()));
+        assert_eq!(s2.kind, ErrorKind::Offline);
+
+        let s3 = CliError::from(SessionError::OtherDevice(refmd_engine::Id([1u8; 16])));
+        assert_eq!(s3.kind, ErrorKind::Failure);
+        assert!(s3.message.contains("refmd login"));
+
+        let s4 = CliError::from(SessionError::Engine(refmd_engine::Error::NoWorkspace));
+        assert_eq!(s4.kind, ErrorKind::NotFound);
+
+        let io_err = CliError::from(std::io::Error::new(std::io::ErrorKind::NotFound, "missing"));
+        assert_eq!(io_err.kind, ErrorKind::Failure);
+        assert!(io_err.message.contains("missing"));
+    }
+}

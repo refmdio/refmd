@@ -921,15 +921,20 @@ pub fn keystroke_to_nvim(
 
 #[cfg(test)]
 mod tests {
+    use rstest::rstest;
+
     use super::*;
     use crate::msgpack::decode_one;
 
+    fn decode_rpc(raw: &[u8]) -> RpcMessage {
+        let (val, len) = decode_one(raw).unwrap().unwrap();
+        assert_eq!(len, raw.len());
+        RpcMessage::from_value(val).unwrap()
+    }
+
     #[test]
     fn encodes_and_decodes_rpc_requests() {
-        let raw = encode_ui_attach(1, 120, 40);
-        let (val, len) = decode_one(&raw).unwrap().unwrap();
-        assert_eq!(len, raw.len());
-        let msg = RpcMessage::from_value(val).unwrap();
+        let msg = decode_rpc(&encode_ui_attach(1, 120, 40));
         match msg {
             RpcMessage::Request {
                 msgid,
@@ -945,62 +950,455 @@ mod tests {
     }
 
     #[test]
-    fn translates_common_vim_keystrokes() {
+    fn encodes_and_decodes_all_rpc_helpers() {
+        // Response (success and error).
+        let ok_resp = decode_rpc(&encode_response(7, Value::Nil, Value::Uint(42)));
         assert_eq!(
-            keystroke_to_nvim("escape", None, false, false, false, false).as_deref(),
-            Some("<Esc>")
+            ok_resp,
+            RpcMessage::Response {
+                msgid: 7,
+                error: Value::Nil,
+                result: Value::Uint(42),
+            }
         );
+        let err_resp = decode_rpc(&encode_response(8, Value::from("boom"), Value::Nil));
         assert_eq!(
-            keystroke_to_nvim("w", None, true, false, false, false).as_deref(),
-            Some("<C-w>")
+            err_resp,
+            RpcMessage::Response {
+                msgid: 8,
+                error: Value::from("boom"),
+                result: Value::Nil,
+            }
         );
+
+        // Notification (nvim_input).
+        let input_msg = decode_rpc(&encode_input("ggVG"));
         assert_eq!(
-            keystroke_to_nvim("a", Some("A"), false, false, false, true).as_deref(),
-            Some("A")
+            input_msg,
+            RpcMessage::Notification {
+                method: "nvim_input".into(),
+                params: vec![Value::from("ggVG")],
+            }
         );
+
+        // UI resize.
+        let resize = decode_rpc(&encode_ui_try_resize(2, 100, 30));
         assert_eq!(
-            keystroke_to_nvim("<", Some("<"), false, false, false, true).as_deref(),
-            Some("<LT>")
+            resize,
+            RpcMessage::Request {
+                msgid: 2,
+                method: "nvim_ui_try_resize".into(),
+                params: vec![Value::Uint(100), Value::Uint(30)],
+            }
         );
+
+        // Display lines toggle.
+        let dl = decode_rpc(&encode_set_display_lines(3, true));
         assert_eq!(
-            keystroke_to_nvim("c", None, false, false, true, false),
-            None
+            dl,
+            RpcMessage::Request {
+                msgid: 3,
+                method: "nvim_exec_lua".into(),
+                params: vec![
+                    Value::from("_G.__refmd_set_display_lines(...)"),
+                    Value::Array(vec![Value::Bool(true)]),
+                ],
+            }
         );
+
+        // Set cursor.
+        let cur = decode_rpc(&encode_set_cursor(4, 12, 5));
         assert_eq!(
-            keystroke_to_nvim("f5", None, false, false, false, false).as_deref(),
-            Some("<F5>")
+            cur,
+            RpcMessage::Request {
+                msgid: 4,
+                method: "nvim_exec_lua".into(),
+                params: vec![
+                    Value::from("_G.__refmd_set_cursor(...)"),
+                    Value::Array(vec![Value::Uint(12), Value::Uint(5)]),
+                ],
+            }
         );
+
+        // Clipboard with and without keys.
+        let clip_no_keys = decode_rpc(&encode_set_clipboard(5, "hello", None));
         assert_eq!(
-            keystroke_to_nvim("j", None, false, true, false, true).as_deref(),
-            Some("<M-S-j>")
+            clip_no_keys,
+            RpcMessage::Request {
+                msgid: 5,
+                method: "nvim_exec_lua".into(),
+                params: vec![
+                    Value::from("_G.__refmd_set_clipboard(...)"),
+                    Value::Array(vec![Value::from("hello")]),
+                ],
+            }
         );
+        let clip_with_keys = decode_rpc(&encode_set_clipboard(6, "hello", Some("\"+p")));
         assert_eq!(
-            keystroke_to_nvim("6", Some("^"), true, false, false, true).as_deref(),
-            Some("<C-^>")
+            clip_with_keys,
+            RpcMessage::Request {
+                msgid: 6,
+                method: "nvim_exec_lua".into(),
+                params: vec![
+                    Value::from("_G.__refmd_set_clipboard(...)"),
+                    Value::Array(vec![Value::from("hello"), Value::from("\"+p")]),
+                ],
+            }
+        );
+
+        // User config loading.
+        let plugins = vec![("my_mod".into(), "return 1".into())];
+        let cfg = decode_rpc(&encode_load_user_config(
+            9,
+            "vim.opt.number = true",
+            &plugins,
+        ));
+        assert_eq!(
+            cfg,
+            RpcMessage::Request {
+                msgid: 9,
+                method: "nvim_exec_lua".into(),
+                params: vec![
+                    Value::from("_G.__refmd_load_user_config(...)"),
+                    Value::Array(vec![
+                        Value::from("vim.opt.number = true"),
+                        Value::Array(vec![Value::Array(vec![
+                            Value::from("my_mod"),
+                            Value::from("return 1"),
+                        ])]),
+                    ]),
+                ],
+            }
+        );
+
+        // apply_diff_with_input: with and without cursor/input.
+        let lines = vec!["a".into(), "b".into()];
+        let diff_full = decode_rpc(&encode_apply_diff_with_input(
+            10,
+            1,
+            3,
+            &lines,
+            Some((2, 4)),
+            Some("i"),
+        ));
+        assert_eq!(
+            diff_full,
+            RpcMessage::Request {
+                msgid: 10,
+                method: "nvim_exec_lua".into(),
+                params: vec![
+                    Value::from("return _G.__refmd_apply_diff(...)"),
+                    Value::Array(vec![
+                        Value::Uint(1),
+                        Value::Uint(3),
+                        Value::Array(vec![Value::from("a"), Value::from("b")]),
+                        Value::Array(vec![Value::Uint(2), Value::Uint(4)]),
+                        Value::from("i"),
+                    ]),
+                ],
+            }
+        );
+        let diff_min = decode_rpc(&encode_apply_diff_with_input(11, 0, 1, &[], None, None));
+        assert_eq!(
+            diff_min,
+            RpcMessage::Request {
+                msgid: 11,
+                method: "nvim_exec_lua".into(),
+                params: vec![
+                    Value::from("return _G.__refmd_apply_diff(...)"),
+                    Value::Array(vec![
+                        Value::Uint(0),
+                        Value::Uint(1),
+                        Value::Array(vec![]),
+                        Value::Nil,
+                        Value::Nil,
+                    ]),
+                ],
+            }
+        );
+
+        // switch_buffer: with diff+cursor and without.
+        let sw_full = decode_rpc(&encode_switch_buffer(
+            12,
+            "doc-1",
+            Some((0, 2, &lines)),
+            Some((0, 0)),
+        ));
+        assert_eq!(
+            sw_full,
+            RpcMessage::Request {
+                msgid: 12,
+                method: "nvim_exec_lua".into(),
+                params: vec![
+                    Value::from("return _G.__refmd_switch_buffer(...)"),
+                    Value::Array(vec![
+                        Value::from("doc-1"),
+                        Value::Uint(0),
+                        Value::Uint(2),
+                        Value::Array(vec![Value::from("a"), Value::from("b")]),
+                        Value::Array(vec![Value::Uint(0), Value::Uint(0)]),
+                    ]),
+                ],
+            }
+        );
+        let sw_min = decode_rpc(&encode_switch_buffer(13, "doc-2", None, None));
+        assert_eq!(
+            sw_min,
+            RpcMessage::Request {
+                msgid: 13,
+                method: "nvim_exec_lua".into(),
+                params: vec![
+                    Value::from("return _G.__refmd_switch_buffer(...)"),
+                    Value::Array(vec![
+                        Value::from("doc-2"),
+                        Value::Nil,
+                        Value::Nil,
+                        Value::Nil,
+                        Value::Nil,
+                    ]),
+                ],
+            }
         );
     }
 
     #[test]
-    fn converts_insert_deltas_including_japanese_and_backspaces() {
-        // Pure ASCII insertion at start
+    fn decodes_redraw_ui_event_notifications() {
+        let redraw_events = vec![
+            Value::Array(vec![
+                Value::from("grid_resize"),
+                Value::Array(vec![Value::Uint(1), Value::Uint(80), Value::Uint(24)]),
+            ]),
+            Value::Array(vec![
+                Value::from("grid_line"),
+                Value::Array(vec![
+                    Value::Uint(1),
+                    Value::Uint(0),
+                    Value::Uint(0),
+                    Value::Array(vec![
+                        Value::Array(vec![Value::from("漢"), Value::Uint(5), Value::Uint(1)]),
+                        Value::Array(vec![Value::from("")]),
+                        Value::Array(vec![Value::from(" "), Value::Uint(0), Value::Uint(3)]),
+                    ]),
+                    Value::Bool(false),
+                ]),
+            ]),
+            Value::Array(vec![
+                Value::from("grid_clear"),
+                Value::Array(vec![Value::Uint(1)]),
+            ]),
+            Value::Array(vec![
+                Value::from("grid_cursor_goto"),
+                Value::Array(vec![Value::Uint(1), Value::Uint(2), Value::Uint(4)]),
+            ]),
+            Value::Array(vec![
+                Value::from("grid_scroll"),
+                Value::Array(vec![
+                    Value::Uint(1),
+                    Value::Uint(0),
+                    Value::Uint(24),
+                    Value::Uint(0),
+                    Value::Uint(80),
+                    Value::Int(-1),
+                    Value::Uint(0),
+                ]),
+            ]),
+            Value::Array(vec![
+                Value::from("mode_info_set"),
+                Value::Array(vec![Value::Bool(true), Value::Array(vec![])]),
+            ]),
+            Value::Array(vec![
+                Value::from("mode_change"),
+                Value::Array(vec![Value::from("insert"), Value::Uint(1)]),
+            ]),
+            Value::Array(vec![
+                Value::from("cmdline_show"),
+                Value::Array(vec![
+                    Value::Array(vec![Value::Array(vec![Value::Uint(0), Value::from("wq")])]),
+                    Value::Uint(2),
+                    Value::from(":"),
+                    Value::from(""),
+                    Value::Uint(0),
+                    Value::Uint(1),
+                ]),
+            ]),
+            Value::Array(vec![
+                Value::from("cmdline_hide"),
+                Value::Array(vec![Value::Uint(1)]),
+            ]),
+            Value::Array(vec![
+                Value::from("msg_show"),
+                Value::Array(vec![
+                    Value::from("echomsg"),
+                    Value::Array(vec![Value::Array(vec![
+                        Value::Uint(0),
+                        Value::from("Saved"),
+                    ])]),
+                    Value::Bool(false),
+                ]),
+            ]),
+            Value::Array(vec![Value::from("flush"), Value::Array(vec![])]),
+        ];
+        let raw = encode_notification("redraw", redraw_events.clone());
+        let decoded = decode_rpc(&raw);
         assert_eq!(
-            insert_delta_to_nvim_input("hello", 0, "say hello").as_deref(),
-            Some("say ")
+            decoded,
+            RpcMessage::Notification {
+                method: "redraw".into(),
+                params: redraw_events,
+            }
         );
-        // Japanese IME commit + < escaping + newline
-        assert_eq!(
-            insert_delta_to_nvim_input("abc", 3, "abc日本語<tag>\n").as_deref(),
-            Some("日本語<LT>tag><CR>")
+    }
+
+    #[rstest]
+    #[case::not_array(Value::Uint(1), "not an array")]
+    #[case::too_short(Value::Array(vec![Value::Uint(2), Value::from("m")]), "too short")]
+    #[case::kind_not_int(
+        Value::Array(vec![Value::from("bad"), Value::Uint(1), Value::from("m")]),
+        "kind is not an integer"
+    )]
+    #[case::req_wrong_len(
+        Value::Array(vec![Value::Uint(0), Value::Uint(1), Value::from("m")]),
+        "unknown RPC message kind"
+    )]
+    #[case::req_bad_msgid(
+        Value::Array(vec![Value::Uint(0), Value::from("x"), Value::from("m"), Value::Array(vec![])]),
+        "request msgid"
+    )]
+    #[case::req_bad_method(
+        Value::Array(vec![Value::Uint(0), Value::Uint(1), Value::Uint(9), Value::Array(vec![])]),
+        "request method"
+    )]
+    #[case::req_bad_params(
+        Value::Array(vec![Value::Uint(0), Value::Uint(1), Value::from("m"), Value::Nil]),
+        "request params"
+    )]
+    #[case::resp_wrong_len(
+        Value::Array(vec![Value::Uint(1), Value::Uint(1), Value::Nil]),
+        "unknown RPC message kind"
+    )]
+    #[case::resp_bad_msgid(
+        Value::Array(vec![Value::Uint(1), Value::from("x"), Value::Nil, Value::Nil]),
+        "response msgid"
+    )]
+    #[case::notif_wrong_len(
+        Value::Array(vec![Value::Uint(2), Value::from("m"), Value::Array(vec![]), Value::Nil]),
+        "unknown RPC message kind"
+    )]
+    #[case::notif_bad_method(
+        Value::Array(vec![Value::Uint(2), Value::Uint(5), Value::Array(vec![])]),
+        "notification method"
+    )]
+    #[case::notif_bad_params(
+        Value::Array(vec![Value::Uint(2), Value::from("m"), Value::Nil]),
+        "notification params"
+    )]
+    #[case::unknown_kind(
+        Value::Array(vec![Value::Uint(9), Value::Uint(1), Value::Nil]),
+        "unknown RPC message kind"
+    )]
+    fn rejects_malformed_rpc_messages(#[case] value: Value, #[case] expected_substr: &str) {
+        let err = RpcMessage::from_value(value).unwrap_err();
+        assert!(
+            err.contains(expected_substr),
+            "expected `{expected_substr}` in `{err}`"
         );
-        // Backspace 2 chars then insert
+    }
+
+    #[rstest]
+    #[case("escape", None, false, false, false, false, Some("<Esc>"))]
+    #[case("enter", None, false, false, false, false, Some("<CR>"))]
+    #[case("backspace", None, true, false, false, false, Some("<C-BS>"))]
+    #[case("delete", None, false, false, false, true, Some("<S-Del>"))]
+    #[case("insert", None, false, false, false, false, Some("<Insert>"))]
+    #[case("tab", None, false, false, false, true, Some("<S-Tab>"))]
+    #[case("space", None, false, false, false, true, Some("<Space>"))]
+    #[case("space", None, true, true, false, true, Some("<C-M-Space>"))]
+    #[case("up", None, false, false, false, false, Some("<Up>"))]
+    #[case("down", None, false, false, false, false, Some("<Down>"))]
+    #[case("left", None, false, false, false, false, Some("<Left>"))]
+    #[case("right", None, false, false, false, false, Some("<Right>"))]
+    #[case("home", None, false, false, false, false, Some("<Home>"))]
+    #[case("end", None, false, false, false, false, Some("<End>"))]
+    #[case("pageup", None, false, false, false, false, Some("<PageUp>"))]
+    #[case("pagedown", None, false, false, false, false, Some("<PageDown>"))]
+    #[case("f1", None, false, false, false, false, Some("<F1>"))]
+    #[case("f2", None, false, false, false, false, Some("<F2>"))]
+    #[case("f3", None, false, false, false, false, Some("<F3>"))]
+    #[case("f4", None, false, false, false, false, Some("<F4>"))]
+    #[case("f5", None, false, false, false, false, Some("<F5>"))]
+    #[case("f6", None, false, false, false, false, Some("<F6>"))]
+    #[case("f7", None, false, false, false, false, Some("<F7>"))]
+    #[case("f8", None, false, false, false, false, Some("<F8>"))]
+    #[case("f9", None, false, false, false, false, Some("<F9>"))]
+    #[case("f10", None, false, false, false, false, Some("<F10>"))]
+    #[case("f11", None, false, false, false, false, Some("<F11>"))]
+    #[case("f12", None, false, false, false, false, Some("<F12>"))]
+    #[case("w", None, true, false, false, false, Some("<C-w>"))]
+    #[case("a", Some("A"), false, false, false, true, Some("A"))]
+    #[case("<", Some("<"), false, false, false, true, Some("<LT>"))]
+    #[case("<", None, false, false, false, false, Some("<LT>"))]
+    #[case("c", None, false, false, true, false, None)]
+    #[case("j", None, false, true, false, true, Some("<M-S-j>"))]
+    #[case("6", Some("^"), true, false, false, true, Some("<C-^>"))]
+    #[case(",", Some("<"), true, false, false, true, Some("<C-LT>"))]
+    #[case("unknown", Some("x"), true, false, false, true, Some("<C-S-x>"))]
+    #[case("unknown", None, true, false, false, false, None)]
+    #[case("a", None, false, false, false, true, Some("A"))]
+    #[case("a", None, false, false, false, false, Some("a"))]
+    #[case("ime", Some("日本語"), false, false, false, false, Some("日本語"))]
+    #[case("shift", None, false, false, false, true, None)]
+    fn translates_common_vim_keystrokes(
+        #[case] key: &str,
+        #[case] key_char: Option<&str>,
+        #[case] control: bool,
+        #[case] alt: bool,
+        #[case] platform: bool,
+        #[case] shift: bool,
+        #[case] expected: Option<&str>,
+    ) {
         assert_eq!(
-            insert_delta_to_nvim_input("hello world", 5, "hel!! world").as_deref(),
-            Some("<BS><BS>!!")
+            keystroke_to_nvim(key, key_char, control, alt, platform, shift).as_deref(),
+            expected
         );
-        // Non-contiguous edit (suffix mutated) falls back to None
+    }
+
+    #[rstest]
+    #[case("", "")]
+    #[case("plain", "plain")]
+    #[case("a<b>c\r\nd\ne", "a<LT>b>c<CR>d<CR>e")]
+    #[case("日本語🦀<", "日本語🦀<LT>")]
+    fn escapes_nvim_input_text(#[case] raw: &str, #[case] expected: &str) {
+        assert_eq!(escape_nvim_input(raw), expected);
+    }
+
+    #[rstest]
+    // Pure ASCII insertion at start
+    #[case::ascii_start("hello", 0, "say hello", Some("say "))]
+    // Japanese IME commit + < escaping + newline
+    #[case::cjk_escape("abc", 3, "abc日本語<tag>\n", Some("日本語<LT>tag><CR>"))]
+    // Backspace 2 chars then insert
+    #[case::bs_insert("hello world", 5, "hel!! world", Some("<BS><BS>!!"))]
+    // Non-contiguous edit (suffix mutated) falls back to None
+    #[case::non_contiguous("hello world", 5, "hello X", None)]
+    // No-op edit
+    #[case::noop("hello", 2, "hello", Some(""))]
+    // Cursor clamped past end
+    #[case::cursor_clamped("hi", 99, "hi!", Some("!"))]
+    // Non-char-boundary inside 3-byte CJK char -> None
+    #[case::cjk_mid_boundary("日本語", 1, "日本語", None)]
+    // Non-char-boundary inside 4-byte emoji -> None
+    #[case::emoji_mid_boundary("a🦀b", 2, "a🦀b", None)]
+    // Backspace over 2-cell wide CJK + 4-byte emoji counts chars, not bytes
+    #[case::multibyte_bs("a漢🦀b", "a漢🦀".len(), "a!b", Some("<BS><BS>!"))]
+    fn converts_insert_deltas_including_japanese_and_backspaces(
+        #[case] base: &str,
+        #[case] cursor: usize,
+        #[case] current: &str,
+        #[case] expected: Option<&str>,
+    ) {
         assert_eq!(
-            insert_delta_to_nvim_input("hello world", 5, "hello X"),
-            None
+            insert_delta_to_nvim_input(base, cursor, current).as_deref(),
+            expected
         );
     }
 }

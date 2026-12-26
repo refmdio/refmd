@@ -331,3 +331,219 @@ pub(super) fn resolve_attachment_ref(
         "no attachment matching {wanted:?}"
     )))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error::ErrorKind;
+    use crate::mcp::Server;
+    use crate::mcp::access::Access;
+    use crate::testing::device;
+
+    fn call_mcp(server: &mut Server<'_>, id: u64, tool: &str, arguments: Value) -> Value {
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "tools/call",
+            "params": {
+                "name": tool,
+                "arguments": arguments,
+                "_meta": {
+                    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                    "io.modelcontextprotocol/clientInfo": { "name": "test", "version": "1" },
+                    "io.modelcontextprotocol/clientCapabilities": {},
+                }
+            }
+        });
+        let input = format!("{req}\n");
+        let mut output = Vec::new();
+        server.serve(input.as_bytes(), &mut output).unwrap();
+        serde_json::from_slice(&output).unwrap()
+    }
+
+    #[test]
+    fn parse_version_spec_and_resolve_attachment_ref_boundaries() {
+        assert_eq!(parse_version_spec("42:7").unwrap(), (42, 7));
+        assert_eq!(parse_version_spec(" 10:-1 ").unwrap(), (10, -1));
+        assert_eq!(
+            parse_version_spec("no-colon").unwrap_err().kind,
+            ErrorKind::Usage
+        );
+        assert_eq!(
+            parse_version_spec("abc:1").unwrap_err().kind,
+            ErrorKind::Usage
+        );
+        assert_eq!(
+            parse_version_spec("1:xyz").unwrap_err().kind,
+            ErrorKind::Usage
+        );
+
+        let mut map = std::collections::BTreeMap::new();
+        let id = Id([7u8; 16]);
+        map.insert("attachments/pic.png".to_owned(), id);
+        assert_eq!(
+            resolve_attachment_ref(&map, "attachments/pic.png").unwrap(),
+            ("attachments/pic.png".to_owned(), id)
+        );
+        assert_eq!(
+            resolve_attachment_ref(&map, "./attachments/pic.png").unwrap(),
+            ("attachments/pic.png".to_owned(), id)
+        );
+        assert_eq!(
+            resolve_attachment_ref(&map, &format!("@{}", encode_id(&id))).unwrap(),
+            ("attachments/pic.png".to_owned(), id)
+        );
+        assert_eq!(
+            resolve_attachment_ref(&map, "missing.png")
+                .unwrap_err()
+                .kind,
+            ErrorKind::NotFound
+        );
+    }
+
+    #[test]
+    fn collaboration_tools_cover_comments_attachments_versions_and_errors() {
+        let mut local = device();
+        let mut server = Server::new(&mut local, Access::default());
+
+        let created = call_mcp(
+            &mut server,
+            1,
+            "create_document",
+            json!({ "path": "Notes/Spec", "text": "v1" }),
+        );
+        assert_eq!(created["result"]["isError"], false);
+
+        // Edit to create a second version.
+        let edited = call_mcp(
+            &mut server,
+            2,
+            "edit_document",
+            json!({
+                "document": "Notes/Spec",
+                "edits": [{ "old_text": "v1", "new_text": "v2" }]
+            }),
+        );
+        assert_eq!(edited["result"]["isError"], false);
+
+        // Comments: post, reply, list, resolve, reopen.
+        let posted = call_mcp(
+            &mut server,
+            3,
+            "post_comment",
+            json!({ "document": "Notes/Spec", "text": "First" }),
+        );
+        let thread_id = posted["result"]["structuredContent"]["thread_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let reply = call_mcp(
+            &mut server,
+            4,
+            "post_comment",
+            json!({ "document": "Notes/Spec", "text": "Reply", "thread": thread_id }),
+        );
+        assert_eq!(reply["result"]["isError"], false);
+        let listed_comments = call_mcp(
+            &mut server,
+            5,
+            "list_comments",
+            json!({ "document": "Notes/Spec" }),
+        );
+        assert_eq!(
+            listed_comments["result"]["structuredContent"]["threads"][0]["comments"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        let reopened = call_mcp(
+            &mut server,
+            6,
+            "resolve_comment_thread",
+            json!({ "document": "Notes/Spec", "thread": thread_id, "resolved": false }),
+        );
+        assert_eq!(reopened["result"]["structuredContent"]["resolved"], false);
+
+        // Attachments: validation errors + add + list + get by @id + delete.
+        let bad_name = call_mcp(
+            &mut server,
+            7,
+            "add_attachment",
+            json!({ "document": "Notes/Spec", "name": "../evil.txt", "content_base64": "aGk=" }),
+        );
+        assert_eq!(bad_name["result"]["isError"], true);
+        let bad_b64 = call_mcp(
+            &mut server,
+            8,
+            "add_attachment",
+            json!({ "document": "Notes/Spec", "name": "ok.txt", "content_base64": "!!!not-b64!!!" }),
+        );
+        assert_eq!(bad_b64["result"]["isError"], true);
+
+        let added = call_mcp(
+            &mut server,
+            9,
+            "add_attachment",
+            json!({ "document": "Notes/Spec", "name": "ok.txt", "content_base64": "aGk=" }),
+        );
+        let att_id = added["result"]["structuredContent"]["attachment_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let att_list = call_mcp(
+            &mut server,
+            10,
+            "list_attachments",
+            json!({ "document": "Notes/Spec" }),
+        );
+        assert_eq!(
+            att_list["result"]["structuredContent"]["attachments"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        let got_by_id = call_mcp(
+            &mut server,
+            11,
+            "get_attachment",
+            json!({ "document": "Notes/Spec", "attachment": format!("@{att_id}") }),
+        );
+        assert_eq!(
+            got_by_id["result"]["structuredContent"]["content_base64"],
+            "aGk="
+        );
+
+        // Versions: list, invalid spec, nonexistent version, restore.
+        let bad_ver = call_mcp(
+            &mut server,
+            12,
+            "get_version_text",
+            json!({ "document": "Notes/Spec", "version": "99999:999" }),
+        );
+        assert_eq!(bad_ver["result"]["isError"], true);
+
+        let versions = call_mcp(
+            &mut server,
+            13,
+            "list_versions",
+            json!({ "document": "Notes/Spec", "limit": 10 }),
+        );
+        let v_arr = versions["result"]["structuredContent"]["versions"]
+            .as_array()
+            .unwrap();
+        let oldest = v_arr.last().unwrap()["version"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let restored = call_mcp(
+            &mut server,
+            14,
+            "restore_version",
+            json!({ "document": "Notes/Spec", "version": oldest, "confirm": true }),
+        );
+        assert_eq!(restored["result"]["isError"], false);
+        assert_eq!(restored["result"]["structuredContent"]["restored"], true);
+    }
+}

@@ -88,6 +88,29 @@ pub enum ShareCommand {
     },
 }
 
+/// Internal seam abstracting a guest share-link session so both CLI share
+/// commands and the share-scoped MCP server can run against either a live
+/// [`GuestLinkSession`] or an in-memory test adapter.
+pub(crate) trait GuestSession {
+    fn engine(&self) -> &GuestEngine;
+    fn engine_mut(&mut self) -> &mut GuestEngine;
+    fn sync_session(&mut self, timeout: Duration) -> Result<(), CliError>;
+}
+
+impl GuestSession for GuestLinkSession {
+    fn engine(&self) -> &GuestEngine {
+        GuestLinkSession::engine(self)
+    }
+
+    fn engine_mut(&mut self) -> &mut GuestEngine {
+        GuestLinkSession::engine_mut(self)
+    }
+
+    fn sync_session(&mut self, timeout: Duration) -> Result<(), CliError> {
+        block(GuestLinkSession::sync(self, timeout))
+    }
+}
+
 pub fn run(
     args: ShareArgs,
     guest_root: PathBuf,
@@ -199,7 +222,7 @@ fn open_and_sync(
 }
 
 fn maybe_set_display_name(
-    session: &mut GuestLinkSession,
+    session: &mut dyn GuestSession,
     name: &str,
     timeout: Duration,
 ) -> Result<(), CliError> {
@@ -214,7 +237,7 @@ fn maybe_set_display_name(
         .engine_mut()
         .set_display_name(name, now())
         .map_err(|error| CliError::failure(error.to_string()))?;
-    block(session.sync(timeout))?;
+    session.sync_session(timeout)?;
     Ok(())
 }
 
@@ -322,7 +345,7 @@ pub(crate) fn comments_report(engine: &GuestEngine, doc: Option<&str>) -> Result
 }
 
 pub(crate) fn edit_report(
-    session: &mut GuestLinkSession,
+    session: &mut dyn GuestSession,
     timeout: Duration,
     doc: Option<&str>,
     old: &str,
@@ -341,7 +364,7 @@ pub(crate) fn edit_report(
 }
 
 pub(crate) fn replace_report(
-    session: &mut GuestLinkSession,
+    session: &mut dyn GuestSession,
     timeout: Duration,
     doc: Option<&str>,
     text: &str,
@@ -354,7 +377,7 @@ pub(crate) fn replace_report(
 }
 
 fn write_document_text(
-    session: &mut GuestLinkSession,
+    session: &mut dyn GuestSession,
     timeout: Duration,
     item: &DocumentSummary,
     text: &str,
@@ -364,7 +387,7 @@ fn write_document_text(
         .set_document_text(item.resource, text, now())
         .map_err(|error| CliError::failure(error.to_string()))?;
     if changed {
-        block(session.sync(timeout))?;
+        session.sync_session(timeout)?;
     }
     Ok(Report {
         text: if changed {
@@ -382,7 +405,7 @@ fn write_document_text(
 }
 
 pub(crate) fn comment_report(
-    session: &mut GuestLinkSession,
+    session: &mut dyn GuestSession,
     timeout: Duration,
     doc: Option<&str>,
     text: &str,
@@ -403,7 +426,7 @@ pub(crate) fn comment_report(
         .post_comment(item.resource, thread_id, None, text, now())
         .map_err(|error| CliError::failure(error.to_string()))?;
     let resolved_thread = thread_id.unwrap_or(comment_id);
-    block(session.sync(timeout))?;
+    session.sync_session(timeout)?;
     Ok(Report {
         text: format!(
             "Posted comment {} on thread {}",
@@ -489,7 +512,62 @@ pub(crate) fn apply_single_replacement(
 
 #[cfg(test)]
 mod tests {
+    use refmd_engine::document::KIND_MARKDOWN;
+
     use super::*;
+    use crate::commands::{links_create, mkdir, write};
+    use crate::error::ErrorKind;
+    use crate::path::{self, Segment};
+    use crate::remote::Remote;
+    use crate::testing::{LocalGuest, device};
+
+    fn setup_shared_folder(level: &str) -> (crate::testing::Local, LocalGuest) {
+        let mut owner = device();
+        mkdir(&owner, "Notes/Shared", false).unwrap();
+        write(&owner, "Notes/Shared/Alpha", "Hello Alpha", false).unwrap();
+        write(&owner, "Notes/Shared/Beta", "Hello Beta", false).unwrap();
+        owner.sync().unwrap();
+
+        let created = links_create(
+            &owner,
+            "Notes/Shared",
+            level,
+            None,
+            None,
+            "https://refmd.example",
+        )
+        .unwrap();
+        owner.sync().unwrap();
+        let workspace =
+            path::resolve_workspace(&owner.lock().unwrap(), &Segment::Title("Notes".into()))
+                .unwrap();
+        let link = path::parse_id(created.json["id"].as_str().unwrap()).unwrap();
+        let guest = LocalGuest::join(&mut owner, workspace, link);
+        (owner, guest)
+    }
+
+    fn setup_single_doc(level: &str) -> (crate::testing::Local, LocalGuest) {
+        let mut owner = device();
+        write(&owner, "Notes/Readme", "Initial body", false).unwrap();
+        owner.sync().unwrap();
+
+        let created = links_create(
+            &owner,
+            "Notes/Readme",
+            level,
+            None,
+            None,
+            "https://refmd.example",
+        )
+        .unwrap();
+        owner.sync().unwrap();
+        let workspace =
+            path::resolve_workspace(&owner.lock().unwrap(), &Segment::Title("Notes".into()))
+                .unwrap();
+        let link = path::parse_id(created.json["id"].as_str().unwrap()).unwrap();
+        let guest = LocalGuest::join(&mut owner, workspace, link);
+        (owner, guest)
+    }
 
     #[test]
     fn single_replacement_requires_unique_match() {
@@ -498,5 +576,178 @@ mod tests {
         assert!(apply_single_replacement("a a", "a", "b").is_err());
         assert!(apply_single_replacement("hello", "missing", "x").is_err());
         assert!(apply_single_replacement("hello", "", "x").is_err());
+    }
+
+    #[test]
+    fn parse_link_handles_plain_password_and_invalid_urls() {
+        let (_owner, guest) = setup_single_doc("view");
+        let parsed = parse_link(&guest.url, None).unwrap();
+        assert_eq!(parsed.workspace, guest.engine().workspace());
+        assert_eq!(parsed.link, guest.engine().link());
+
+        let pw_url = parsed.to_password_url("s3cret").unwrap();
+        // Missing or empty password fails with Usage.
+        assert_eq!(
+            parse_link(&pw_url, None).unwrap_err().kind,
+            ErrorKind::Usage
+        );
+        assert_eq!(
+            parse_link(&pw_url, Some("")).unwrap_err().kind,
+            ErrorKind::Usage
+        );
+        // Wrong password fails with Failure.
+        assert_eq!(
+            parse_link(&pw_url, Some("wrong")).unwrap_err().kind,
+            ErrorKind::Failure
+        );
+        // Correct password succeeds.
+        let parsed_pw = parse_link(&pw_url, Some("s3cret")).unwrap();
+        assert_eq!(parsed_pw.workspace, parsed.workspace);
+        assert_eq!(parsed_pw.link, parsed.link);
+
+        // Invalid URL fails with Usage.
+        assert_eq!(
+            parse_link("https://refmd.example/not-a-share-link", None)
+                .unwrap_err()
+                .kind,
+            ErrorKind::Usage
+        );
+    }
+
+    #[test]
+    fn guest_edit_link_reads_edits_replaces_comments_and_sets_display_name() {
+        let (_owner, mut guest) = setup_single_doc("edit");
+        let timeout = Duration::from_secs(5);
+
+        let info = info_report(guest.engine()).unwrap();
+        assert_eq!(info.json["level"], "edit");
+        assert_eq!(info.json["can_comment"], true);
+        assert_eq!(info.json["can_edit"], true);
+        assert!(info.text.contains("Level: edit"));
+        assert!(info.text.contains("Readme"));
+
+        // Single-doc link does not require explicit doc argument.
+        let read = read_report(guest.engine(), None).unwrap();
+        assert_eq!(read.text, "Initial body");
+
+        // Display name sets once and skips redundant sync when unchanged.
+        maybe_set_display_name(&mut guest, "Guest Agent", timeout).unwrap();
+        maybe_set_display_name(&mut guest, "Guest Agent", timeout).unwrap();
+        assert_eq!(
+            guest.engine().display_name().unwrap().as_deref(),
+            Some("Guest Agent")
+        );
+
+        // Edit via unique replacement.
+        let edited = edit_report(&mut guest, timeout, None, "Initial", "Updated").unwrap();
+        assert_eq!(edited.json["changed"], true);
+        assert_eq!(
+            read_report(guest.engine(), None).unwrap().text,
+            "Updated body"
+        );
+
+        // Replace with identical text reports changed = false.
+        let noop = replace_report(&mut guest, timeout, None, "Updated body").unwrap();
+        assert_eq!(noop.json["changed"], false);
+        assert!(noop.text.contains("No changes"));
+
+        // Replace with new text.
+        let replaced = replace_report(&mut guest, timeout, None, "Replaced all").unwrap();
+        assert_eq!(replaced.json["changed"], true);
+        assert_eq!(
+            read_report(guest.engine(), None).unwrap().text,
+            "Replaced all"
+        );
+
+        // Comments: empty -> post -> reply -> list.
+        let empty_comments = comments_report(guest.engine(), None).unwrap();
+        assert_eq!(empty_comments.text, "No comments.");
+        let first = comment_report(&mut guest, timeout, None, "Hello thread", None).unwrap();
+        let thread_id = first.json["thread"].as_str().unwrap().to_owned();
+        let _reply =
+            comment_report(&mut guest, timeout, None, "Follow-up", Some(&thread_id)).unwrap();
+        let listed = comments_report(guest.engine(), None).unwrap();
+        assert!(listed.text.contains("Hello thread"));
+        assert!(listed.text.contains("Follow-up"));
+        assert_eq!(listed.json["threads"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            listed.json["threads"][0]["comments"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+    }
+
+    #[test]
+    fn view_and_comment_links_enforce_share_level_permissions() {
+        let (_owner, mut view_guest) = setup_single_doc("view");
+        let timeout = Duration::from_secs(5);
+        assert_eq!(
+            info_report(view_guest.engine()).unwrap().json["can_comment"],
+            false
+        );
+        assert_eq!(
+            info_report(view_guest.engine()).unwrap().json["can_edit"],
+            false
+        );
+        assert!(
+            edit_report(&mut view_guest, timeout, None, "Initial", "X")
+                .unwrap_err()
+                .message
+                .contains("does not allow editing")
+        );
+        assert!(
+            replace_report(&mut view_guest, timeout, None, "X")
+                .unwrap_err()
+                .message
+                .contains("does not allow editing")
+        );
+        assert!(
+            comment_report(&mut view_guest, timeout, None, "hi", None)
+                .unwrap_err()
+                .message
+                .contains("does not allow commenting")
+        );
+
+        let (_owner2, mut comment_guest) = setup_single_doc("comment");
+        assert!(comment_report(&mut comment_guest, timeout, None, "nice", None).is_ok());
+        assert!(edit_report(&mut comment_guest, timeout, None, "Initial", "X").is_err());
+    }
+
+    #[test]
+    fn resolve_document_handles_multi_doc_exact_case_insensitive_id_and_errors() {
+        let (_owner, guest) = setup_shared_folder("view");
+        // Omitting doc on multi-doc folder link fails with Usage listing options.
+        let err = resolve_document(guest.engine(), None).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Usage);
+        assert!(err.message.contains("multiple documents"));
+
+        // Exact title match.
+        let alpha = resolve_document(guest.engine(), Some("Alpha")).unwrap();
+        assert_eq!(alpha.title, "Alpha");
+        assert_eq!(alpha.kind, KIND_MARKDOWN);
+
+        // Case-insensitive title match.
+        let beta = resolve_document(guest.engine(), Some("beta")).unwrap();
+        assert_eq!(beta.title, "Beta");
+
+        // @id and bare id match.
+        let alpha_id = encode_id(&alpha.resource);
+        assert_eq!(
+            resolve_document(guest.engine(), Some(&format!("@{alpha_id}")))
+                .unwrap()
+                .resource,
+            alpha.resource
+        );
+        assert_eq!(
+            resolve_document(guest.engine(), Some(&alpha_id))
+                .unwrap()
+                .resource,
+            alpha.resource
+        );
+
+        // Unknown doc fails.
+        assert!(resolve_document(guest.engine(), Some("Missing")).is_err());
     }
 }

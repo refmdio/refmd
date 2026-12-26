@@ -498,4 +498,26 @@ mod tests {
             hits_before
         );
     }
+
+    #[test]
+    fn offline_remote_and_terminal_status_errors() {
+        let mut offline = super::Offline::new(
+            refmd_engine::Engine::open(
+                Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap(),
+            )
+            .unwrap(),
+        );
+        assert!(offline.presence().is_none());
+        offline.refresh();
+        assert!(offline.sync().unwrap().is_empty());
+        assert!(offline.lock().is_ok());
+
+        let so = super::TerminalStatus::SignedOut.into_error();
+        assert_eq!(so.kind, ErrorKind::SignedOut);
+        assert!(so.message.contains("expired"));
+
+        let rev = super::TerminalStatus::Revoked.into_error();
+        assert_eq!(rev.kind, ErrorKind::SignedOut);
+        assert!(rev.message.contains("removed"));
+    }
 }
