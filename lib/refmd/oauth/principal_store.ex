@@ -1,4 +1,4 @@
-defmodule Refmd.AuthZ.PrincipalStore do
+defmodule Refmd.OAuth.PrincipalStore do
   @moduledoc """
   Access tokens describe users. A token's subject is `usr_` followed by the
   user identifier.

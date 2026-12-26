@@ -36,10 +36,10 @@ defmodule RefmdWeb.ConsentController do
     |> put_view(html: RefmdWeb.ConsentHTML)
     |> put_secure_browser_headers()
     |> RefmdWeb.Plugs.PageSecurity.apply_policy(loopback_origin(redirect))
-    |> assign(:locale, Gettext.get_locale(RefmdWeb.Gettext))
+    |> assign(:locale, Gettext.get_locale(Refmd.Gettext))
     |> render(:ask,
       page_title: gettext("Allow access"),
-      client: Refmd.AuthZ.ClientStore.consent_name(client_id),
+      client: Refmd.OAuth.ClientStore.consent_name(client_id),
       email: email,
       port: redirect.port,
       digest: digest,

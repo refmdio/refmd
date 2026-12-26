@@ -116,6 +116,12 @@ if config_env() != :test do
     _ = Attesto.IPAddress.parse_cidrs!(federation_allowed_cidrs)
   end
 
+  federation_key_secret =
+    case System.get_env("REFMD_SERVER_KEY_ENCRYPTION_SECRET") do
+      s when is_binary(s) and s != "" -> s
+      _ -> Application.get_env(:refmd, Refmd.Federation, [])[:key_encryption_secret]
+    end
+
   config :refmd, Refmd.Federation,
     enabled: federation_enabled,
     server_name: federation_server_name,
@@ -123,12 +129,17 @@ if config_env() != :test do
     allowlist: parse_server_list.("REFMD_FEDERATION_ALLOWLIST"),
     denylist: parse_server_list.("REFMD_FEDERATION_DENYLIST"),
     allowed_cidrs: federation_allowed_cidrs,
-    key_encryption_secret: System.get_env("REFMD_SERVER_KEY_ENCRYPTION_SECRET"),
+    key_encryption_secret: federation_key_secret,
     allow_loopback:
       config_env() != :prod and System.get_env("REFMD_FEDERATION_ALLOW_LOOPBACK") in ~w(true 1 on)
 end
 
-config :refmd, RefmdWeb.Endpoint, http: [port: String.to_integer(System.get_env("PORT", "4000"))]
+port = String.to_integer(System.get_env("PORT", "4000"))
+config :refmd, RefmdWeb.Endpoint, http: [port: port]
+
+if config_env() == :dev do
+  config :refmd, :public_url, "http://localhost:#{port}"
+end
 
 if config_env() == :dev do
   # Reload browser tabs when matching files change.
@@ -334,6 +345,11 @@ if config_env() == :prod and
   if System.get_env("REFMD_CLUSTER_STRATEGY") == "postgres" do
     config :refmd, :cluster_strategy, :postgres
   end
+
+  config :refmd, :public_url, "https://#{host}"
+
+  config :refmd, Refmd.Federation,
+    key_encryption_secret: System.get_env("REFMD_SERVER_KEY_ENCRYPTION_SECRET") || secret_key_base
 
   config :refmd, RefmdWeb.Endpoint,
     url: [host: host, port: 443, scheme: "https"],

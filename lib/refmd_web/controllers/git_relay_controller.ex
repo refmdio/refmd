@@ -6,7 +6,8 @@ defmodule RefmdWeb.GitRelayController do
 
   use RefmdWeb, :controller
 
-  alias RefmdWeb.GitRelay.{Policy, Socket, Token}
+  alias Refmd.GitRelay.Policy
+  alias RefmdWeb.GitRelay.{Socket, Token}
 
   @subprotocol_prefix "refmd-git-relay."
 

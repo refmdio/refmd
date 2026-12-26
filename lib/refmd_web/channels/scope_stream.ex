@@ -73,7 +73,7 @@ defmodule RefmdWeb.ScopeStream do
     {kind, id} = socket.assigns.scope
     rows = page(kind, id, socket.assigns.position)
 
-    if requires_v2_upgrade?(socket, kind, rows) do
+    if Scopes.requires_v2_upgrade?(Map.get(socket.assigns, :dag_v2, true), kind, rows) do
       push(socket, "upgrade_required", %{})
       assign(socket, :upgrade_required, true)
     else
@@ -156,7 +156,7 @@ defmodule RefmdWeb.ScopeStream do
       _ ->
         {kind, _id} = socket.assigns.scope
 
-        if requires_v2_upgrade?(socket, kind, fresh) do
+        if Scopes.requires_v2_upgrade?(Map.get(socket.assigns, :dag_v2, true), kind, fresh) do
           push(socket, "upgrade_required", %{})
           assign(socket, :upgrade_required, true)
         else
@@ -170,17 +170,6 @@ defmodule RefmdWeb.ScopeStream do
         end
     end
   end
-
-  defp requires_v2_upgrade?(socket, :workspace, rows) do
-    if Map.get(socket.assigns, :dag_v2, true) do
-      false
-    else
-      v2_types = ObjectType.v2_workspace_types()
-      Enum.any?(rows, fn row -> row.object_type in v2_types end)
-    end
-  end
-
-  defp requires_v2_upgrade?(_socket, _kind, _rows), do: false
 
   defp push_batch(socket, objects, caught_up?) do
     tuples = Enum.map(objects, &{&1.position, &1.stored_at, &1.object_type, &1.bytes})
@@ -284,19 +273,7 @@ defmodule RefmdWeb.ScopeStream do
   local cursor via lossy decoding.
   """
   def check_v2_capability(workspace, params) do
-    dag_v2? = client_dag_v2?(params)
-
-    case Scopes.view(:workspace, workspace) do
-      {:ok, view} when view != nil ->
-        if Refmd.Protocol.federated_workspace_view_state(view).is_v2 and not dag_v2? do
-          {:error, :upgrade_required}
-        else
-          :ok
-        end
-
-      _ ->
-        :ok
-    end
+    Scopes.check_v2_capability(workspace, client_dag_v2?(params))
   end
 
   @doc """

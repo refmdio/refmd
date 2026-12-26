@@ -1,18 +1,17 @@
-defmodule RefmdWeb.PublicationHTML do
+defmodule RefmdWeb.Views.Publication.HTML do
   @moduledoc """
   HTML and stylesheet rendering for published documents and the 404
   not-published page (`docs/sync.md`, section 8.4).
   """
 
-  use Gettext, backend: RefmdWeb.Gettext
+  use Gettext, backend: Refmd.Gettext
 
   alias Refmd.Publishing
-  alias RefmdWeb.PublicationHTML.Styles
-  alias RefmdWeb.PublicationOG
+  alias RefmdWeb.Views.Publication.{OG, Styles}
 
   @doc "Renders the 404 page in the visitor's locale."
   def not_published_page do
-    locale = Gettext.get_locale(RefmdWeb.Gettext)
+    locale = Gettext.get_locale(Refmd.Gettext)
     message = gettext("This page is not published.")
 
     """
@@ -192,7 +191,7 @@ defmodule RefmdWeb.PublicationHTML do
         else: ~s(<meta name="robots" content="noindex, nofollow">\n)
 
     {description_meta, twitter_description_meta} = description_meta_tags(publication.description)
-    {og_width, og_height} = PublicationOG.dimensions()
+    {og_width, og_height} = OG.dimensions()
     og_image_url = og_image_url(publication.updated_at, public_url)
     og_locale_meta = og_locale_meta(publication.language)
     modified_time_meta = modified_time_meta(publication.updated_at)

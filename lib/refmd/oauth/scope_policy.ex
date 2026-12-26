@@ -1,4 +1,4 @@
-defmodule Refmd.AuthZ.ScopePolicy do
+defmodule Refmd.OAuth.ScopePolicy do
   @moduledoc """
   The one scope, `refmd`, grants a client the user's access to the server's
   API. `offline_access` additionally grants a refresh token.

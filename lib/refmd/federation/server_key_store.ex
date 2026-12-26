@@ -298,8 +298,8 @@ defmodule Refmd.Federation.ServerKeyStore do
   defp wrapping_key do
     secret =
       Keyword.get(Application.get_env(:refmd, Refmd.Federation, []), :key_encryption_secret) ||
-        Keyword.get(Application.get_env(:refmd, RefmdWeb.Endpoint, []), :secret_key_base) ||
-        raise "Refmd.Federation.ServerKeyStore requires secret_key_base or REFMD_SERVER_KEY_ENCRYPTION_SECRET"
+        Application.get_env(:refmd, :token_signing_secret) ||
+        raise "Refmd.Federation.ServerKeyStore requires REFMD_SERVER_KEY_ENCRYPTION_SECRET or token_signing_secret"
 
     prk = :crypto.mac(:hmac, :sha256, @seed_aad, secret)
     :crypto.mac(:hmac, :sha256, prk, @seed_aad <> <<1>>)

@@ -4,7 +4,8 @@ defmodule RefmdWeb.GitRelay.Token do
   relay tunnel to a validated `{host, port, proto}` target.
   """
 
-  alias RefmdWeb.GitRelay.{Limits, Policy}
+  alias Refmd.GitRelay.Policy
+  alias RefmdWeb.GitRelay.Limits
 
   @salt "git_relay"
   @max_age 60

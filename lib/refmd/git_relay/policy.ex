@@ -1,4 +1,4 @@
-defmodule RefmdWeb.GitRelay.Policy do
+defmodule Refmd.GitRelay.Policy do
   @moduledoc """
   Validation, SSRF defense, and zero-decryption protocol framing checks for
   the zero-knowledge Git tunnel relay.
@@ -8,7 +8,7 @@ defmodule RefmdWeb.GitRelay.Policy do
   connects directly to a DNS-resolved, SSRF-checked public IP address.
   """
 
-  import Bitwise
+  alias Refmd.NetPolicy
 
   @default_ports [443, 22]
   @max_client_hello 16_384
@@ -72,109 +72,12 @@ defmodule RefmdWeb.GitRelay.Policy do
           {:ok, :inet.ip_address()} | {:error, atom()}
   def resolve_and_validate(host, opts \\ []) when is_binary(host) do
     allow_loopback = Keyword.get(opts, :allow_loopback, allow_loopback?())
-    char_host = String.to_charlist(host)
-
-    ips =
-      case :inet.parse_address(char_host) do
-        {:ok, ip} ->
-          [ip]
-
-        {:error, _} ->
-          v4 =
-            case :inet.getaddrs(char_host, :inet) do
-              {:ok, addrs} -> addrs
-              {:error, _} -> []
-            end
-
-          v6 =
-            case :inet.getaddrs(char_host, :inet6) do
-              {:ok, addrs} -> addrs
-              {:error, _} -> []
-            end
-
-          v4 ++ v6
-      end
-
-    case ips do
-      [] ->
-        {:error, :dns_failed}
-
-      addrs ->
-        if Enum.all?(addrs, &allowed_ip?(&1, allow_loopback)) do
-          {:ok, hd(addrs)}
-        else
-          {:error, :blocked_ip}
-        end
-    end
+    NetPolicy.resolve_and_validate(host, allow_loopback: allow_loopback)
   end
 
   @doc "Returns `true` if `ip` is a public routable IP address."
   @spec public_ip?(:inet.ip_address()) :: boolean()
-  def public_ip?(ip), do: allowed_ip?(ip, false)
-
-  defp allowed_ip?({127, _, _, _}, true), do: true
-  defp allowed_ip?({0, 0, 0, 0, 0, 0, 0, 1}, true), do: true
-
-  defp allowed_ip?({a, b, c, d}, _allow_loopback) do
-    cond do
-      # 0.0.0.0/8 (this network)
-      a == 0 -> false
-      # 10.0.0.0/8 (RFC 1918)
-      a == 10 -> false
-      # 100.64.0.0/10 (CGNAT, RFC 6598)
-      a == 100 and b >= 64 and b <= 127 -> false
-      # 127.0.0.0/8 (loopback)
-      a == 127 -> false
-      # 169.254.0.0/16 (link-local / cloud metadata)
-      a == 169 and b == 254 -> false
-      # 172.16.0.0/12 (RFC 1918)
-      a == 172 and b >= 16 and b <= 31 -> false
-      # 192.0.0.0/24 (IETF protocol assignments)
-      a == 192 and b == 0 and c == 0 -> false
-      # 192.0.2.0/24 (TEST-NET-1)
-      a == 192 and b == 0 and c == 2 -> false
-      # 192.168.0.0/16 (RFC 1918)
-      a == 192 and b == 168 -> false
-      # 198.18.0.0/15 (benchmarking)
-      a == 198 and b in [18, 19] -> false
-      # 198.51.100.0/24 (TEST-NET-2)
-      a == 198 and b == 51 and c == 100 -> false
-      # 203.0.113.0/24 (TEST-NET-3)
-      a == 203 and b == 0 and c == 113 -> false
-      # 224.0.0.0/4 (multicast) and 240.0.0.0/4 (reserved/broadcast)
-      a >= 224 -> false
-      # 255.255.255.255 covered above
-      is_integer(d) -> true
-    end
-  end
-
-  # IPv4-mapped IPv6 ::ffff:a.b.c.d
-  defp allowed_ip?({0, 0, 0, 0, 0, 0xFFFF, hi, lo}, allow_loopback) do
-    allowed_ip?({hi >>> 8, hi &&& 0xFF, lo >>> 8, lo &&& 0xFF}, allow_loopback)
-  end
-
-  # NAT64 well-known prefix 64:ff9b::/96
-  defp allowed_ip?({0x0064, 0xFF9B, 0, 0, 0, 0, hi, lo}, allow_loopback) do
-    allowed_ip?({hi >>> 8, hi &&& 0xFF, lo >>> 8, lo &&& 0xFF}, allow_loopback)
-  end
-
-  defp allowed_ip?({s1, s2, s3, s4, s5, s6, s7, s8}, _allow_loopback) do
-    cond do
-      # :: (unspecified) and ::1 (loopback)
-      {s1, s2, s3, s4, s5, s6, s7} == {0, 0, 0, 0, 0, 0, 0} and s8 in [0, 1] -> false
-      # fc00::/7 (Unique Local Address)
-      (s1 &&& 0xFE00) == 0xFC00 -> false
-      # fe80::/10 (Link-Local)
-      (s1 &&& 0xFFC0) == 0xFE80 -> false
-      # ff00::/8 (Multicast)
-      (s1 &&& 0xFF00) == 0xFF00 -> false
-      # 2001:db8::/32 (Documentation)
-      s1 == 0x2001 and s2 == 0x0DB8 -> false
-      # 100::/64 (Discard-Only)
-      s1 == 0x0100 and s2 == 0 and s3 == 0 and s4 == 0 -> false
-      true -> true
-    end
-  end
+  defdelegate public_ip?(ip), to: NetPolicy
 
   @doc """
   Verifies without decryption that `bytes` starts with a TLS ClientHello

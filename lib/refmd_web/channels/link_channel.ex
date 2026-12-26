@@ -11,7 +11,6 @@ defmodule RefmdWeb.LinkChannel do
 
   use Phoenix.Channel
 
-  alias Refmd.Protocol
   alias Refmd.Sync.{Guests, ObjectType}
   alias RefmdWeb.{PrincipalLogs, ScopeStream}
 
@@ -31,13 +30,13 @@ defmodule RefmdWeb.LinkChannel do
       socket =
         socket
         |> assign(:dag_v2, ScopeStream.client_dag_v2?(params))
-        |> assign(:coverage, coverage(workspace, link))
+        |> assign(:coverage, Guests.link_coverage(workspace, link))
         |> ScopeStream.start(
           :workspace,
           workspace,
           ScopeStream.after_position(params),
-          &visible?(&1.assigns.coverage, guest, &2),
-          &expand(&1.assigns.coverage, &2)
+          &Guests.visible?(&1.assigns.coverage, guest, &2),
+          &Guests.expand_for_guest(&1.assigns.coverage, &2)
         )
         |> PrincipalLogs.follow(PrincipalLogs.principals(workspace))
 
@@ -47,63 +46,6 @@ defmodule RefmdWeb.LinkChannel do
       _ -> {:error, %{reason: "forbidden"}}
     end
   end
-
-  defp coverage(workspace, link) do
-    resources = Guests.covered_resources(workspace, link)
-
-    %{
-      resources: resources,
-      links: Guests.covering_links(workspace, resources),
-      link: link
-    }
-  end
-
-  defp visible?(coverage, guest, row) do
-    case row.object_type do
-      type when type in [ObjectType.authorization_entry(), ObjectType.authorization_entry_v2()] ->
-        true
-
-      # The link keys of every link that covers a resource of this link, so
-      # that the guest can verify what the guests of those links sign.
-      type when type in [ObjectType.link_keys(), ObjectType.link_keys_v2()] ->
-        MapSet.member?(coverage.links, row.link)
-
-      type when type in [ObjectType.resource_keys(), ObjectType.resource_keys_v2()] ->
-        Enum.any?(row.resource_ids, &MapSet.member?(coverage.resources, &1))
-
-      type
-      when type in [
-             ObjectType.guest_certificate(),
-             ObjectType.guest_profile(),
-             ObjectType.guest_profile_v2()
-           ] ->
-        MapSet.member?(coverage.links, row.link)
-
-      type when type in [ObjectType.guest_key_delivery(), ObjectType.guest_key_delivery_v2()] ->
-        row.recipient_guest == guest.certificate
-
-      type when type in ObjectType.guest_content_types() ->
-        MapSet.member?(coverage.resources, row.resource_id)
-
-      _ ->
-        false
-    end
-  end
-
-  # Resource key batches are delivered as excerpts of the covered items.
-  defp expand(coverage, %{object_type: ObjectType.resource_keys()} = row) do
-    row.bytes
-    |> Protocol.resource_key_excerpts(MapSet.to_list(coverage.resources))
-    |> Enum.map(&%{row | object_type: ObjectType.resource_key_excerpt(), bytes: &1})
-  end
-
-  defp expand(coverage, %{object_type: ObjectType.resource_keys_v2()} = row) do
-    row.bytes
-    |> Protocol.resource_key_excerpts_v2(MapSet.to_list(coverage.resources))
-    |> Enum.map(&%{row | object_type: ObjectType.resource_key_excerpt_v2(), bytes: &1})
-  end
-
-  defp expand(_coverage, row), do: [row]
 
   @impl true
   # Guests submit their profile, content changes, attachment manifests,
@@ -145,7 +87,7 @@ defmodule RefmdWeb.LinkChannel do
     # channel.
     socket =
       if Enum.any?(entries, &(&1.type in [ObjectType.link_keys(), ObjectType.link_keys_v2()])) do
-        assign(socket, :coverage, coverage(workspace, socket.assigns.guest.link))
+        assign(socket, :coverage, Guests.link_coverage(workspace, socket.assigns.guest.link))
       else
         socket
       end

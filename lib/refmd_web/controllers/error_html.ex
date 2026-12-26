@@ -28,7 +28,7 @@ defmodule RefmdWeb.ErrorHTML do
   end
 
   defp page(title, message) do
-    locale = Gettext.get_locale(RefmdWeb.Gettext)
+    locale = Gettext.get_locale(Refmd.Gettext)
     escape = &(&1 |> Phoenix.HTML.html_escape() |> Phoenix.HTML.safe_to_string())
 
     Phoenix.HTML.raw("""

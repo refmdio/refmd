@@ -349,7 +349,7 @@ defmodule RefmdWeb.OAuthTest do
 
     # Account deletion removes remaining Attesto OAuth records (including revoked
     # refresh token rows / authorization codes) matched by the `usr_` subject.
-    subject = Refmd.AuthZ.PrincipalStore.subject(user.id)
+    subject = Refmd.OAuth.PrincipalStore.subject(user.id)
 
     assert Refmd.Repo.aggregate(
              from(r in "attesto_refresh_tokens", where: r.subject == ^subject),

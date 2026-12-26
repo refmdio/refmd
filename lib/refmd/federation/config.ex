@@ -20,7 +20,7 @@ defmodule Refmd.Federation.Config do
         String.downcase(String.trim(name))
 
       _ ->
-        endpoint_host()
+        default_host()
     end
   end
 
@@ -94,23 +94,24 @@ defmodule Refmd.Federation.Config do
 
   defp cfg, do: Application.get_env(:refmd, Refmd.Federation, [])
 
-  defp endpoint_host do
-    case Keyword.get(Application.get_env(:refmd, RefmdWeb.Endpoint, []), :url) do
-      opts when is_list(opts) ->
-        case Keyword.get(opts, :host) do
-          host when is_binary(host) and host != "" -> String.downcase(host)
-          _ -> "localhost"
-        end
+  defp public_uri do
+    case Application.get_env(:refmd, :public_url) do
+      url when is_binary(url) and url != "" -> URI.parse(url)
+      _ -> %URI{host: "localhost", port: 443}
+    end
+  end
 
-      _ ->
-        "localhost"
+  defp default_host do
+    case public_uri().host do
+      host when is_binary(host) and host != "" -> String.downcase(host)
+      _ -> "localhost"
     end
   end
 
   defp default_delegate_server do
-    url = Keyword.get(Application.get_env(:refmd, RefmdWeb.Endpoint, []), :url) || []
-    host = Keyword.get(url, :host) || server_name()
-    port = Keyword.get(url, :port, 443)
+    uri = public_uri()
+    host = if is_binary(uri.host) and uri.host != "", do: uri.host, else: server_name()
+    port = uri.port || 443
     "#{String.downcase(host)}:#{port}"
   end
 end

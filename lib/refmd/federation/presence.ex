@@ -6,7 +6,7 @@ defmodule Refmd.Federation.Presence do
   frames across participating federated homeservers with:
   - **Zero database persistence** (never written to `objects`, `federation_outbox`,
     or `federation_s2s_nonces`).
-  - **16 KiB raw payload cap** (matching `RefmdWeb.ResourceChannel`).
+  - **16 KiB raw payload cap** (matching the resource channel).
   - **Strict workspace peer ACL** backed by a cluster-invalidated, TOCTOU-free
     ETS peer cache that fast-rejects unknown workspaces without spawning
     `ScopeServer` processes or contending on workspace write locks.

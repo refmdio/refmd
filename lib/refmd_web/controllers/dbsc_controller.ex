@@ -10,6 +10,59 @@ defmodule RefmdWeb.DbscController do
 
   plug :require_same_origin
 
+  @doc "DBSC short-lived cookie name (`__Host-` prefixed when HTTPS cookies are enabled)."
+  @spec cookie_name() :: String.t()
+  def cookie_name do
+    if secure_cookies?(), do: "__Host-refmd_dbsc", else: "refmd_dbsc"
+  end
+
+  @doc "Whether the DBSC cookie carries the `Secure` attribute."
+  @spec secure_cookies?() :: boolean()
+  def secure_cookies? do
+    Application.get_env(:refmd, :secure_cookies, false)
+  end
+
+  @doc "Cookie options for `Plug.Conn.put_resp_cookie/4` and `delete_resp_cookie/3`."
+  @spec cookie_opts() :: keyword()
+  def cookie_opts do
+    [
+      path: "/",
+      http_only: true,
+      same_site: "Lax",
+      secure: secure_cookies?(),
+      max_age: Dbsc.cookie_max_age()
+    ]
+  end
+
+  @doc "Cookie attributes string for DBSC JSON session instructions."
+  @spec cookie_attributes() :: String.t()
+  def cookie_attributes do
+    if secure_cookies?() do
+      "Path=/; HttpOnly; SameSite=Lax; Secure"
+    else
+      "Path=/; HttpOnly; SameSite=Lax"
+    end
+  end
+
+  @doc """
+  Formats the RFC 9651 `Secure-Session-Registration` response header value for
+  `challenge`.
+  """
+  @spec registration_header(String.t()) :: String.t()
+  def registration_header(challenge) when is_binary(challenge) do
+    ~s|(ES384 ES256 RS256); path="/api/dbsc/register"; challenge="#{challenge}"|
+  end
+
+  @doc """
+  Formats the RFC 9651 `Secure-Session-Challenge` response header value for
+  `challenge` and `session_id`.
+  """
+  @spec challenge_header(String.t(), String.t()) :: String.t()
+  def challenge_header(challenge, session_id)
+      when is_binary(challenge) and is_binary(session_id) do
+    ~s|"#{challenge}"; id="#{session_id}"|
+  end
+
   @doc """
   Completes DBSC registration for the caller's active browser session, binds
   the browser's public key, and issues the initial short-lived DBSC cookie.
@@ -22,7 +75,7 @@ defmodule RefmdWeb.DbscController do
          [proof] when is_binary(proof) <- get_req_header(conn, "secure-session-response"),
          {:ok, dbsc_session, cookie} <- Dbsc.register(user, token_row, proof) do
       conn
-      |> put_resp_cookie(Dbsc.cookie_name(), cookie, Dbsc.cookie_opts())
+      |> put_resp_cookie(cookie_name(), cookie, cookie_opts())
       |> json(session_instructions(conn, dbsc_session.session_id))
     else
       {:error, :already_registered} ->
@@ -55,20 +108,20 @@ defmodule RefmdWeb.DbscController do
         case Dbsc.refresh(session_id, proof) do
           {:ok, dbsc_session, cookie} ->
             conn
-            |> put_resp_cookie(Dbsc.cookie_name(), cookie, Dbsc.cookie_opts())
+            |> put_resp_cookie(cookie_name(), cookie, cookie_opts())
             |> json(session_instructions(conn, dbsc_session.session_id))
 
           {:challenge, sid, challenge} ->
             conn
-            |> put_resp_header("secure-session-challenge", Dbsc.challenge_header(challenge, sid))
+            |> put_resp_header("secure-session-challenge", challenge_header(challenge, sid))
             |> put_status(:forbidden)
             |> json(%{error: "challenge_required"})
 
           :terminate ->
             conn
             |> delete_resp_cookie(
-              Dbsc.cookie_name(),
-              Keyword.delete(Dbsc.cookie_opts(), :max_age)
+              cookie_name(),
+              Keyword.delete(cookie_opts(), :max_age)
             )
             |> json(%{session_identifier: session_id, continue: false})
         end
@@ -122,8 +175,8 @@ defmodule RefmdWeb.DbscController do
       credentials: [
         %{
           type: "cookie",
-          name: Dbsc.cookie_name(),
-          attributes: Dbsc.cookie_attributes()
+          name: cookie_name(),
+          attributes: cookie_attributes()
         }
       ]
     }

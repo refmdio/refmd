@@ -18,12 +18,12 @@ config :refmd, AttestoPhoenix.Config,
   keystore: Attesto.Keystore.Static,
   repo: Refmd.Repo,
   schema_prefix: nil,
-  client_store: Refmd.AuthZ.ClientStore,
-  principal_store: Refmd.AuthZ.PrincipalStore,
-  principal_kinds: {Refmd.AuthZ.PrincipalStore, :principal_kinds},
-  scope_policy: Refmd.AuthZ.ScopePolicy,
+  client_store: Refmd.OAuth.ClientStore,
+  principal_store: Refmd.OAuth.PrincipalStore,
+  principal_kinds: {Refmd.OAuth.PrincipalStore, :principal_kinds},
+  scope_policy: Refmd.OAuth.ScopePolicy,
   consent_policy: RefmdWeb.OAuth.ConsentPolicy,
-  event_sink: Refmd.AuthZ.EventSink,
+  event_sink: Refmd.OAuth.EventSink,
   oauth_path_prefix: "/oauth",
   openid_provider: false,
   scopes_supported: ["refmd", "offline_access"],
@@ -113,7 +113,8 @@ config :refmd, Refmd.Accounts,
 
 config :refmd,
   ecto_repos: [Refmd.Repo],
-  generators: [timestamp_type: :utc_datetime]
+  generators: [timestamp_type: :utc_datetime],
+  public_url: "http://localhost:4000"
 
 # Configure the endpoint
 config :refmd, RefmdWeb.Endpoint,

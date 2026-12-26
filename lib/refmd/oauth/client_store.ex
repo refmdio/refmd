@@ -1,4 +1,4 @@
-defmodule Refmd.AuthZ.ClientStore do
+defmodule Refmd.OAuth.ClientStore do
   @moduledoc """
   The OAuth clients of the server: the native desktop client and the
   command-line client. Both are public native clients (RFC 8252) that use the

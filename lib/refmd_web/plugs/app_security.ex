@@ -32,7 +32,7 @@ defmodule RefmdWeb.Plugs.AppSecurity do
         else: "ws://#{origin} wss://#{origin}"
 
     relay_connect =
-      case RefmdWeb.GitRelay.Policy.external_url() do
+      case Refmd.GitRelay.Policy.external_url() do
         url when is_binary(url) ->
           case URI.parse(url) do
             %URI{scheme: scheme, host: host, port: port}

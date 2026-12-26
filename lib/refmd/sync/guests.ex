@@ -227,4 +227,70 @@ defmodule Refmd.Sync.Guests do
         |> MapSet.new()
     end
   end
+
+  @doc "Builds the resource and link coverage map for a share link."
+  @spec link_coverage(binary(), binary()) :: %{
+          resources: MapSet.t(binary()),
+          links: MapSet.t(binary()),
+          link: binary()
+        }
+  def link_coverage(workspace, link) do
+    resources = covered_resources(workspace, link)
+
+    %{
+      resources: resources,
+      links: covering_links(workspace, resources),
+      link: link
+    }
+  end
+
+  @doc "Whether a workspace object row is visible to `guest` under `coverage`."
+  @spec visible?(map(), map(), map()) :: boolean()
+  def visible?(coverage, guest, row) do
+    case row.object_type do
+      type when type in [ObjectType.authorization_entry(), ObjectType.authorization_entry_v2()] ->
+        true
+
+      # The link keys of every link that covers a resource of this link, so
+      # that the guest can verify what the guests of those links sign.
+      type when type in [ObjectType.link_keys(), ObjectType.link_keys_v2()] ->
+        MapSet.member?(coverage.links, row.link)
+
+      type when type in [ObjectType.resource_keys(), ObjectType.resource_keys_v2()] ->
+        Enum.any?(row.resource_ids, &MapSet.member?(coverage.resources, &1))
+
+      type
+      when type in [
+             ObjectType.guest_certificate(),
+             ObjectType.guest_profile(),
+             ObjectType.guest_profile_v2()
+           ] ->
+        MapSet.member?(coverage.links, row.link)
+
+      type when type in [ObjectType.guest_key_delivery(), ObjectType.guest_key_delivery_v2()] ->
+        row.recipient_guest == guest.certificate
+
+      type when type in ObjectType.guest_content_types() ->
+        MapSet.member?(coverage.resources, row.resource_id)
+
+      _ ->
+        false
+    end
+  end
+
+  @doc "Expands resource key batches into Merkle excerpts covering `coverage.resources`."
+  @spec expand_for_guest(map(), map()) :: [map()]
+  def expand_for_guest(coverage, %{object_type: ObjectType.resource_keys()} = row) do
+    row.bytes
+    |> Protocol.resource_key_excerpts(MapSet.to_list(coverage.resources))
+    |> Enum.map(&%{row | object_type: ObjectType.resource_key_excerpt(), bytes: &1})
+  end
+
+  def expand_for_guest(coverage, %{object_type: ObjectType.resource_keys_v2()} = row) do
+    row.bytes
+    |> Protocol.resource_key_excerpts_v2(MapSet.to_list(coverage.resources))
+    |> Enum.map(&%{row | object_type: ObjectType.resource_key_excerpt_v2(), bytes: &1})
+  end
+
+  def expand_for_guest(_coverage, row), do: [row]
 end

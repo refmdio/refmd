@@ -10,7 +10,9 @@ defmodule RefmdWeb.PublicationController do
   import RefmdWeb.ApiHelpers
 
   alias Refmd.Publishing
-  alias RefmdWeb.{PublicationHTML, PublicationOG, ScopeStream}
+  alias RefmdWeb.ScopeStream
+  alias RefmdWeb.Views.Publication.HTML, as: PublicationHTML
+  alias RefmdWeb.Views.Publication.OG, as: PublicationOG
 
   def publish(conn, %{"request" => request, "title" => title, "markdown" => markdown} = params)
       when is_binary(request) and is_binary(title) and is_binary(markdown) do

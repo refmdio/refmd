@@ -1,7 +1,7 @@
 defmodule Refmd.Accounts.Email do
   @moduledoc "Emails sent for login, invitations, and account security notices."
 
-  use Gettext, backend: RefmdWeb.Gettext
+  use Gettext, backend: Refmd.Gettext
 
   import Swoosh.Email
 

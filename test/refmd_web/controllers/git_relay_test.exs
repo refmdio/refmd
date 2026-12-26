@@ -3,7 +3,8 @@ defmodule RefmdWeb.GitRelayTest do
 
   import Refmd.AccountsFixtures
 
-  alias RefmdWeb.GitRelay.{Limits, Policy, Socket, Token}
+  alias Refmd.GitRelay.Policy
+  alias RefmdWeb.GitRelay.{Limits, Socket, Token}
 
   defp signed_in(user) do
     build_conn()

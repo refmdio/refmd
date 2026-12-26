@@ -8,7 +8,7 @@ defmodule Refmd.Accounts.Sessions do
 
   alias AttestoPhoenix.Store.EctoRefreshStore
   alias Refmd.Accounts.Dbsc
-  alias Refmd.AuthZ.PrincipalStore
+  alias Refmd.OAuth.PrincipalStore
   alias Refmd.Repo
 
   @doc """

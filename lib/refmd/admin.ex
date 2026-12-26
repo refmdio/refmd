@@ -80,8 +80,12 @@ defmodule Refmd.Admin do
   def run(["login-code", email]) do
     case Refmd.Accounts.LoginCodes.issue_for_operator(email) do
       {:ok, code} ->
+        base_url =
+          Application.get_env(:refmd, :public_url, "http://localhost:4000")
+          |> String.trim_trailing("/")
+
         IO.puts("Login code for #{email}: #{code}")
-        IO.puts("Enter it at #{RefmdWeb.Endpoint.url()}/login/code within 15 minutes.")
+        IO.puts("Enter it at #{base_url}/login/code within 15 minutes.")
         0
 
       {:error, :no_user} ->

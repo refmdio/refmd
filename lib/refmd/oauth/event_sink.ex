@@ -1,4 +1,4 @@
-defmodule Refmd.AuthZ.EventSink do
+defmodule Refmd.OAuth.EventSink do
   @moduledoc "Logs authorization server events without token material."
 
   @behaviour AttestoPhoenix.EventSink

@@ -15,7 +15,7 @@ defmodule RefmdWeb.Plugs.Locale do
 
   @behaviour Plug
 
-  use Gettext, backend: RefmdWeb.Gettext
+  use Gettext, backend: Refmd.Gettext
   import Plug.Conn
 
   @cookie "refmd_locale"
@@ -27,7 +27,7 @@ defmodule RefmdWeb.Plugs.Locale do
 
   @doc "The supported languages: those with translations, English first."
   def locales do
-    known = Gettext.known_locales(RefmdWeb.Gettext)
+    known = Gettext.known_locales(Refmd.Gettext)
     ["en" | Enum.sort(known -- ["en"])]
   end
 
@@ -44,7 +44,7 @@ defmodule RefmdWeb.Plugs.Locale do
   def call(%Plug.Conn{path_info: ["api" | _]} = conn, _opts) do
     conn = fetch_cookies(conn)
     locale = supported(conn.cookies[@cookie]) || accepted(conn) || "en"
-    Gettext.put_locale(RefmdWeb.Gettext, locale)
+    Gettext.put_locale(Refmd.Gettext, locale)
     assign(conn, :locale, locale)
   end
 
@@ -76,7 +76,7 @@ defmodule RefmdWeb.Plugs.Locale do
           {cookie_locale || accepted(conn) || "en", cookie_locale || "system", conn}
       end
 
-    Gettext.put_locale(RefmdWeb.Gettext, locale)
+    Gettext.put_locale(Refmd.Gettext, locale)
 
     conn
     |> assign(:locale, locale)

@@ -25,6 +25,8 @@ config :refmd, RefmdWeb.Endpoint,
 # In test we don't send emails
 config :refmd, Refmd.Mailer, adapter: Swoosh.Adapters.Test
 
+config :refmd, :public_url, "http://localhost:4002"
+
 config :refmd, :token_signing_secret, "test-only-token-signing-secret-0123456789abcdef"
 
 # Disable swoosh api client as it is only required for production adapters
@@ -64,4 +66,5 @@ config :refmd, Refmd.Federation,
   allowlist: [],
   denylist: [],
   allowed_cidrs: [],
+  key_encryption_secret: "mh354ULjRCY7xvzdkLIerQG5hQKbqnZrQFyFIvO1rdl1V8n3t0rRD2OrUAPxxIO4",
   allow_loopback: true

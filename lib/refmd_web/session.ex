@@ -3,11 +3,12 @@ defmodule RefmdWeb.Session do
   Browser sessions of signed-in users, and the page to return to after login.
   """
 
-  use Gettext, backend: RefmdWeb.Gettext
+  use Gettext, backend: Refmd.Gettext
 
   import Plug.Conn
 
   alias Refmd.Accounts.{Dbsc, Tokens}
+  alias RefmdWeb.DbscController
 
   @doc """
   Plug that loads `:current_user` from the `"user_token"` session key when a
@@ -25,7 +26,7 @@ defmodule RefmdWeb.Session do
         token when is_binary(token) ->
           case Tokens.verify_session(token) do
             {:ok, user, %{purpose: "dbsc", jti: jti}} ->
-              dbsc_cookie = Map.get(conn.req_cookies, Dbsc.cookie_name())
+              dbsc_cookie = Map.get(conn.req_cookies, DbscController.cookie_name())
               if Dbsc.verify_cookie(dbsc_cookie, user.id, jti) == :ok, do: user, else: nil
 
             {:ok, user, _token_row} ->
@@ -60,7 +61,10 @@ defmodule RefmdWeb.Session do
     conn
     |> configure_session(renew: true)
     |> put_session("user_token", token)
-    |> put_resp_header("secure-session-registration", Dbsc.registration_header(challenge))
+    |> put_resp_header(
+      "secure-session-registration",
+      DbscController.registration_header(challenge)
+    )
     |> assign(:current_user, user)
   end
 
@@ -93,7 +97,10 @@ defmodule RefmdWeb.Session do
     end
 
     conn
-    |> delete_resp_cookie(Dbsc.cookie_name(), Keyword.delete(Dbsc.cookie_opts(), :max_age))
+    |> delete_resp_cookie(
+      DbscController.cookie_name(),
+      Keyword.delete(DbscController.cookie_opts(), :max_age)
+    )
     |> configure_session(drop: true)
     |> assign(:current_user, nil)
   end

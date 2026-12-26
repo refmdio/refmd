@@ -4,7 +4,7 @@ defmodule Refmd.Accounts.TokensAndOAuthTest do
   import Refmd.AccountsFixtures
 
   alias Refmd.Accounts
-  alias Refmd.Accounts.{OAuth, SignOut, Tokens}
+  alias Refmd.Accounts.{ExternalAuth, SignOut, Tokens}
 
   test "issues, verifies, and revokes browser session tokens" do
     user = user_fixture()
@@ -46,7 +46,7 @@ defmodule Refmd.Accounts.TokensAndOAuthTest do
     end)
 
     Application.delete_env(:refmd, :github)
-    assert {:error, :not_configured} = OAuth.authorize_url(:github)
+    assert {:error, :not_configured} = ExternalAuth.authorize_url(:github)
 
     Application.put_env(:refmd, :github,
       client_id: "gh-client",
@@ -54,7 +54,9 @@ defmodule Refmd.Accounts.TokensAndOAuthTest do
       redirect_uri: "http://localhost:4000/auth/user/github/callback"
     )
 
-    assert {:ok, %{url: url, session_params: %{state: state}}} = OAuth.authorize_url(:github)
+    assert {:ok, %{url: url, session_params: %{state: state}}} =
+             ExternalAuth.authorize_url(:github)
+
     assert String.starts_with?(url, "https://github.com/login/oauth/authorize?")
     assert url =~ "client_id=gh-client"
     assert is_binary(state) and state != ""

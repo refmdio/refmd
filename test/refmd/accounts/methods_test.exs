@@ -102,7 +102,7 @@ defmodule Refmd.Accounts.MethodsTest do
 
         principal = %{
           kind: "user",
-          sub: Refmd.AuthZ.PrincipalStore.subject(user.id),
+          sub: Refmd.OAuth.PrincipalStore.subject(user.id),
           scopes: ["refmd"]
         }
 

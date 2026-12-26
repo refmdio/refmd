@@ -221,7 +221,10 @@ defmodule RefmdWeb.PublicationControllerTest do
     }
 
     assert {:ok, png} =
-             RefmdWeb.PublicationOG.render_png(publication, "https://pages.example.com/p/jp-test")
+             RefmdWeb.Views.Publication.OG.render_png(
+               publication,
+               "https://pages.example.com/p/jp-test"
+             )
 
     assert <<137, 80, 78, 71, 13, 10, 26, 10, _len::32, "IHDR", 1200::32, 630::32, _::binary>> =
              png

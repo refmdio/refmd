@@ -17,7 +17,7 @@ defmodule Refmd.Federation.HttpClient do
   """
 
   alias Refmd.Federation.{Config, ServerKeyStore}
-  alias Refmd.Protocol
+  alias Refmd.{NetPolicy, Protocol}
 
   @well_known_table :refmd_federation_well_known
   @circuit_table :refmd_federation_circuits
@@ -274,8 +274,10 @@ defmodule Refmd.Federation.HttpClient do
   end
 
   defp loopback_authority?(authority) do
-    host = authority |> String.split(":", parts: 2) |> hd()
-    host == "localhost" or String.ends_with?(host, ".localhost")
+    authority
+    |> String.split(":", parts: 2)
+    |> hd()
+    |> NetPolicy.loopback_hostname?()
   end
 
   defp build_auth_header(origin, key_id, ts, nonce, sig) do

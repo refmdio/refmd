@@ -3,7 +3,8 @@ defmodule RefmdWeb.SessionControllerTest do
 
   import Refmd.AccountsFixtures
 
-  alias Refmd.Accounts.{Dbsc, Tokens}
+  alias Refmd.Accounts.Tokens
+  alias RefmdWeb.DbscController
 
   defp signed_in_conn(user) do
     conn =
@@ -33,7 +34,7 @@ defmodule RefmdWeb.SessionControllerTest do
 
     # Drops both the encrypted session cookie and the DBSC cookie.
     assert resp.private.plug_session_info == :drop
-    assert %{max_age: 0} = resp.resp_cookies[Dbsc.cookie_name()]
+    assert %{max_age: 0} = resp.resp_cookies[DbscController.cookie_name()]
   end
 
   test "POST /api/session/logout returns 204 idempotently when already signed out or expired" do

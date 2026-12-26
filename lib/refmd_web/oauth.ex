@@ -69,7 +69,7 @@ defmodule RefmdWeb.OAuth do
 
   defp resolve_user_from_claims(claims) when is_map(claims) do
     with true <- "refmd" in String.split(claims["scope"] || ""),
-         {:ok, user_id} <- Refmd.AuthZ.PrincipalStore.user_id(claims["sub"]),
+         {:ok, user_id} <- Refmd.OAuth.PrincipalStore.user_id(claims["sub"]),
          {:ok, user} <- Refmd.Accounts.get_active_user(user_id),
          false <- Refmd.Accounts.SignOut.revoked?(user, issued_ms(claims)) do
       {:ok, user}

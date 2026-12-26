@@ -1,7 +1,7 @@
 defmodule RefmdWeb.AuthController do
   @moduledoc """
   Initiates and completes external OAuth 2.0 / OpenID Connect sign-in
-  (`:oidc` and `:github`) via `Refmd.Accounts.OAuth`.
+  (`:oidc` and `:github`) via `Refmd.Accounts.ExternalAuth`.
   """
 
   use RefmdWeb, :controller
@@ -9,14 +9,15 @@ defmodule RefmdWeb.AuthController do
   require Logger
 
   alias Refmd.Accounts
-  alias Refmd.Accounts.{Config, OAuth}
+  alias Refmd.Accounts.{Config, ExternalAuth}
   alias RefmdWeb.Session
 
   @providers %{"oidc" => :oidc, "github" => :github}
 
   def request(conn, %{"provider" => provider}) do
     with {:ok, strategy, canonical} <- enabled_strategy(provider),
-         {:ok, %{url: url, session_params: session_params}} <- OAuth.authorize_url(strategy) do
+         {:ok, %{url: url, session_params: session_params}} <-
+           ExternalAuth.authorize_url(strategy) do
       conn
       |> put_session(:oauth_session_params, %{"provider" => canonical, "params" => session_params})
       |> redirect(external: url)
@@ -35,7 +36,7 @@ defmodule RefmdWeb.AuthController do
 
     with {:ok, strategy, canonical} <- enabled_strategy(provider),
          {:ok, session_params} <- extract_session_params(stored, canonical),
-         {:ok, user} <- OAuth.callback(strategy, params, session_params) do
+         {:ok, user} <- ExternalAuth.callback(strategy, params, session_params) do
       complete_sign_in(conn, user)
     else
       {:error, :not_found} ->

@@ -263,6 +263,8 @@ defmodule Refmd.Perf.ServerProcess do
       if String.contains?(log, "Could not check origin") or String.contains?(log, "[error]") do
         Mix.shell().error("WARN: perf Phoenix server logged errors:\n#{read_log_tail(log_path)}")
       end
+
+      File.rm(log_path)
     end
 
     :ok

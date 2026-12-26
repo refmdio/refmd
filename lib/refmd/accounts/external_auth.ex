@@ -1,4 +1,4 @@
-defmodule Refmd.Accounts.OAuth do
+defmodule Refmd.Accounts.ExternalAuth do
   @moduledoc """
   External OAuth 2.0 / OpenID Connect sign-in via Assent (`:oidc` and
   `:github`), linking verified external identities in `user_identities`.

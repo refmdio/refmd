@@ -3,8 +3,9 @@ defmodule RefmdWeb.DbscControllerTest do
 
   import Refmd.AccountsFixtures
 
-  alias Refmd.Accounts.{Dbsc, DbscSession, SignOut}
+  alias Refmd.Accounts.{DbscSession, SignOut}
   alias Refmd.Repo
+  alias RefmdWeb.DbscController
 
   defp sign_dbsc_jwt(jwk, alg, challenge, opts \\ []) do
     include_jwk? = Keyword.get(opts, :include_jwk, false)
@@ -115,9 +116,9 @@ defmodule RefmdWeb.DbscControllerTest do
     assert instructions["scope"]["include_site"] == false
     assert instructions["scope"]["defer_requests"] == true
     assert [%{"type" => "cookie", "name" => cookie_name}] = instructions["credentials"]
-    assert cookie_name == Dbsc.cookie_name()
+    assert cookie_name == DbscController.cookie_name()
 
-    dbsc_cookie = reg_conn.resp_cookies[Dbsc.cookie_name()].value
+    dbsc_cookie = reg_conn.resp_cookies[DbscController.cookie_name()].value
     assert is_binary(dbsc_cookie)
 
     # Re-registering the same session is rejected.
@@ -145,7 +146,7 @@ defmodule RefmdWeb.DbscControllerTest do
     forged_conn =
       build_conn()
       |> Phoenix.ConnTest.init_test_session(%{"user_token" => user_token})
-      |> put_req_cookie(Dbsc.cookie_name(), "forged-cookie-value")
+      |> put_req_cookie(DbscController.cookie_name(), "forged-cookie-value")
       |> post(~p"/api/socket-token")
 
     assert forged_conn.status == 401
@@ -154,7 +155,7 @@ defmodule RefmdWeb.DbscControllerTest do
     ok_conn =
       build_conn()
       |> Phoenix.ConnTest.init_test_session(%{"user_token" => user_token})
-      |> put_req_cookie(Dbsc.cookie_name(), dbsc_cookie)
+      |> put_req_cookie(DbscController.cookie_name(), dbsc_cookie)
       |> post(~p"/api/socket-token")
 
     assert json_response(ok_conn, 200)["token"] |> is_binary()
@@ -182,7 +183,7 @@ defmodule RefmdWeb.DbscControllerTest do
       |> post("/api/dbsc/refresh")
 
     assert wrong_proof_conn.status == 403
-    refute Map.has_key?(wrong_proof_conn.resp_cookies, Dbsc.cookie_name())
+    refute Map.has_key?(wrong_proof_conn.resp_cookies, DbscController.cookie_name())
     {fresh_challenge, ^session_id} = extract_refresh_challenge(wrong_proof_conn)
     assert fresh_challenge != refresh_challenge
 
@@ -198,7 +199,7 @@ defmodule RefmdWeb.DbscControllerTest do
 
     refresh_body = json_response(refresh_conn, 200)
     assert refresh_body["session_identifier"] == session_id
-    new_cookie = refresh_conn.resp_cookies[Dbsc.cookie_name()].value
+    new_cookie = refresh_conn.resp_cookies[DbscController.cookie_name()].value
     assert is_binary(new_cookie)
 
     # Replaying the exact same proof is rejected (challenge was consumed).
@@ -215,7 +216,7 @@ defmodule RefmdWeb.DbscControllerTest do
     sessions_resp =
       build_conn()
       |> Phoenix.ConnTest.init_test_session(%{"user_token" => user_token})
-      |> put_req_cookie(Dbsc.cookie_name(), new_cookie)
+      |> put_req_cookie(DbscController.cookie_name(), new_cookie)
       |> get(~p"/api/account/sessions")
       |> json_response(200)
 
@@ -237,7 +238,7 @@ defmodule RefmdWeb.DbscControllerTest do
              "continue" => false
            }
 
-    assert terminated_conn.resp_cookies[Dbsc.cookie_name()].max_age == 0
+    assert terminated_conn.resp_cookies[DbscController.cookie_name()].max_age == 0
     assert Repo.get_by!(DbscSession, session_id: session_id).revoked_at != nil
   end
 
@@ -264,11 +265,14 @@ defmodule RefmdWeb.DbscControllerTest do
       logout_conn =
         build_conn()
         |> Phoenix.ConnTest.init_test_session(%{"user_token" => user_token})
-        |> put_req_cookie(Dbsc.cookie_name(), reg_conn.resp_cookies[Dbsc.cookie_name()].value)
+        |> put_req_cookie(
+          DbscController.cookie_name(),
+          reg_conn.resp_cookies[DbscController.cookie_name()].value
+        )
         |> post("/logout")
 
       assert redirected_to(logout_conn) == "/login"
-      assert logout_conn.resp_cookies[Dbsc.cookie_name()].max_age == 0
+      assert logout_conn.resp_cookies[DbscController.cookie_name()].max_age == 0
 
       after_logout =
         build_conn()

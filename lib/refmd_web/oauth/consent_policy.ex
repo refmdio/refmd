@@ -25,7 +25,7 @@ defmodule RefmdWeb.OAuth.ConsentPolicy do
         # user signs out everywhere.
         {:authenticated,
          %{
-           subject: Refmd.AuthZ.PrincipalStore.subject(id),
+           subject: Refmd.OAuth.PrincipalStore.subject(id),
            auth_time: System.system_time(:second)
          }}
 

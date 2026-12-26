@@ -1,4 +1,4 @@
-defmodule RefmdWeb.PublicationOG do
+defmodule RefmdWeb.Views.Publication.OG do
   @moduledoc """
   Generates 1200x630 Open Graph preview card PNGs for published documents,
   styled with the publication's theme palette and bundled Latin/CJK fonts.

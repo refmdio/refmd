@@ -60,6 +60,9 @@ config :refmd, :rebuild_web_client, System.get_env("REFMD_WEB_CLIENT") != "off"
 # Signs login tokens and keys login code hashes. Not for production use.
 config :refmd, :token_signing_secret, "dev-only-token-signing-secret-0123456789abcdef"
 
+config :refmd, Refmd.Federation,
+  key_encryption_secret: "mHBh3wuVtkgATxP35KlmNuN4HpqR5aEsqTlh29GHsZLFuQurU9eILiFMQaeu1hA8"
+
 # Do not include metadata nor timestamps in development logs
 config :logger, :default_formatter, format: "[$level] $message\n"
 

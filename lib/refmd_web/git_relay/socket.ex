@@ -14,7 +14,8 @@ defmodule RefmdWeb.GitRelay.Socket do
 
   @behaviour WebSock
 
-  alias RefmdWeb.GitRelay.{Limits, Policy}
+  alias Refmd.GitRelay.Policy
+  alias RefmdWeb.GitRelay.Limits
 
   @connect_timeout_ms 10_000
   @max_duration_ms 60_000

@@ -109,11 +109,11 @@ defmodule Refmd.Sync.MembershipsTest do
     for _ <- 1..8, do: Objects.account_workspaces(acct)
 
     {_, captured_acct} =
-      Refmd.Perf.ServerBench.Helpers.capture_sql_queries(fn ->
+      Refmd.SqlHelpers.capture_sql_queries(fn ->
         assert Objects.account_workspaces(acct) == [ws]
       end)
 
-    plan_acct = Refmd.Perf.ServerBench.Helpers.explain_objects_selects(captured_acct)
+    plan_acct = Refmd.SqlHelpers.explain_objects_selects(captured_acct)
     refute plan_acct.seq_scan
     assert plan_acct.scan_node == "Bitmap Heap Scan"
     assert plan_acct.index_name == "objects_workspace_auth_account_ids_gin_index"
@@ -122,11 +122,11 @@ defmodule Refmd.Sync.MembershipsTest do
     fresh_acct = :crypto.strong_rand_bytes(16)
 
     {_, captured_list} =
-      Refmd.Perf.ServerBench.Helpers.capture_sql_queries(fn ->
+      Refmd.SqlHelpers.capture_sql_queries(fn ->
         assert Memberships.list(fresh_acct) == []
       end)
 
-    plan_list = Refmd.Perf.ServerBench.Helpers.explain_objects_selects(captured_list)
+    plan_list = Refmd.SqlHelpers.explain_objects_selects(captured_list)
     refute plan_list.seq_scan
     assert plan_list.scan_node == "Bitmap Heap Scan"
     assert plan_list.index_name == "objects_workspace_auth_account_ids_gin_index"
@@ -284,12 +284,12 @@ defmodule Refmd.Sync.MembershipsTest do
 
     # 1. workspace_principals uses objects_scope_type_position_index
     {principals, cap_principals} =
-      Refmd.Perf.ServerBench.Helpers.capture_sql_queries(fn ->
+      Refmd.SqlHelpers.capture_sql_queries(fn ->
         Objects.workspace_principals(ws)
       end)
 
     assert Enum.sort(principals) == Enum.sort([acct, other_acct])
-    plan_principals = Refmd.Perf.ServerBench.Helpers.explain_objects_selects(cap_principals)
+    plan_principals = Refmd.SqlHelpers.explain_objects_selects(cap_principals)
     refute plan_principals.seq_scan
     assert plan_principals.index_name == "objects_scope_type_position_index"
     assert plan_principals.rows_filtered == 0
@@ -299,14 +299,14 @@ defmodule Refmd.Sync.MembershipsTest do
     refute Objects.resource_exists?(ws, :crypto.strong_rand_bytes(16))
 
     {{page_objs, complete?}, cap_res_page} =
-      Refmd.Perf.ServerBench.Helpers.capture_sql_queries(fn ->
+      Refmd.SqlHelpers.capture_sql_queries(fn ->
         Objects.resource_page(ws, acct, target_res, 0)
       end)
 
     assert complete?
     # Both position 1501 (SnapshotV2) and position 1502 (LinkKeysV2) reference target_res
     assert Enum.map(page_objs, &elem(&1, 0)) == [1_501, 1_502]
-    plan_res_page = Refmd.Perf.ServerBench.Helpers.explain_objects_selects(cap_res_page)
+    plan_res_page = Refmd.SqlHelpers.explain_objects_selects(cap_res_page)
     refute plan_res_page.seq_scan
     assert plan_res_page.index_name == "objects_workspace_resource_ids_gin_index"
     assert plan_res_page.rows_filtered == 0
@@ -316,12 +316,12 @@ defmodule Refmd.Sync.MembershipsTest do
 
     # 3. Guests.covered_resources and Guests.covering_links (0, 1, and multi-resource partial overlap!)
     {covered_a, cap_covered} =
-      Refmd.Perf.ServerBench.Helpers.capture_sql_queries(fn ->
+      Refmd.SqlHelpers.capture_sql_queries(fn ->
         Guests.covered_resources(ws, link_a)
       end)
 
     assert covered_a == MapSet.new([target_res, shared_res_2])
-    plan_covered = Refmd.Perf.ServerBench.Helpers.explain_objects_selects(cap_covered)
+    plan_covered = Refmd.SqlHelpers.explain_objects_selects(cap_covered)
     refute plan_covered.seq_scan
     assert plan_covered.index_name == "objects_workspace_link_position_index"
     assert plan_covered.rows_filtered == 0
@@ -332,12 +332,12 @@ defmodule Refmd.Sync.MembershipsTest do
 
     # link_b only covers shared_res_2 (partial overlap with {target_res, shared_res_2}) and MUST be included!
     {covering, cap_covering} =
-      Refmd.Perf.ServerBench.Helpers.capture_sql_queries(fn ->
+      Refmd.SqlHelpers.capture_sql_queries(fn ->
         Guests.covering_links(ws, MapSet.new([target_res, shared_res_2]))
       end)
 
     assert covering == MapSet.new([link_a, link_b])
-    plan_covering = Refmd.Perf.ServerBench.Helpers.explain_objects_selects(cap_covering)
+    plan_covering = Refmd.SqlHelpers.explain_objects_selects(cap_covering)
     refute plan_covering.seq_scan
     assert plan_covering.index_name == "objects_workspace_resource_ids_gin_index"
     # GIN `&&` fetches only the 3 rows referencing {target_res, shared_res_2}
@@ -355,12 +355,12 @@ defmodule Refmd.Sync.MembershipsTest do
 
     # 4. Ephemeral cleanup cutoff lookup uses objects_ephemeral_stored_at_index
     {expired_ids, cap_ephemeral} =
-      Refmd.Perf.ServerBench.Helpers.capture_sql_queries(fn ->
+      Refmd.SqlHelpers.capture_sql_queries(fn ->
         Cleanup.expired_message_ids(now)
       end)
 
     assert length(expired_ids) == 1
-    plan_ephemeral = Refmd.Perf.ServerBench.Helpers.explain_objects_selects(cap_ephemeral)
+    plan_ephemeral = Refmd.SqlHelpers.explain_objects_selects(cap_ephemeral)
     refute plan_ephemeral.seq_scan
     assert plan_ephemeral.index_name == "objects_ephemeral_stored_at_index"
     assert plan_ephemeral.rows_filtered == 0

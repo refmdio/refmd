@@ -7,7 +7,7 @@ defmodule Refmd.Perf.ServerBench.NifBench do
   alias Refmd.{Protocol, Renderer}
   alias Refmd.Perf.ServerBench.Helpers
   alias Refmd.Sync.Codec
-  alias RefmdWeb.PublicationOG
+  alias RefmdWeb.Views.Publication.OG, as: PublicationOG
 
   def run(scenario) do
     bench_s2s_sign_and_verify()

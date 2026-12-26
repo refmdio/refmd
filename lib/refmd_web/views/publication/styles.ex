@@ -1,4 +1,4 @@
-defmodule RefmdWeb.PublicationHTML.Styles do
+defmodule RefmdWeb.Views.Publication.Styles do
   @moduledoc false
 
   alias Refmd.Publishing

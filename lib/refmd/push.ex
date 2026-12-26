@@ -8,6 +8,8 @@ defmodule Refmd.Push do
 
   use GenServer
 
+  alias Refmd.NetPolicy
+
   @table :refmd_push_subscriptions
   @max_per_user 16
 
@@ -74,13 +76,10 @@ defmodule Refmd.Push do
       host == "" or uri.userinfo != nil ->
         {:error, :missing_host}
 
-      host in ["localhost", "localhost."] or
-        String.ends_with?(host, ".localhost") or
-        String.ends_with?(host, ".local") or
-          String.ends_with?(host, ".internal") ->
+      NetPolicy.local_hostname?(host) ->
         {:error, :private_host}
 
-      not allowed_host_ip?(host) ->
+      not NetPolicy.allowed_host_literal?(host) ->
         {:error, :private_host}
 
       byte_size(endpoint) > 2048 ->
@@ -88,15 +87,6 @@ defmodule Refmd.Push do
 
       true ->
         :ok
-    end
-  end
-
-  defp allowed_host_ip?(host) do
-    bare = host |> String.trim_leading("[") |> String.trim_trailing("]")
-
-    case :inet.parse_address(String.to_charlist(bare)) do
-      {:ok, ip} -> RefmdWeb.GitRelay.Policy.public_ip?(ip)
-      {:error, _} -> true
     end
   end
 
