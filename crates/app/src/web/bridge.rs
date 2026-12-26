@@ -156,6 +156,7 @@ struct Shared {
     queued: RefCell<Vec<(u32, String)>>,
     events: RefCell<Option<mpsc::UnboundedSender<WorkerMessage>>>,
     worker_ready: Cell<bool>,
+    signed_out: Cell<bool>,
     dropped: Cell<bool>,
 }
 
@@ -227,7 +228,7 @@ impl Bridge {
             };
             if matches!(message, WorkerMessage::Ready) {
                 ready_state.worker_ready.set(true);
-                if !ready_state.dropped.get() {
+                if !ready_state.dropped.get() && !ready_state.signed_out.get() {
                     let _ = worker_for_ready
                         .post_message(&JsValue::from_str(r#"{"__refmd_control":"elect_leader"}"#));
                 }
@@ -254,6 +255,24 @@ impl Bridge {
         let bus_state = shared.clone();
         let bus_tab_id = tab_id.clone();
         let bus_register = send_tab_here.clone();
+        let worker_for_bus = worker.clone();
+        let handle_bus_sign_out = move |state: &Rc<Shared>, candidate_worker: &Worker| {
+            state.signed_out.set(true);
+            state.ready.set(false);
+            state.queued.borrow_mut().clear();
+            // Cancel any non-leader candidate worker in this tab so it never
+            // acquires `"refmd-store"` and re-opens the store during sign-out
+            // or account switch. The active leader worker ignores this control
+            // message so it can finish delivering the RPC reply and hold the
+            // lock until its owning bridge shuts down.
+            if state.worker_ready.get() {
+                let _ = candidate_worker.post_message(&JsValue::from_str(
+                    r#"{"__refmd_control":"cancel_candidate"}"#,
+                ));
+            } else {
+                candidate_worker.terminate();
+            }
+        };
         let on_bus = Closure::<dyn FnMut(JsValue)>::new(move |event: JsValue| {
             let Some(text) = js_sys::Reflect::get(&event, &"data".into())
                 .ok()
@@ -266,6 +285,9 @@ impl Bridge {
             };
             match msg {
                 BusMessage::LeaderHere { leader } => {
+                    if bus_state.signed_out.get() || bus_state.dropped.get() {
+                        return;
+                    }
                     let changed = bus_state.connected_leader.borrow().as_deref() != Some(&leader);
                     if changed {
                         bus_state.ready.set(false);
@@ -282,15 +304,31 @@ impl Bridge {
                     }
                 }
                 BusMessage::Event { message } => {
+                    if matches!(
+                        message,
+                        WorkerMessage::Status {
+                            status: Status::SignedOut
+                        }
+                    ) {
+                        handle_bus_sign_out(&bus_state, &worker_for_bus);
+                    }
                     if let Some(events) = bus_state.events.borrow().as_ref() {
                         let _ = events.unbounded_send(message);
                     }
                 }
                 BusMessage::EventExcept { exclude, message } => {
-                    if exclude != bus_tab_id
-                        && let Some(events) = bus_state.events.borrow().as_ref()
-                    {
-                        let _ = events.unbounded_send(message);
+                    if exclude != bus_tab_id {
+                        if matches!(
+                            message,
+                            WorkerMessage::Status {
+                                status: Status::SignedOut
+                            }
+                        ) {
+                            handle_bus_sign_out(&bus_state, &worker_for_bus);
+                        }
+                        if let Some(events) = bus_state.events.borrow().as_ref() {
+                            let _ = events.unbounded_send(message);
+                        }
                     }
                 }
                 BusMessage::TabHere { .. } => {}
@@ -364,7 +402,10 @@ impl Bridge {
                         }
                     });
                     let _ = wasm_bindgen_futures::JsFuture::from(delay).await;
-                    if poll_state.dropped.get() || poll_state.ready.get() {
+                    if poll_state.dropped.get()
+                        || poll_state.ready.get()
+                        || poll_state.signed_out.get()
+                    {
                         break;
                     }
                     poll_register();
@@ -559,7 +600,13 @@ impl Bridge {
         let id = self.next_id.get();
         self.next_id.set(id.wrapping_add(1));
         let (sender, receiver) = oneshot::channel();
-        if self.shared.dropped.get() {
+        if self.shared.dropped.get()
+            || (self.shared.signed_out.get()
+                && !matches!(
+                    call,
+                    Call::SignOut | Call::SwitchAccount | Call::RemoveLocalData { .. }
+                ))
+        {
             let _ = sender.send(Err("the engine stopped".to_owned()));
         } else {
             self.shared.pending.borrow_mut().insert(id, sender);
@@ -637,6 +684,7 @@ pub fn register_service_worker() {
     }
     let options = web_sys::RegistrationOptions::new();
     options.set_scope("/");
+    options.set_update_via_cache(web_sys::ServiceWorkerUpdateViaCache::None);
     let registration = navigator
         .service_worker()
         .register_with_options("/sw.js", &options);
@@ -785,10 +833,49 @@ pub fn sign_in() {
     }
 }
 
-/// Ends the page's session with the server: posts the sign-out form with the
-/// page's CSRF token, which returns to the sign-in page.
-pub fn end_server_session() {
+const LOGOUT_TIMEOUT_MS: i32 = 3_000;
+
+/// Ends the page's session with the server via `POST /api/session/logout`
+/// (which does not depend on an unexpired HTML CSRF meta token) and replaces
+/// the current history entry with `/login`. Falls back to the `/logout` form
+/// submission (or `/login`) if the request fails or times out while offline.
+pub async fn end_server_session_async() {
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let signed_out = (async {
+        let init = web_sys::RequestInit::new();
+        init.set_method("POST");
+        init.set_credentials(web_sys::RequestCredentials::SameOrigin);
+        init.set_body(&JsValue::from_str("{}"));
+        let timeout = super::browser::FetchTimeout::new(&window, LOGOUT_TIMEOUT_MS).ok();
+        if let Some(ref guard) = timeout {
+            init.set_signal(Some(guard.signal()));
+        }
+        let request = web_sys::Request::new_with_str_and_init("/api/session/logout", &init).ok()?;
+        let _ = request.headers().set("Accept", "application/json");
+        let _ = request.headers().set("Content-Type", "application/json");
+        let value = wasm_bindgen_futures::JsFuture::from(window.fetch_with_request(&request))
+            .await
+            .ok()?;
+        let response: web_sys::Response = value.dyn_into().ok()?;
+        Some(response.ok())
+    })
+    .await
+    .unwrap_or(false);
+
+    if signed_out {
+        if window.location().replace("/login").is_err() {
+            let _ = window.location().set_href("/login");
+        }
+    } else {
+        submit_logout_form();
+    }
+}
+
+fn submit_logout_form() {
     let Some(document) = web_sys::window().and_then(|window| window.document()) else {
+        sign_in();
         return;
     };
     let token = document

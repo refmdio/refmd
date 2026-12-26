@@ -8,10 +8,14 @@ defmodule RefmdWeb.Endpoint do
 
   # Before every static file, so the client's own files carry the headers too.
   plug RefmdWeb.Plugs.Isolation
+  plug RefmdWeb.Plugs.StaticCache
 
   # The web client's release bundle, served with the gzip files that
   # `mix phx.digest` writes, to meet the download size of the requirements.
-  plug Plug.Static, at: "/rekindle", from: {Rekindle.Phoenix, :public_root, [:refmd]}, gzip: true
+  plug Plug.Static,
+    at: "/rekindle",
+    from: {Rekindle.Phoenix, :public_root, [:refmd]},
+    gzip: not code_reloading?
 
   # The session is stored in the cookie, signed and encrypted, so that
   # nothing in it, such as a flash message, can be read from the cookie.
@@ -57,24 +61,21 @@ defmodule RefmdWeb.Endpoint do
     at: "/fonts/web",
     from: {:refmd, "priv/static/fonts/web"},
     brotli: true,
-    gzip: true,
-    headers: %{"cache-control" => "public, max-age=31536000, immutable"}
+    gzip: true
 
   # The official plugins the web client runs, named by their hashes
   # (docs/plugins.md, section 8; mix refmd.web_plugins).
   plug Plug.Static,
     at: "/plugins/web",
     from: {:refmd, "priv/static/plugins/web"},
-    gzip: true,
-    headers: %{"cache-control" => "public, max-age=31536000, immutable"}
+    gzip: true
 
   # Optional Neovim WASI binary and minimal runtime, fetched on demand when
   # the user enables Neovim mode (mix refmd.nvim_assets).
   plug Plug.Static,
     at: "/nvim",
     from: {:refmd, "priv/static/nvim"},
-    gzip: true,
-    headers: %{"cache-control" => "public, max-age=31536000, immutable"}
+    gzip: true
 
   plug Plug.Static,
     at: "/",

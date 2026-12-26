@@ -22,11 +22,12 @@ pub(super) struct Instance {
     next: Cell<u32>,
     pub(super) dead: Rc<Cell<bool>>,
     _on_message: Closure<dyn FnMut(MessageEvent)>,
+    _on_error: Closure<dyn FnMut(JsValue)>,
 }
 
 #[derive(Default)]
 struct InstanceState {
-    loaded: Option<oneshot::Sender<()>>,
+    loaded: Option<oneshot::Sender<Result<(), PluginError>>>,
     ready: Option<oneshot::Sender<Result<(), PluginError>>>,
     pending: Option<(u32, oneshot::Sender<Result<Value, PluginError>>)>,
     /// The CPU time left for the current request, in milliseconds, as of
@@ -100,18 +101,65 @@ impl Instance {
             })
         };
         worker.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
+        let on_error = {
+            let (state, dead, worker) = (state.clone(), dead.clone(), worker.clone());
+            Closure::<dyn FnMut(JsValue)>::new(move |event: JsValue| {
+                if let Ok(err_event) = event.clone().dyn_into::<web_sys::Event>() {
+                    err_event.prevent_default();
+                }
+                let detail = field(&event, "message")
+                    .as_string()
+                    .map(|m| m.trim().to_owned())
+                    .filter(|m| !m.is_empty());
+                let message = match detail {
+                    Some(detail) => format!("the plugin worker failed: {detail}"),
+                    None => "the plugin worker failed".to_owned(),
+                };
+                dead.set(true);
+                disarm(&state);
+                clear_deadline(&state);
+                worker.terminate();
+                let (loaded, ready, pending) = {
+                    let mut state = state.borrow_mut();
+                    (
+                        state.loaded.take(),
+                        state.ready.take(),
+                        state.pending.take(),
+                    )
+                };
+                if let Some(loaded) = loaded {
+                    let _ = loaded.send(Err(PluginError::failed(message.clone())));
+                }
+                if let Some(ready) = ready {
+                    let _ = ready.send(Err(PluginError::failed(message.clone())));
+                }
+                if let Some((_, sender)) = pending {
+                    let _ = sender.send(Err(PluginError::failed(message)));
+                }
+            })
+        };
+        worker.set_onerror(Some(on_error.as_ref().unchecked_ref()));
+
         // The worker listens once its module has loaded (bounded by a startup
         // timeout so a broken or hanging worker never blocks forever).
         const START_TIMEOUT_MS: i32 = 10_000;
         match await_with_timeout(listening, START_TIMEOUT_MS).await {
-            Ok(Ok(())) => {}
+            Ok(Ok(Ok(()))) => {}
+            Ok(Ok(Err(error))) => {
+                worker.set_onmessage(None);
+                worker.set_onerror(None);
+                worker.terminate();
+                return Err(error);
+            }
             Ok(Err(_)) => {
                 worker.set_onmessage(None);
+                worker.set_onerror(None);
                 worker.terminate();
                 return Err(PluginError::failed("the plugin worker did not start"));
             }
             Err(()) => {
                 worker.set_onmessage(None);
+                worker.set_onerror(None);
                 worker.terminate();
                 return Err(PluginError::limit(
                     "the plugin worker took too long to load",
@@ -148,6 +196,7 @@ impl Instance {
         };
         if let Err(error) = started {
             worker.set_onmessage(None);
+            worker.set_onerror(None);
             worker.terminate();
             return Err(error);
         }
@@ -157,6 +206,7 @@ impl Instance {
             next: Cell::new(0),
             dead,
             _on_message: on_message,
+            _on_error: on_error,
         }))
     }
 
@@ -214,6 +264,10 @@ impl Instance {
 
 impl Drop for Instance {
     fn drop(&mut self) {
+        disarm(&self.state);
+        clear_deadline(&self.state);
+        self.worker.set_onmessage(None);
+        self.worker.set_onerror(None);
         self.worker.terminate();
     }
 }
@@ -327,6 +381,13 @@ fn disarm(state: &Rc<RefCell<InstanceState>>) {
     }
 }
 
+/// Clears the wall-clock deadline timer of the current request, if armed.
+fn clear_deadline(state: &Rc<RefCell<InstanceState>>) {
+    if let Some((handle, _)) = state.borrow_mut().deadline.take() {
+        window().clear_timeout_with_handle(handle);
+    }
+}
+
 fn field(object: &JsValue, name: &str) -> JsValue {
     Reflect::get(object, &JsValue::from_str(name)).unwrap_or(JsValue::UNDEFINED)
 }
@@ -343,7 +404,7 @@ fn handle(
     match field(data, "kind").as_string().as_deref() {
         Some("loaded") => {
             if let Some(loaded) = state.borrow_mut().loaded.take() {
-                let _ = loaded.send(());
+                let _ = loaded.send(Ok(()));
             }
         }
         Some("ready") => {

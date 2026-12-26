@@ -63,6 +63,8 @@ enum TabMessage {
 
 thread_local! {
     static SESSION: RefCell<Option<WebSession>> = const { RefCell::new(None) };
+    static PENDING_SIGN_OUT: RefCell<Option<Id>> = const { RefCell::new(None) };
+    static SIGNING_OUT: Cell<bool> = const { Cell::new(false) };
     static STARTING: Cell<bool> = const { Cell::new(false) };
     static LEADER_MODE: Cell<bool> = const { Cell::new(false) };
     static ELECTING: Cell<bool> = const { Cell::new(false) };
@@ -151,6 +153,9 @@ fn current_status() -> Status {
 }
 
 fn connect_tab(tab_id: String) {
+    if !LEADER_MODE.with(Cell::get) {
+        return;
+    }
     let leader = current_leader_id();
     let status = current_status();
     let already = CONNECTED_TABS.with(|tabs| {
@@ -318,6 +323,12 @@ pub fn start() -> Result<(), JsValue> {
                 }
                 "shutdown" => {
                     shutdown_worker();
+                    return;
+                }
+                "cancel_candidate" => {
+                    if !LEADER_MODE.with(Cell::get) {
+                        shutdown_worker();
+                    }
                     return;
                 }
                 _ => {}
@@ -511,8 +522,11 @@ async fn answer_for_tab(source_tab: Option<&str>, call: Call) -> Result<Reply, S
         return guest_worker::answer(call).await;
     }
     // After a leader failover, a follower tab may issue an RPC before
-    // `Call::Start` runs on the new leader; open the session automatically.
+    // `Call::Start` runs on the new leader; open the session automatically
+    // unless sign-out or account switch is already tearing down the session.
     if LEADER_MODE.with(Cell::get)
+        && !SIGNING_OUT.with(Cell::get)
+        && PENDING_SIGN_OUT.with(|slot| slot.borrow().is_none())
         && needs_active_session(&call)
         && SESSION.with(|session| session.borrow().is_none())
     {
@@ -779,6 +793,7 @@ async fn answer_for_tab(source_tab: Option<&str>, call: Call) -> Result<Reply, S
 /// account. Unless `wait` is set, another tab holding the store is reported
 /// instead of waited for.
 async fn start_session(wait: bool) -> Result<Start, String> {
+    SIGNING_OUT.with(|flag| flag.set(false));
     // If another tab's `Start` is already in progress on this leader, wait for
     // it to finish instead of failing with a concurrent startup error.
     for _ in 0..200 {
@@ -902,6 +917,7 @@ fn full_device() -> bool {
 /// device: creates its device keys and opens its session, which waits for
 /// another device or the recovery key to certify it.
 async fn add_this_device() -> Result<Start, String> {
+    SIGNING_OUT.with(|flag| flag.set(false));
     let _guard = StartGuard::acquire()?;
     if SESSION.with(|session| session.borrow().is_some()) {
         return start_session(false).await;
@@ -1055,6 +1071,7 @@ async fn create_account(
     recovery_key: String,
     language: Option<String>,
 ) -> Result<Reply, String> {
+    SIGNING_OUT.with(|flag| flag.set(false));
     let display_name = display_name.trim().to_owned();
     if display_name.is_empty() {
         return Err("display name is required".into());
@@ -1125,7 +1142,7 @@ async fn reset_account(
     let Some(session) = SESSION.with(|session| session.borrow_mut().take()) else {
         return Err(Error::NoAccount.to_string());
     };
-    let previous = stop_session(session).await;
+    let previous = stop_session(session, false).await;
     delete_account_files(previous).await?;
     new_account(
         true,
@@ -1208,20 +1225,20 @@ async fn new_account(
     })
 }
 
-/// Stops `session` and waits until the synchronization loop releases the
-/// engine so its database file can be deleted.
-async fn stop_session(session: WebSession) -> Id {
+/// Stops `session` and synchronously closes its SQLite connection so its OPFS
+/// access handles can be deleted or paused immediately without waiting for
+/// background WebSocket tasks to finish unwinding.
+async fn stop_session(session: WebSession, save_checkpoints: bool) -> Id {
     let account = session.account();
-    let engine = session.engine().clone();
+    if let Ok(mut engine) = session.engine().try_borrow_mut() {
+        if save_checkpoints {
+            let _ = engine.save_all_workspace_checkpoints();
+        }
+        engine.store_mut().close_for_shutdown();
+    }
     session.stop();
     drop(session);
-    for _ in 0..50 {
-        if Rc::strong_count(&engine) == 1 {
-            break;
-        }
-        gloo_timers::future::sleep(std::time::Duration::from_millis(100)).await;
-    }
-    drop(engine);
+    gloo_timers::future::TimeoutFuture::new(0).await;
     account
 }
 
@@ -1255,15 +1272,27 @@ async fn remove_local_data(account: Id) -> Result<(), String> {
 
 /// Stops synchronizing and deletes this browser's data and key of the
 /// account (docs/storage.md, section 7).
+///
+/// Retains `"refmd-store"` leadership until the caller shuts down its bridge
+/// after clearing the server session cookie so sibling candidate workers cannot
+/// fail over and re-open the store with the still-live cookie. If deleting
+/// local files fails, keeps `PENDING_SIGN_OUT` so a retry finishes deletion.
 async fn sign_out() -> Result<(), String> {
-    let Some(session) = SESSION.with(|session| session.borrow_mut().take()) else {
-        tabs::release();
-        return Ok(());
+    SIGNING_OUT.with(|flag| flag.set(true));
+    let target = match SESSION.with(|session| session.borrow_mut().take()) {
+        Some(session) => {
+            let account = stop_session(session, false).await;
+            PENDING_SIGN_OUT.with(|slot| *slot.borrow_mut() = Some(account));
+            Some(account)
+        }
+        None => PENDING_SIGN_OUT.with(|slot| *slot.borrow()),
     };
-    let account = stop_session(session).await;
-    let deleted = delete_account_files(account).await;
-    tabs::release();
-    deleted?;
+    if let Some(account) = target {
+        opfs::install().await?;
+        delete_account_files(account).await?;
+        PENDING_SIGN_OUT.with(|slot| *slot.borrow_mut() = None);
+    }
+    opfs::pause();
     post(&WorkerMessage::Status {
         status: Status::SignedOut,
     });
@@ -1273,13 +1302,18 @@ async fn sign_out() -> Result<(), String> {
 /// Stops synchronizing the active account without deleting its encrypted
 /// database or keys, so the user can switch to another account and later
 /// return without re-enrolling.
+///
+/// Retains `"refmd-store"` leadership until the caller shuts down its bridge
+/// after ending the server cookie session so no sibling tab's candidate worker
+/// can fail over and re-bind `keys::remember_last`.
 async fn switch_account() -> Result<(), String> {
-    let Some(session) = SESSION.with(|session| session.borrow_mut().take()) else {
-        return Ok(());
-    };
-    let account = stop_session(session).await;
-    let encoded = encode_id(&account);
-    let _ = keys::clear_last(&encoded).await;
+    SIGNING_OUT.with(|flag| flag.set(true));
+    if let Some(session) = SESSION.with(|session| session.borrow_mut().take()) {
+        let account = stop_session(session, true).await;
+        let encoded = encode_id(&account);
+        let _ = keys::clear_last(&encoded).await;
+    }
+    opfs::pause();
     post(&WorkerMessage::Status {
         status: Status::SignedOut,
     });

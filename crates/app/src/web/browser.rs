@@ -115,22 +115,7 @@ impl WebShell {
         } else {
             crate::shared::opening::OpeningState::for_sign_in_check()
         };
-        let started = if is_guest_link {
-            Bridge::start_direct()
-        } else {
-            Bridge::start()
-        };
-        match started {
-            Ok(bridge) => {
-                self.listen(&bridge, window, cx);
-                self.bridge = Some(bridge);
-                self.start(window, cx);
-            }
-            Err(error) => {
-                self.screen = Screen::Failed(tr_with("web.engine_failed", &[("error", &error)]));
-                cx.notify();
-            }
-        }
+        self.start(window, cx);
     }
 
     pub(super) fn install_popstate(

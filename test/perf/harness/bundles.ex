@@ -75,12 +75,15 @@ defmodule PerfHarness.Bundles do
     end)
     |> Enum.each(fn path ->
       gz_path = path <> ".gz"
+      br_path = path <> ".br"
 
       needs_gz? =
-        not File.exists?(gz_path) or
-          File.stat!(gz_path).mtime < File.stat!(path).mtime
+        Path.basename(path) == "entry.js" or
+          not File.exists?(gz_path) or
+          File.stat!(gz_path, time: :posix).mtime <= File.stat!(path, time: :posix).mtime
 
       if needs_gz? do
+        _ = File.rm(br_path)
         File.write!(gz_path, :zlib.gzip(File.read!(path)))
       end
     end)

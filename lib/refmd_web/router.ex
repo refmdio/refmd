@@ -159,6 +159,22 @@ defmodule RefmdWeb.Router do
         :guest_get_chunk
   end
 
+  # Browser-initiated JSON session termination: works even when the session
+  # has already expired, guarded by `ApiCsrf` (`Sec-Fetch-Site` / `Origin` /
+  # `Referer` + non-form media type).
+  pipeline :api_session do
+    plug :accepts, ["json"]
+    plug :fetch_session
+    plug :assign_cookie_auth
+    plug RefmdWeb.Plugs.ApiCsrf, format: :json
+  end
+
+  scope "/api/session", RefmdWeb do
+    pipe_through :api_session
+
+    post "/logout", SessionController, :logout
+  end
+
   # Browser-initiated W3C DBSC registration and refresh requests (no CSRF form
   # token; guarded by `Sec-Fetch-Site` same-origin checks and device key proofs).
   pipeline :dbsc do
@@ -275,4 +291,6 @@ defmodule RefmdWeb.Router do
     get "/:workspace", PageController, :workspace
     get "/:workspace/:document", PageController, :document
   end
+
+  defp assign_cookie_auth(conn, _opts), do: assign(conn, :api_auth_method, :cookie)
 end

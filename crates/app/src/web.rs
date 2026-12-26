@@ -37,6 +37,10 @@ use bridge::Bridge;
 use enroll::{EnrollEvent, EnrollView};
 
 use crate::i18n::{Language, tr, tr_with};
+use crate::shared::opening::{
+    OpeningState, PendingSignOut, WebFailureKind, format_web_failure, is_storage_busy_error,
+    resolve_share_link_url,
+};
 use crate::shared::panels::members::{HandleAvailability, is_valid_handle_localpart};
 use crate::shared::theme_parts::{PINNED_MONO, SafeTone, protected_surface, safe_text};
 use crate::shared::workbench::{Workbench, WorkbenchEvent};
@@ -51,7 +55,28 @@ pub use language::{LANGUAGE_STORE, apply_language, language_choice, remove_loadi
 
 /// A message for the user about a failed request.
 fn failure(error: &str) -> String {
+    if is_storage_busy_error(error) {
+        log_web_diagnostic("request", error);
+        return tr("web.storage_busy").to_string();
+    }
     tr_with("error.other", &[("error", error)]).to_string()
+}
+
+pub(super) fn log_web_diagnostic(context: &str, error: &str) {
+    web_sys::console::warn_1(&wasm_bindgen::JsValue::from_str(&format!(
+        "[refmd] {context}: {error}"
+    )));
+}
+
+pub(super) fn present_web_failure(
+    kind: WebFailureKind,
+    context: &str,
+    error: &str,
+) -> SharedString {
+    if is_storage_busy_error(error) {
+        log_web_diagnostic(context, error);
+    }
+    format_web_failure(kind, error)
 }
 
 enum Screen {
@@ -115,8 +140,15 @@ pub struct WebShell {
     /// The active account ID (base64url) once opened or created, used to scope
     /// per-account appearance storage and wipe it on sign-out.
     active_account: Option<String>,
+    /// Tracks an in-flight or failed sign-out so `[再試行]` on `Screen::Failed`
+    /// retries sign-out and local data deletion instead of reopening notes.
+    pending_sign_out: PendingSignOut,
+    /// Retained full share-link URL (including `#secret` before the address bar
+    /// strips it) so clicking retry after a transient startup error still opens
+    /// an unregistered guest link.
+    pending_share_url: Option<String>,
     screen: Screen,
-    opening_state: crate::shared::opening::OpeningState,
+    opening_state: OpeningState,
     recovery_saved: bool,
     recovery_key_focus: FocusHandle,
     /// The latest connection state, which the workbench shows when it opens.
@@ -224,8 +256,10 @@ impl WebShell {
         let mut shell = Self {
             bridge: None,
             active_account: None,
+            pending_sign_out: PendingSignOut::default(),
+            pending_share_url: None,
             screen: Screen::Starting,
-            opening_state: crate::shared::opening::OpeningState::for_sign_in_check(),
+            opening_state: OpeningState::for_sign_in_check(),
             recovery_saved: false,
             recovery_key_focus,
             status: Status::Connecting,
@@ -267,10 +301,24 @@ impl WebShell {
             })
             .ok();
         }));
-        let is_guest_link = bridge::current_pathname().starts_with("/s/");
-        if is_guest_link {
-            shell.opening_state = crate::shared::opening::OpeningState::for_notes();
+        if bridge::current_pathname().starts_with("/s/") {
+            shell.opening_state = OpeningState::for_notes();
         }
+        shell.start(window, cx);
+        shell.install_pageshow(window, cx);
+        shell
+    }
+
+    fn bridge(&self) -> Option<Rc<Bridge>> {
+        self.bridge.clone()
+    }
+
+    fn ensure_bridge(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.bridge.as_ref().is_some_and(|b| !b.is_shutdown()) {
+            return true;
+        }
+        self.bridge = None;
+        let is_guest_link = bridge::current_pathname().starts_with("/s/");
         let started = if is_guest_link {
             Bridge::start_direct()
         } else {
@@ -278,20 +326,21 @@ impl WebShell {
         };
         match started {
             Ok(bridge) => {
-                shell.listen(&bridge, window, cx);
-                shell.bridge = Some(bridge);
-                shell.start(window, cx);
+                self.listen(&bridge, window, cx);
+                self.bridge = Some(bridge);
+                true
             }
             Err(error) => {
-                shell.screen = Screen::Failed(tr_with("web.engine_failed", &[("error", &error)]));
+                log_web_diagnostic("bridge_start", &error);
+                self.screen = Screen::Failed(present_web_failure(
+                    WebFailureKind::EngineStart,
+                    "bridge_start",
+                    &error,
+                ));
+                cx.notify();
+                false
             }
         }
-        shell.install_pageshow(window, cx);
-        shell
-    }
-
-    fn bridge(&self) -> Option<Rc<Bridge>> {
-        self.bridge.clone()
     }
 
     /// Forwards the worker's reports to this view.
@@ -315,17 +364,31 @@ impl WebShell {
     /// Opens the signed-in user's account, or shows what is needed first. A
     /// share link's page opens what the link shares instead, as its guest.
     fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.ensure_bridge(window, cx) {
+            return;
+        }
         match bridge::share_link() {
-            Some(url) => self.open_link(url, window, cx),
+            Some(url) => {
+                let resolved = resolve_share_link_url(url, &mut self.pending_share_url);
+                self.open_link(resolved, window, cx);
+            }
             None if passkeys::requested() => self.prepare_passkey(window, cx),
             None => self.request_start(Call::Start, window, cx),
+        }
+    }
+
+    pub(super) fn retry_failed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pending_sign_out.is_active() {
+            self.sign_out(window, cx);
+        } else {
+            self.start(window, cx);
         }
     }
 
     /// Shows the passkey sign-in, fetching the server's options so that the
     /// browser asks the authenticator within the user's click.
     fn prepare_passkey(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.opening_state = crate::shared::opening::OpeningState::for_notes();
+        self.opening_state = OpeningState::for_notes();
         self.screen = Screen::Passkey {
             options: None,
             busy: false,
@@ -390,7 +453,7 @@ impl WebShell {
                 }
             });
             password.update(cx, |input, cx| input.focus(window, cx));
-            self.opening_state = crate::shared::opening::OpeningState::for_notes();
+            self.opening_state = OpeningState::for_notes();
             self.screen = Screen::UnlockLink {
                 url,
                 password,
@@ -404,16 +467,17 @@ impl WebShell {
         let Some(bridge) = self.bridge() else {
             return;
         };
-        self.opening_state = crate::shared::opening::OpeningState::for_notes();
+        self.opening_state = OpeningState::for_notes();
         self.screen = Screen::Starting;
         cx.notify();
         let request = bridge.call(Call::OpenLink { url });
         self._tasks.push(cx.spawn_in(window, async move |this, cx| {
             let result = request.await;
             this.update_in(cx, |this, window, cx| {
-                this.opening_state = crate::shared::opening::OpeningState::for_notes();
+                this.opening_state = OpeningState::for_notes();
                 match result {
                     Ok(Reply::Guest { guest }) => {
+                        this.pending_share_url = None;
                         this.show_guest_workbench(guest, window, cx);
                     }
                     Ok(_) => {
@@ -421,7 +485,11 @@ impl WebShell {
                         cx.notify();
                     }
                     Err(error) => {
-                        this.screen = Screen::Failed(error.into());
+                        this.screen = Screen::Failed(present_web_failure(
+                            WebFailureKind::GuestLink,
+                            "open_link",
+                            &error,
+                        ));
                         cx.notify();
                     }
                 }
@@ -484,9 +552,9 @@ impl WebShell {
             return;
         };
         self.opening_state = if matches!(call, Call::Start) {
-            crate::shared::opening::OpeningState::for_sign_in_check()
+            OpeningState::for_sign_in_check()
         } else {
-            crate::shared::opening::OpeningState::for_notes()
+            OpeningState::for_notes()
         };
         self.screen = Screen::Starting;
         cx.notify();
@@ -494,7 +562,14 @@ impl WebShell {
         self._tasks.push(cx.spawn_in(window, async move |this, cx| {
             let result = request.await;
             this.update_in(cx, |this, window, cx| {
-                this.opening_state = crate::shared::opening::OpeningState::for_notes();
+                if !matches!(
+                    result,
+                    Ok(Reply::Started {
+                        start: Start::SignedOut
+                    })
+                ) {
+                    this.opening_state = OpeningState::for_notes();
+                }
                 this.screen = match result {
                     Ok(Reply::Started {
                         start:
@@ -560,7 +635,11 @@ impl WebShell {
                         return;
                     }
                     Ok(_) => Screen::Failed(tr("web.unexpected")),
-                    Err(error) => Screen::Failed(tr_with("web.open_failed", &[("error", &error)])),
+                    Err(error) => Screen::Failed(present_web_failure(
+                        WebFailureKind::OpenNotes,
+                        "request_start",
+                        &error,
+                    )),
                 };
                 cx.notify();
             })
@@ -586,8 +665,11 @@ impl WebShell {
                 this.update_in(cx, |this, window, cx| match result {
                     Ok(_) => this.request_start(Call::Start, window, cx),
                     Err(error) => {
-                        this.screen =
-                            Screen::Failed(tr_with("web.open_failed", &[("error", &error)]));
+                        this.screen = Screen::Failed(present_web_failure(
+                            WebFailureKind::OpenNotes,
+                            "remove_local_data",
+                            &error,
+                        ));
                         cx.notify();
                     }
                 })
@@ -603,6 +685,7 @@ impl WebShell {
     /// active account identifier so callers can wipe per-account storage.
     fn teardown_session(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<String> {
         let account = self.active_account.take();
+        self.pending_share_url = None;
         self._subscriptions.clear();
         self._plugin_tasks = None;
         self.plugins = None;
@@ -983,7 +1066,11 @@ impl WebShell {
                 WorkbenchEvent::SwitchAccount => this.switch_account(window, cx),
                 WorkbenchEvent::SignInAgain => {
                     this.teardown_session(window, cx);
+                    this.opening_state = OpeningState::for_signing_out();
                     this.screen = Screen::SignedOut;
+                    if let Some(b) = this.bridge.take() {
+                        b.shutdown();
+                    }
                     bridge::sign_in();
                     cx.notify();
                 }
@@ -1116,57 +1203,81 @@ impl WebShell {
     }
 
     fn sign_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let account = self.teardown_session(window, cx);
+        let torn_down = self.teardown_session(window, cx);
+        self.pending_sign_out.begin(torn_down);
         choose_language(None, cx);
         bridge::set_url_path("/", true);
+        self.opening_state = OpeningState::for_signing_out();
         self.screen = Screen::SignedOut;
         cx.notify();
+        let bridge_restarted = self.bridge.as_ref().is_none_or(|b| b.is_shutdown());
+        if !self.ensure_bridge(window, cx) {
+            return;
+        }
         let Some(bridge) = self.bridge() else {
-            self._tasks.push(cx.spawn_in(window, async move |_, _| {
-                if let Some(account) = account {
-                    appearance::clear_account(&account).await;
-                }
-                bridge::end_server_session();
-            }));
             return;
         };
-        let request = bridge.call(Call::SignOut);
+        let fallback_account = if bridge_restarted {
+            self.pending_sign_out.account().map(str::to_owned)
+        } else {
+            None
+        };
         self._tasks.push(cx.spawn_in(window, async move |this, cx| {
-            let result = request.await;
-            if result.is_ok()
-                && let Some(account) = account
-            {
-                appearance::clear_account(&account).await;
-            }
-            this.update_in(cx, |_, window, cx| match result {
-                Ok(_) => bridge::end_server_session(),
-                Err(error) => {
-                    window.push_notification(tr_with("web.delete_failed", &[("error", &error)]), cx)
+            let result = match fallback_account {
+                Some(account) => match bridge.call(Call::RemoveLocalData { account }).await {
+                    Ok(_) => bridge.call(Call::SignOut).await,
+                    Err(err) => Err(err),
+                },
+                None => bridge.call(Call::SignOut).await,
+            };
+            match result {
+                Ok(_) => {
+                    let account = this
+                        .update(cx, |this, _| this.pending_sign_out.finish())
+                        .ok()
+                        .flatten();
+                    if let Some(account) = account {
+                        appearance::clear_account(&account).await;
+                    }
+                    let _ = this.update(cx, |this, _| {
+                        if let Some(b) = this.bridge.take() {
+                            b.shutdown();
+                        }
+                    });
+                    bridge::end_server_session_async().await;
                 }
-            })
-            .ok();
+                Err(error) => {
+                    log_web_diagnostic("sign_out", &error);
+                    let message =
+                        present_web_failure(WebFailureKind::DeleteLocalData, "sign_out", &error);
+                    let _ = this.update(cx, |this, cx| {
+                        this.screen = Screen::Failed(message);
+                        cx.notify();
+                    });
+                }
+            }
         }));
     }
 
     fn switch_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.teardown_session(window, cx);
         bridge::set_url_path("/", true);
+        self.opening_state = OpeningState::for_signing_out();
         self.screen = Screen::SignedOut;
         cx.notify();
-        let Some(bridge) = self.bridge() else {
-            bridge::end_server_session();
-            return;
-        };
-        let request = bridge.call(Call::SwitchAccount);
+        let bridge = self.bridge();
         self._tasks.push(cx.spawn_in(window, async move |this, cx| {
-            let result = request.await;
-            this.update_in(cx, |_, window, cx| match result {
-                Ok(_) => bridge::end_server_session(),
-                Err(error) => {
-                    window.push_notification(tr_with("web.delete_failed", &[("error", &error)]), cx)
+            if let Some(bridge) = bridge
+                && let Err(error) = bridge.call(Call::SwitchAccount).await
+            {
+                log_web_diagnostic("switch_account", &error);
+            }
+            let _ = this.update(cx, |this, _| {
+                if let Some(b) = this.bridge.take() {
+                    b.shutdown();
                 }
-            })
-            .ok();
+            });
+            bridge::end_server_session_async().await;
         }));
     }
 
@@ -1189,6 +1300,26 @@ impl WebShell {
             if matches!(status, Status::SignedOut)
                 && !matches!(self.screen, Screen::Workbench(..) | Screen::Enrolling(..))
             {
+                // If another tab signed out while this tab was on a pre-workbench
+                // setup screen (e.g. `OtherDevice` or `NeedsAccount`), tear down
+                // and navigate to `/login` rather than keeping an orphaned shell.
+                if matches!(
+                    self.screen,
+                    Screen::NeedsAccount { .. }
+                        | Screen::RecoveryKey(_)
+                        | Screen::OtherDevice
+                        | Screen::Incompatible(_)
+                        | Screen::OpenElsewhere
+                ) {
+                    self.teardown_session(window, cx);
+                    self.opening_state = OpeningState::for_signing_out();
+                    self.screen = Screen::SignedOut;
+                    if let Some(b) = self.bridge.take() {
+                        b.shutdown();
+                    }
+                    bridge::sign_in();
+                    cx.notify();
+                }
                 return;
             }
         }
@@ -1238,7 +1369,11 @@ impl WebShell {
                     status: Status::SignedOut,
                 } => {
                     self.teardown_session(window, cx);
+                    self.opening_state = OpeningState::for_signing_out();
                     self.screen = Screen::SignedOut;
+                    if let Some(b) = self.bridge.take() {
+                        b.shutdown();
+                    }
                     bridge::sign_in();
                     cx.notify();
                 }

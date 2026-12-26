@@ -99,7 +99,7 @@ defmodule Refmd.Perf.ServerProcess do
          File.dir?(Path.join(rekindle_dir, "web")) do
       public_dir
     else
-      File.rm_rf!(Path.join(rekindle_dir, "web"))
+      File.rm_rf!(rekindle_dir)
       File.mkdir_p!(public_dir)
 
       plugins_dir = Path.expand("priv/static/plugins/web")

@@ -485,7 +485,7 @@ impl Render for WebShell {
                 .child(
                     Button::new("try-again")
                         .label(tr("web.try_again"))
-                        .on_click(cx.listener(|this, _, window, cx| this.start(window, cx))),
+                        .on_click(cx.listener(|this, _, window, cx| this.retry_failed(window, cx))),
                 )
                 .into_any_element(),
             Screen::Workbench(view, _) => view.clone().into_any_element(),

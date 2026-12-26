@@ -140,6 +140,7 @@ web-sys = { workspace = true, features = [
     "RegistrationOptions",
     "Response",
     "ServiceWorkerContainer",
+    "ServiceWorkerUpdateViaCache",
     "SubtleCrypto",
     "Window",
     "Worker",

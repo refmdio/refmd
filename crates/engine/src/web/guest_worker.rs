@@ -33,6 +33,35 @@ const GUEST_LOCK_BACKOFF_MS: [u64; 5] = [20, 40, 80, 150, 250];
 fn guest_lock_name(workspace: Id, link: Id) -> String {
     format!("refmd-guest-{}-{}", encode_id(&workspace), encode_id(&link))
 }
+
+fn guest_pool_directory(workspace: Id, link: Id) -> String {
+    format!("refmd-guest-{}-{}", encode_id(&workspace), encode_id(&link))
+}
+
+struct GuestSetupGuard {
+    lock_name: Option<String>,
+}
+
+impl GuestSetupGuard {
+    fn new(lock_name: String) -> Self {
+        Self {
+            lock_name: Some(lock_name),
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.lock_name = None;
+    }
+}
+
+impl Drop for GuestSetupGuard {
+    fn drop(&mut self) {
+        if let Some(lock_name) = self.lock_name.take() {
+            opfs::pause();
+            tabs::release_named(&lock_name);
+        }
+    }
+}
 /// The database file of a link's guest.
 fn database(workspace: Id, link: Id) -> String {
     format!("/guest-{}-{}.db", encode_id(&workspace), encode_id(&link))
@@ -141,7 +170,8 @@ async fn open_link(url: &str) -> Result<Reply, String> {
     if !acquired {
         return Err("This link is open in another tab.".into());
     }
-    opfs::install().await?;
+    let mut setup_guard = GuestSetupGuard::new(lock_name);
+    opfs::install_in(&guest_pool_directory(workspace, link_id)).await?;
     let path = database(workspace, link_id);
     let name = key_name(workspace, link_id);
     let existing = match keys::load(&name).await.map_err(|error| error.to_string())? {
@@ -185,6 +215,7 @@ async fn open_link(url: &str) -> Result<Reply, String> {
         }),
     );
     GUEST.with(|slot| *slot.borrow_mut() = Some(session));
+    setup_guard.disarm();
     info()
 }
 
@@ -196,20 +227,28 @@ fn link_path(url: &str) -> Option<(Id, Id)> {
     Some((decode_id(workspace)?, decode_id(link)?))
 }
 
-/// Stops the open link's session and releases its guest lock.
+/// Stops the open link's session, closes its SQLite store and OPFS pool,
+/// and releases its guest lock.
 pub fn stop() {
     let lock_name = GUEST.with(|guest| {
         guest.borrow_mut().take().map(|session| {
-            let ids = {
-                let engine = session.engine().borrow();
-                guest_lock_name(engine.workspace(), engine.link())
+            let ids = if let Ok(mut engine) = session.engine().try_borrow_mut() {
+                let name = guest_lock_name(engine.workspace(), engine.link());
+                engine.store_mut().close_for_shutdown();
+                Some(name)
+            } else {
+                None
             };
             session.stop();
             ids
         })
     });
     if let Some(lock_name) = lock_name {
-        tabs::release_named(&lock_name);
+        opfs::pause();
+        match lock_name {
+            Some(lock_name) => tabs::release_named(&lock_name),
+            None => tabs::release(),
+        }
     }
 }
 

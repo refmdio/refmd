@@ -44,6 +44,11 @@ defmodule RefmdWeb.PageController do
       {modulepreloads, wasm_preloads} = web_preload_assets()
 
       conn
+      |> put_resp_header(
+        "cache-control",
+        "private, no-cache, no-store, max-age=0, must-revalidate"
+      )
+      |> put_resp_header("cdn-cache-control", "no-store")
       |> assign(:web_modulepreloads, modulepreloads)
       |> assign(:web_wasm_preloads, wasm_preloads)
       |> render(:home)

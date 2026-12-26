@@ -10,16 +10,25 @@ use std::rc::Rc;
 use rsqlite_vfs::VfsFilesManager as _;
 use sqlite_wasm_vfs::sahpool::{OpfsSAHPoolCfgBuilder, OpfsSAHPoolUtil, install as install_pool};
 
-thread_local! {
-    static POOL: RefCell<Option<Rc<OpfsSAHPoolUtil>>> = const { RefCell::new(None) };
+struct InstalledPool {
+    directory: String,
+    util: Rc<OpfsSAHPoolUtil>,
 }
 
-/// The directory of the pool in the origin private file system.
+thread_local! {
+    static POOL: RefCell<Option<InstalledPool>> = const { RefCell::new(None) };
+}
+
+/// The directory of the account store pool in the origin private file system.
 const DIRECTORY: &str = "refmd";
 
 fn pool() -> Result<Rc<OpfsSAHPoolUtil>, String> {
-    POOL.with(|pool| pool.borrow().clone())
-        .ok_or_else(|| "the file pool is not installed".to_owned())
+    POOL.with(|pool| {
+        pool.borrow()
+            .as_ref()
+            .map(|installed| installed.util.clone())
+    })
+    .ok_or_else(|| "the file pool is not installed".to_owned())
 }
 
 /// Backoff steps (ms) while waiting for a closing tab's OPFS synchronous access
@@ -29,24 +38,64 @@ const MAX_INSTALL_WAIT_MS: u64 = 5_000;
 
 fn is_access_handle_busy(message: &str) -> bool {
     let lower = message.to_ascii_lowercase();
-    lower.contains("access handle")
-        || lower.contains("nomodificationallowederror")
+    if lower.contains("quotaexceedederror")
+        || lower.contains("securityerror")
+        || lower.contains("notsupportederror")
+        || lower.contains("notallowederror")
+    {
+        return false;
+    }
+    lower.contains("nomodificationallowederror")
+        || lower.contains("another open access handle")
+        || lower.contains("access handle is already open")
+        || lower.contains("already owned by another pool")
+        || lower.contains("directoryinuse")
+        || lower.contains("directory is already in use")
+        || lower.contains("pool has open files")
+        || lower.contains("another pool management operation is in progress")
+        || lower.contains("file is in use")
+        || lower.contains("database is locked")
         || lower.contains("locked")
 }
 
-/// Installs the pool of synchronous access handles as SQLite's default file
-/// system, once per worker.
+/// Installs the account store's pool of synchronous access handles (`"refmd"`)
+/// as SQLite's default file system.
 pub async fn install() -> Result<(), String> {
-    if pool().is_ok() {
-        return Ok(());
+    install_in(DIRECTORY).await
+}
+
+/// Installs the pool of synchronous access handles in `directory` as SQLite's
+/// default file system. If a different directory was previously active in this
+/// worker, pauses and releases its handles first.
+pub async fn install_in(directory: &str) -> Result<(), String> {
+    let same_active = POOL.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .map(|installed| installed.directory == directory && !installed.util.is_paused())
+    });
+    match same_active {
+        Some(true) => return Ok(()),
+        Some(false) => pause(),
+        None => {}
     }
-    let config = OpfsSAHPoolCfgBuilder::new().directory(DIRECTORY).build();
+
+    let config = OpfsSAHPoolCfgBuilder::new()
+        .vfs_name(directory)
+        .directory(directory)
+        .build();
     // The worker of a page that was just closed or reloaded may still hold
     // the files' access handles for a moment after it released its lock.
     let mut attempt = 0usize;
     let mut waited_ms = 0u64;
-    let pool = loop {
-        match install_pool::<sqlite_wasm_rs::WasmOsCallback>(&config, true).await {
+    let util = loop {
+        let outcome = match install_pool::<sqlite_wasm_rs::WasmOsCallback>(&config, true).await {
+            Ok(pool) if pool.is_paused() => match pool.resume().await {
+                Ok(()) => Ok(pool),
+                Err(error) => Err(error),
+            },
+            other => other,
+        };
+        match outcome {
             Ok(pool) => break pool,
             Err(error) => {
                 let message = error.to_string();
@@ -64,7 +113,12 @@ pub async fn install() -> Result<(), String> {
             }
         }
     };
-    POOL.with(|slot| *slot.borrow_mut() = Some(Rc::new(pool)));
+    POOL.with(|slot| {
+        *slot.borrow_mut() = Some(InstalledPool {
+            directory: directory.to_owned(),
+            util: Rc::new(util),
+        });
+    });
     Ok(())
 }
 
@@ -73,8 +127,8 @@ pub async fn install() -> Result<(), String> {
 /// open OPFS without waiting for worker garbage collection.
 pub fn pause() {
     POOL.with(|slot| {
-        if let Some(pool) = slot.borrow_mut().take() {
-            let _ = pool.pause();
+        if let Some(installed) = slot.borrow_mut().take() {
+            let _ = installed.util.pause();
         }
     });
 }
