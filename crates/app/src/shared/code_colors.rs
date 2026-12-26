@@ -8,15 +8,24 @@
 //! GPUI Kit draws code with the theme's highlight theme, so the colors in
 //! effect are kept there, whenever the theme or the rules change.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::Range;
+use std::rc::Rc;
 use std::sync::{Arc, LazyLock};
+use std::time::Duration;
 
+use gpui_kit::base::TextViewDefaults;
+use gpui_kit::base::input::{
+    EditorState, FoldRange, HighlightStyleResolver, InputEdit, InputHighlighter,
+    InputHighlighterFactory,
+};
 use gpui_kit::component::highlighter::{
     FontStyle, FontWeightContent, HighlightThemeStyle, SyntaxColors, ThemeStyle,
 };
+use gpui_kit::component::input::Rope;
 use gpui_kit::component::{ActiveTheme as _, Theme};
-use gpui_kit::{App, HighlightStyle, Hsla, transparent_black};
+use gpui_kit::{App, Context, HighlightStyle, Hsla, SharedString, Task, Window, transparent_black};
 use serde_json::{Value, json};
 use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet};
 use syntect::util::LinesWithEndings;
@@ -296,6 +305,17 @@ fn apply(cx: &mut App) {
             theme.highlight_theme = Arc::new(highlight);
         });
     }
+    let highlight_theme = Theme::global(cx).highlight_theme.clone();
+    TextViewDefaults::global(cx)
+        .with_code_block_highlighter(move |block| match block.lang() {
+            Some(lang) => highlight_code_with_resolver(
+                lang.as_ref(),
+                block.code().as_ref(),
+                highlight_theme.as_ref(),
+            ),
+            None => Vec::new(),
+        })
+        .install(cx);
 }
 
 /// Keeps the code colors in effect whenever the theme, its settings, or its
@@ -304,6 +324,21 @@ pub fn keep(cx: &mut App) {
     apply(cx);
     cx.observe_global::<Theme>(apply).detach();
     theme_parts::observe_rules(apply, cx);
+}
+
+/// Highlight names, ordered and non-overlapping.
+type Highlights = Vec<(Range<usize>, &'static str)>;
+
+const SYNC_PARSE_MAX_BYTES: usize = 64 * 1024;
+const PARSE_DEBOUNCE: Duration = Duration::from_millis(150);
+
+/// Returns a syntect-backed [`InputHighlighterFactory`] for plain Markdown and
+/// code editors without pulling in `two-face`'s extended syntax bundle.
+pub fn input_highlighter_factory() -> InputHighlighterFactory {
+    Rc::new(|language| {
+        find_syntax(language)
+            .map(|syntax| Box::new(SyntectInputHighlighter::new(language, syntax)) as _)
+    })
 }
 
 /// Highlights `code` in `language` using the active theme's highlight tokens.
@@ -320,16 +355,39 @@ pub fn highlight_code_block(
         return Vec::new();
     };
     let highlight_theme = &cx.theme().highlight_theme;
+    parse(syntax, code)
+        .into_iter()
+        .filter_map(|(range, name)| {
+            let style = highlight_theme.style(name)?;
+            if style == HighlightStyle::default() {
+                None
+            } else {
+                Some((range, style))
+            }
+        })
+        .collect()
+}
+
+fn highlight_code_with_resolver(
+    language: &str,
+    code: &str,
+    resolver: &dyn HighlightStyleResolver,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    let Some(syntax) = find_syntax(language) else {
+        return Vec::new();
+    };
+    resolve_styles(&parse(syntax, code), &(0..code.len()), resolver)
+}
+
+fn parse(syntax: &SyntaxReference, code: &str) -> Highlights {
     let syntaxes = &*SYNTAXES;
     let mut parser = ParseState::new(syntax);
     let mut scopes = ScopeStack::new();
     let mut names = HashMap::<Scope, Option<&'static str>>::new();
-    let mut spans: Vec<(Range<usize>, &'static str)> = Vec::new();
+    let mut spans: Highlights = Vec::new();
     let mut offset = 0;
 
-    let mut push = |range: Range<usize>,
-                    scopes: &ScopeStack,
-                    spans: &mut Vec<(Range<usize>, &'static str)>| {
+    let mut push = |range: Range<usize>, scopes: &ScopeStack, spans: &mut Highlights| {
         if range.is_empty() {
             return;
         }
@@ -362,19 +420,139 @@ pub fn highlight_code_block(
     }
 
     spans
-        .into_iter()
-        .filter_map(|(range, name)| {
-            let style = highlight_theme.style(name)?;
-            if style == HighlightStyle::default() {
-                None
-            } else {
-                Some((range, style))
-            }
-        })
-        .collect()
 }
 
-static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_newlines);
+fn resolve_styles(
+    highlights: &[(Range<usize>, &'static str)],
+    range: &Range<usize>,
+    resolver: &dyn HighlightStyleResolver,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    let first = highlights.partition_point(|(highlight, _)| highlight.end <= range.start);
+    let mut runs = Vec::new();
+    let mut cursor = range.start;
+
+    for (highlight, name) in &highlights[first..] {
+        if highlight.start >= range.end {
+            break;
+        }
+        let start = highlight.start.max(range.start);
+        let end = highlight.end.min(range.end);
+        if start >= end || end <= cursor {
+            continue;
+        }
+        if cursor < start {
+            runs.push((cursor..start, HighlightStyle::default()));
+        }
+        runs.push((start..end, resolver.style(name).unwrap_or_default()));
+        cursor = end;
+    }
+
+    if cursor < range.end {
+        runs.push((cursor..range.end, HighlightStyle::default()));
+    }
+    runs
+}
+
+fn shift(highlights: &mut Highlights, edit: &InputEdit) {
+    let delta = edit.new_end_byte as isize - edit.old_end_byte as isize;
+    highlights.retain_mut(|(range, _)| {
+        if range.end <= edit.start_byte {
+            true
+        } else if range.start >= edit.old_end_byte {
+            range.start = range.start.saturating_add_signed(delta);
+            range.end = range.end.saturating_add_signed(delta);
+            true
+        } else {
+            false
+        }
+    });
+}
+
+struct SyntectInputHighlighter {
+    language: SharedString,
+    syntax: &'static SyntaxReference,
+    highlights: Rc<RefCell<Highlights>>,
+    parse_task: Option<Task<()>>,
+}
+
+impl SyntectInputHighlighter {
+    fn new(language: &str, syntax: &'static SyntaxReference) -> Self {
+        Self {
+            language: language.to_owned().into(),
+            syntax,
+            highlights: Rc::default(),
+            parse_task: None,
+        }
+    }
+}
+
+impl InputHighlighter for SyntectInputHighlighter {
+    fn language(&self) -> SharedString {
+        self.language.clone()
+    }
+
+    fn update(
+        &mut self,
+        edit: Option<InputEdit>,
+        text: &Rope,
+        _folding: bool,
+        window: &mut Window,
+        cx: &mut Context<EditorState>,
+    ) {
+        if let Some(edit) = edit {
+            shift(&mut self.highlights.borrow_mut(), &edit);
+        }
+
+        if text.len() <= SYNC_PARSE_MAX_BYTES {
+            self.parse_task = None;
+            let text = text.to_string();
+            *self.highlights.borrow_mut() = parse(self.syntax, &text);
+            return;
+        }
+
+        let syntax = self.syntax;
+        let highlights = self.highlights.clone();
+        let text = text.clone();
+        self.parse_task = Some(cx.spawn_in(window, async move |entity, cx| {
+            cx.background_executor().timer(PARSE_DEBOUNCE).await;
+            let parsed = cx
+                .background_executor()
+                .spawn(async move {
+                    let text = text.to_string();
+                    parse(syntax, &text)
+                })
+                .await;
+            *highlights.borrow_mut() = parsed;
+            let _ = entity.update(cx, |state, cx| {
+                state.apply_highlighter_fold_candidates(Vec::new(), cx);
+            });
+        }));
+    }
+
+    fn styles(
+        &self,
+        range: &Range<usize>,
+        resolver: &dyn HighlightStyleResolver,
+    ) -> Vec<(Range<usize>, HighlightStyle)> {
+        resolve_styles(&self.highlights.borrow(), range, resolver)
+    }
+
+    fn fold_ranges(&self, _: &Rope) -> Vec<FoldRange> {
+        Vec::new()
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(SyntaxSet::load_defaults_newlines);
+
+#[cfg(target_arch = "wasm32")]
+static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(|| {
+    syntect::dumps::from_uncompressed_data(include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/web_syntaxes.packdump"
+    )))
+    .expect("bundled web syntax set is valid")
+});
 
 fn find_syntax(language: &str) -> Option<&'static SyntaxReference> {
     let syntaxes = &*SYNTAXES;
@@ -383,15 +561,12 @@ fn find_syntax(language: &str) -> Option<&'static SyntaxReference> {
         "" | "text" | "plain" | "plaintext" | "txt" => return None,
         "sh" | "bash" | "zsh" | "shell" | "console" | "shellsession" => "bash",
         "rs" => "rust",
-        "ts" => "ts",
-        "tsx" => "tsx",
-        "js" => "js",
-        "jsx" => "jsx",
+        "ts" | "tsx" | "typescript" | "jsx" => "js",
         "py" => "python",
-        "yml" => "yaml",
+        "yml" | "toml" => "yaml",
         "cs" | "csharp" => "cs",
         "make" | "makefile" => "Makefile",
-        "ex" | "exs" => "elixir",
+        "ex" | "exs" | "elixir" => "rb",
         other => other,
     };
     [language, lower.as_str(), alias]
@@ -627,6 +802,51 @@ mod tests {
             assert!(
                 has_span_covering("# note"),
                 "comment not highlighted: {spans:?}"
+            );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn highlights_toml_and_lua_code_blocks(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            super::keep(cx);
+
+            let toml = "[package]\nname = \"demo\" # comment\nversion = 1\n";
+            let toml_spans = super::highlight_code_block("toml", toml, cx);
+            assert!(
+                toml_spans.iter().any(|(_, style)| style.color.is_some()),
+                "toml not highlighted: {toml_spans:?}"
+            );
+            let comment_start = toml.find("# comment").unwrap();
+            assert!(
+                toml_spans.iter().any(|(r, style)| {
+                    r.start <= comment_start
+                        && r.end >= comment_start + "# comment".len()
+                        && style.color.is_some()
+                }),
+                "toml comment not highlighted: {toml_spans:?}"
+            );
+
+            let lua = "local function greet(name)\n  return \"hi \" .. name -- note\nend\n";
+            let lua_spans = super::highlight_code_block("lua", lua, cx);
+            let fn_start = lua.find("function").unwrap();
+            assert!(
+                lua_spans.iter().any(|(r, style)| {
+                    r.start <= fn_start
+                        && r.end >= fn_start + "function".len()
+                        && style.color.is_some()
+                }),
+                "lua keyword not highlighted: {lua_spans:?}"
+            );
+            let note_start = lua.find("-- note").unwrap();
+            assert!(
+                lua_spans.iter().any(|(r, style)| {
+                    r.start <= note_start
+                        && r.end >= note_start + "-- note".len()
+                        && style.color.is_some()
+                }),
+                "lua comment not highlighted: {lua_spans:?}"
             );
         });
     }

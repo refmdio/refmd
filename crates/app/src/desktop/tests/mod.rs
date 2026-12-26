@@ -22,6 +22,7 @@ use super::backend::Backend;
 pub(super) fn init(cx: &mut TestAppContext) {
     cx.update(|cx| {
         gpui_kit::init(cx);
+        crate::shared::code_colors::keep(cx);
         cx.set_reduce_motion(true);
     });
 }

@@ -7,8 +7,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use futures::channel::{mpsc, oneshot};
-use refmd_web_api::{Call, Reply, Request, Status, WorkerMessage};
-use serde::{Deserialize, Serialize};
+use refmd_web_api::{BusMessage, Call, Reply, Request, Status, TabMessage, WorkerMessage};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{MessageEvent, Worker, WorkerOptions, WorkerType};
@@ -18,31 +17,6 @@ const WORKER: &str = "store";
 const BUS_CHANNEL: &str = "refmd-store-bus";
 const TAB_CHANNEL_PREFIX: &str = "refmd-store-tab:";
 const TAB_CLOSE_LOCK_PREFIX: &str = "refmd-tab-close:";
-
-#[derive(Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-enum BusMessage {
-    LeaderHere {
-        leader: String,
-    },
-    TabHere {
-        tab: String,
-    },
-    Event {
-        message: WorkerMessage,
-    },
-    EventExcept {
-        exclude: String,
-        message: WorkerMessage,
-    },
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-enum TabMessage {
-    Connected { leader: String, status: Status },
-    Response { message: WorkerMessage },
-}
 
 fn open_broadcast_channel(name: &str) -> Result<JsValue, String> {
     let constructor: js_sys::Function =
@@ -54,12 +28,20 @@ fn open_broadcast_channel(name: &str) -> Result<JsValue, String> {
         .map_err(|e| format!("{e:?}"))
 }
 
-fn post_broadcast_channel(channel: &JsValue, text: &str) {
+fn post_broadcast_channel(channel: &JsValue, bytes: &[u8]) {
     if let Ok(post) = js_sys::Reflect::get(channel, &"postMessage".into())
         && let Ok(post) = post.dyn_into::<js_sys::Function>()
     {
-        let _ = post.call1(channel, &JsValue::from_str(text));
+        let payload = js_sys::Uint8Array::from(bytes);
+        let _ = post.call1(channel, payload.as_ref());
     }
+}
+
+fn decode_event_bytes(value: JsValue) -> Option<Vec<u8>> {
+    value
+        .dyn_into::<js_sys::Uint8Array>()
+        .ok()
+        .map(|array| array.to_vec())
 }
 
 fn close_broadcast_channel(channel: &JsValue) {
@@ -146,14 +128,14 @@ fn worker_error_closure(
 #[derive(Default)]
 struct Shared {
     pending: RefCell<HashMap<u32, oneshot::Sender<Result<Reply, String>>>>,
-    /// Serialized `Request` strings currently in flight to the leader, so they
+    /// Serialized `Request` payloads currently in flight to the leader, so they
     /// can be transparently re-sent if the leader tab closes mid-call.
-    in_flight: RefCell<HashMap<u32, String>>,
+    in_flight: RefCell<HashMap<u32, Vec<u8>>>,
     ready: Cell<bool>,
     lock_acquired: Cell<bool>,
     connected_leader: RefCell<Option<String>>,
     /// Requests written before the worker or leader listened.
-    queued: RefCell<Vec<(u32, String)>>,
+    queued: RefCell<Vec<(u32, Vec<u8>)>>,
     events: RefCell<Option<mpsc::UnboundedSender<WorkerMessage>>>,
     worker_ready: Cell<bool>,
     signed_out: Cell<bool>,
@@ -219,10 +201,8 @@ impl Bridge {
         let worker_for_ready = worker.clone();
         let ready_state = shared.clone();
         let on_message = Closure::<dyn FnMut(MessageEvent)>::new(move |event: MessageEvent| {
-            let Some(message) = event
-                .data()
-                .as_string()
-                .and_then(|text| serde_json::from_str::<WorkerMessage>(&text).ok())
+            let Some(message) = decode_event_bytes(event.data())
+                .and_then(|bytes| refmd_web_api::decode_wire::<WorkerMessage>(&bytes).ok())
             else {
                 return;
             };
@@ -243,10 +223,10 @@ impl Bridge {
             let bus = bus.clone();
             let tab_id = tab_id.clone();
             Rc::new(move || {
-                if let Ok(text) = serde_json::to_string(&BusMessage::TabHere {
+                if let Ok(bytes) = refmd_web_api::encode_wire(&BusMessage::TabHere {
                     tab: tab_id.clone(),
                 }) {
-                    post_broadcast_channel(&bus, &text);
+                    post_broadcast_channel(&bus, &bytes);
                 }
             })
         };
@@ -274,13 +254,13 @@ impl Bridge {
             }
         };
         let on_bus = Closure::<dyn FnMut(JsValue)>::new(move |event: JsValue| {
-            let Some(text) = js_sys::Reflect::get(&event, &"data".into())
+            let Some(bytes) = js_sys::Reflect::get(&event, &"data".into())
                 .ok()
-                .and_then(|v| v.as_string())
+                .and_then(decode_event_bytes)
             else {
                 return;
             };
-            let Ok(msg) = serde_json::from_str::<BusMessage>(&text) else {
+            let Ok(msg) = refmd_web_api::decode_wire::<BusMessage>(&bytes) else {
                 return;
             };
             match msg {
@@ -340,13 +320,13 @@ impl Bridge {
         let tab_state = shared.clone();
         let tab_ch_for_flush = tab_ch.clone();
         let on_tab = Closure::<dyn FnMut(JsValue)>::new(move |event: JsValue| {
-            let Some(text) = js_sys::Reflect::get(&event, &"data".into())
+            let Some(bytes) = js_sys::Reflect::get(&event, &"data".into())
                 .ok()
-                .and_then(|v| v.as_string())
+                .and_then(decode_event_bytes)
             else {
                 return;
             };
-            let Ok(msg) = serde_json::from_str::<TabMessage>(&text) else {
+            let Ok(msg) = refmd_web_api::decode_wire::<TabMessage>(&bytes) else {
                 return;
             };
             match msg {
@@ -454,10 +434,8 @@ impl Bridge {
         let state = shared.clone();
         let target = worker.clone();
         let on_message = Closure::<dyn FnMut(MessageEvent)>::new(move |event: MessageEvent| {
-            let Some(message) = event
-                .data()
-                .as_string()
-                .and_then(|text| serde_json::from_str::<WorkerMessage>(&text).ok())
+            let Some(message) = decode_event_bytes(event.data())
+                .and_then(|bytes| refmd_web_api::decode_wire::<WorkerMessage>(&bytes).ok())
             else {
                 return;
             };
@@ -467,7 +445,8 @@ impl Bridge {
                     if !state.dropped.get() {
                         state.ready.set(true);
                         for (_, request) in state.queued.borrow_mut().drain(..) {
-                            let _ = target.post_message(&JsValue::from_str(&request));
+                            let payload = js_sys::Uint8Array::from(request.as_slice());
+                            let _ = target.post_message(payload.as_ref());
                         }
                     }
                 }
@@ -610,16 +589,17 @@ impl Bridge {
             let _ = sender.send(Err("the engine stopped".to_owned()));
         } else {
             self.shared.pending.borrow_mut().insert(id, sender);
-            match serde_json::to_string(&Request { id, call }) {
-                Ok(text) if self.shared.ready.get() => {
+            match refmd_web_api::encode_wire(&Request { id, call }) {
+                Ok(bytes) if self.shared.ready.get() => {
                     if let Some(tab_ch) = &self.tab_channel {
-                        self.shared.in_flight.borrow_mut().insert(id, text.clone());
-                        post_broadcast_channel(tab_ch, &text);
+                        self.shared.in_flight.borrow_mut().insert(id, bytes.clone());
+                        post_broadcast_channel(tab_ch, &bytes);
                     } else {
-                        let _ = self.worker.post_message(&JsValue::from_str(&text));
+                        let payload = js_sys::Uint8Array::from(bytes.as_slice());
+                        let _ = self.worker.post_message(payload.as_ref());
                     }
                 }
-                Ok(text) => self.shared.queued.borrow_mut().push((id, text)),
+                Ok(bytes) => self.shared.queued.borrow_mut().push((id, bytes)),
                 Err(error) => {
                     if let Some(sender) = self.shared.pending.borrow_mut().remove(&id) {
                         let _ = sender.send(Err(error.to_string()));

@@ -20,7 +20,7 @@ refmd-markdown = { path = "../markdown", default-features = false }
 refmd-protocol = { path = "../protocol", features = ["checkpoint"] }
 # Shared domain DTOs, permission bitmasks, and encoding utilities.
 refmd-model = { path = "../model" }
-regex.workspace = true
+regex = { version = "1.13.2", default-features = false, features = ["std", "perf-cache", "perf-onepass", "unicode-case", "unicode-perl"] }
 serde.workspace = true
 serde_json.workspace = true
 zeroize.workspace = true

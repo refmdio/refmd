@@ -179,7 +179,7 @@ pub struct PendingInvitation {
 
 /// The result of inviting an email address.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "invited", rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
 pub enum Invited {
     /// The address belongs to this account, which was added.
     Added {
@@ -212,7 +212,7 @@ pub struct Device {
 
 /// The progress of adding this browser to an account.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "step", rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
 pub enum Enrolling {
     /// This browser has not asked to be added.
     NotRequested,
@@ -399,7 +399,7 @@ pub struct Link {
 
 /// The state of the signed-in user in this browser.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "state", rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
 pub enum Start {
     /// The browser has no session with the server.
     SignedOut,
@@ -471,7 +471,7 @@ pub struct Fork {
 
 /// Where a fork was detected.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
 pub enum ForkScope {
     Workspace { id: String },
     Account { id: String, own: bool },
@@ -647,7 +647,7 @@ impl Default for Retention {
 
 /// The connection state.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "status", rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
 pub enum Status {
     Connecting,
     Online,

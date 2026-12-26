@@ -155,35 +155,19 @@ opt-level = 3
 opt-level = 3
 
 # The web client's release build: a smaller download (requirements, section
-# 2.3) at a small cost in speed. The name section is stripped.
+# 2.3) at a small cost in speed. Debug/symbol sections are stripped by
+# `wasm-opt` after `wasm-bindgen` so `wasm-bindgen` retains `target_features`.
 [profile.web-release]
 inherits = "release"
 opt-level = "z"
 lto = true
 codegen-units = 1
 panic = "abort"
-strip = "symbols"
 
-# Hot Store Worker SQLite/FTS5/SQLCipher (`opt-level = "s"`, Clang `-Os` over
-# `-Oz`) and Rust DB/post-quantum/symmetric crypto crates (`opt-level = 2`)
-# retain loop speed while keeping the gzipped initial web bundle comfortably
-# under the 10.00 MiB budget.
-[profile.web-release.package.sqlite-wasm-rs]
-opt-level = "s"
-
-[profile.web-release.package.rusqlite]
-opt-level = 2
-
-[profile.web-release.package.refmd-model]
-opt-level = 2
-
+# Hot post-quantum and symmetric crypto inner loops retain `opt-level = 2`
+# while the rest of the web release compiles with `opt-level = "z"` to stay
+# comfortably under the 10.00 MiB compressed initial download budget.
 [profile.web-release.package.ml-dsa]
-opt-level = 2
-
-[profile.web-release.package.ml-kem]
-opt-level = 2
-
-[profile.web-release.package.hpke]
 opt-level = 2
 
 [profile.web-release.package.sha3]

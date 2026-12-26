@@ -299,11 +299,11 @@ jobs:
             _build
           key: container-mix-prod-${{ runner.os }}-otp-29-elixir-1.20-${{ hashFiles('mix.lock', 'mix.exs') }}
 
-      - name: Cache Rekindle tools (wasm-bindgen)
+      - name: Cache Rekindle tools (wasm-bindgen, wasm-opt)
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/rekindle
-          key: container-rekindle-${{ runner.os }}-${{ hashFiles('mix.lock', 'crates/app/Cargo.toml') }}
+          key: container-rekindle-${{ runner.os }}-${{ hashFiles('mix.lock', 'crates/app/Cargo.toml', 'config/config.exs') }}
 
       - name: Cache prebuilt official web plugins
         id: web-plugins-cache
@@ -325,6 +325,7 @@ jobs:
           REFMD_PREBUILT_PLUGINS: ${{ steps.web-plugins-cache.outputs.cache-hit == 'true' && '1' || '0' }}
         run: |
           mix deps.get --only prod
+          mix deps.compile
           mix assets.setup
           mix compile
           mix assets.deploy

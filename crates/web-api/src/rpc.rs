@@ -14,7 +14,7 @@ pub struct Request {
 
 /// What the user interface asks the engine to do.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "call", rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
 pub enum Call {
     /// Opens the session of the signed-in user, if this browser holds its
     /// account.
@@ -716,7 +716,7 @@ pub enum Call {
 
 /// The answer to a request.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "reply", rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
 pub enum Reply {
     Started {
         start: Start,
@@ -970,7 +970,7 @@ pub enum OpeningStep {
 
 /// A message of the worker.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
 pub enum WorkerMessage {
     /// The worker is listening for requests.
     Ready,
@@ -1040,7 +1040,7 @@ pub enum WorkerMessage {
 /// Who sent a presence message; the page names the person in the
 /// interface's language.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "sender", rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
 pub enum PresenceSender {
     /// Another device of this browser's own account.
     OwnDevice,
@@ -1053,4 +1053,41 @@ pub enum PresenceSender {
     Guest { name: Option<String> },
     /// A member as a guest sees it, with the name it calls itself.
     StatedMember { account: String, name: String },
+}
+
+/// Multi-tab `BroadcastChannel` bus envelope shared between the leader engine
+/// worker and browser tabs. Variant order is part of the `postcard` binary
+/// wire contract; variants 0 and 1 must match [`IncomingBusMessage`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BusMessage {
+    LeaderHere {
+        leader: String,
+    },
+    TabHere {
+        tab: String,
+    },
+    Event {
+        message: WorkerMessage,
+    },
+    EventExcept {
+        exclude: String,
+        message: WorkerMessage,
+    },
+}
+
+/// Minimal prefix of [`BusMessage`] (variants 0 and 1 only) deserialized by
+/// the store worker on the shared bus so the worker binary does not link
+/// [`WorkerMessage`] / [`Reply`] deserialization.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub enum IncomingBusMessage {
+    LeaderHere { leader: String },
+    TabHere { tab: String },
+}
+
+/// Per-tab `BroadcastChannel` envelope sent from the leader engine worker to a
+/// single connected tab.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TabMessage {
+    Connected { leader: String, status: Status },
+    Response { message: WorkerMessage },
 }

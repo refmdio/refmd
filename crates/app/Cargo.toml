@@ -14,7 +14,7 @@ perf-harness-desktop = ["desktop", "perf-harness", "refmd-engine/test-support"]
 perf-harness-web = ["web", "perf-harness"]
 
 [dependencies]
-gpui-kit = { version = "1.0.0", default-features = false, features = ["gpui-fast", "component", "assets", "syntect"] }
+gpui-kit = { version = "1.0.0", default-features = false, features = ["gpui-fast", "component", "assets"] }
 # The interface shared by both clients (src/shared).
 futures.workspace = true
 # The types of GPUI Kit's completions in its editor (src/shared/suggestions.rs).
@@ -57,18 +57,19 @@ usvg = { version = "0.49", default-features = false, features = ["text", "fontdb
 serde_json.workspace = true
 # Plugin views (src/shared/plugins/markup.rs): templates filled as Jinja
 # fills them, with a budget, and read as browsers read HTML.
-minijinja = { version = "3.1.0", default-features = false, features = ["builtins", "fuel", "json", "macros", "multi_template", "serde", "urlencode", "std_collections"] }
+minijinja = { version = "3.1.0", default-features = false, features = ["builtins", "fuel", "macros", "multi_template", "serde", "urlencode", "std_collections"] }
 html5ever = "0.27"
 markup5ever_rcdom = "0.3"
 regex.workspace = true
-# Syntax highlighting for line-native code blocks in RenderedEditor (same
-# crates and features GPUI Kit already links).
-syntect = { workspace = true, features = ["parsing", "default-syntaxes", "regex-fancy"] }
-two-face = { version = "0.4", default-features = false, features = ["syntect-fancy"] }
+# Syntax highlighting for Markdown preview, plain Markdown editor, and
+# line-native code blocks in RenderedEditor. Desktop uses syntect's full
+# default syntax set; Web embeds a curated subset built in `build.rs`.
+syntect = { workspace = true, features = ["parsing", "regex-fancy"] }
 
 # The desktop client: sessions, local storage, synchronization, and the
 # official renderer plugins in Wasmtime.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+syntect = { workspace = true, features = ["default-syntaxes"] }
 refmd-protocol = { path = "../protocol" }
 refmd-engine = { path = "../engine", features = ["platform-keys"] }
 # Desktop direct SSHv2 (PQC mlkem768x25519-sha256) + SSH keygen; Web uses the
@@ -93,6 +94,9 @@ refmd-web-api = { path = "../web-api" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui-kit = { version = "1.0.0", default-features = false, features = ["x11"] }
+
+[build-dependencies]
+syntect = { workspace = true, features = ["parsing", "default-syntaxes", "regex-fancy"] }
 
 [target.'cfg(target_os = "windows")'.build-dependencies]
 embed-resource = "3.0.12"

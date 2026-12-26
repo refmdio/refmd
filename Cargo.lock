@@ -458,7 +458,6 @@ dependencies = [
  "tar",
  "tempfile",
  "tokio",
- "two-face",
  "url",
  "usvg 0.49.0",
  "wasm-bindgen",
@@ -3523,9 +3522,7 @@ dependencies = [
  "similar",
  "smallvec",
  "smol",
- "syntect",
  "tracing",
- "two-face",
  "unicode-bidi",
  "unicode-segmentation",
  "unicode-width",
@@ -8393,6 +8390,7 @@ dependencies = [
 name = "refmd-web-api"
 version = "0.0.0"
 dependencies = [
+ "postcard",
  "proptest",
  "refmd-model",
  "refmd-perf-support",
@@ -10360,17 +10358,6 @@ dependencies = [
  "digest 0.11.3",
  "keccak",
  "sponge-cursor",
-]
-
-[[package]]
-name = "two-face"
-version = "0.4.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "39e51b6e60e545cfdae5a4639ff423818f52372211a8d9a3e892b4b0761f76b2"
-dependencies = [
- "serde",
- "serde_derive",
- "syntect",
 ]
 
 [[package]]

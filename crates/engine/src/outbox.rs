@@ -137,7 +137,7 @@ pub fn remove(connection: &Connection, id: i64) -> rusqlite::Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use refmd_protocol::sync::{Object, ObjectType, Submission};
     use refmd_protocol::wire::Id;

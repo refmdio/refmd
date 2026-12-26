@@ -1,5 +1,8 @@
 use proptest::prelude::*;
-use refmd_web_api::{Call, PresenceSender, Reply, Request, Start, Status, WorkerMessage};
+use refmd_web_api::{
+    BusMessage, Call, IncomingBusMessage, PresenceSender, Reply, Request, Start, Status,
+    TabMessage, WorkerMessage, decode_wire,
+};
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(64))]
@@ -13,8 +16,27 @@ proptest! {
         let _ = serde_json::from_slice::<WorkerMessage>(&bytes);
         let _ = serde_json::from_slice::<Reply>(&bytes);
         let _ = serde_json::from_slice::<PresenceSender>(&bytes);
+        let _ = serde_json::from_slice::<BusMessage>(&bytes);
+        let _ = serde_json::from_slice::<IncomingBusMessage>(&bytes);
+        let _ = serde_json::from_slice::<TabMessage>(&bytes);
         let _ = serde_json::from_slice::<Start>(&bytes);
         let _ = serde_json::from_slice::<Status>(&bytes);
+    }
+
+    #[test]
+    fn web_api_rpc_postcard_deserializers_never_panic(
+        bytes in proptest::collection::vec(any::<u8>(), 0..512),
+    ) {
+        let _ = decode_wire::<Request>(&bytes);
+        let _ = decode_wire::<Call>(&bytes);
+        let _ = decode_wire::<WorkerMessage>(&bytes);
+        let _ = decode_wire::<Reply>(&bytes);
+        let _ = decode_wire::<PresenceSender>(&bytes);
+        let _ = decode_wire::<BusMessage>(&bytes);
+        let _ = decode_wire::<IncomingBusMessage>(&bytes);
+        let _ = decode_wire::<TabMessage>(&bytes);
+        let _ = decode_wire::<Start>(&bytes);
+        let _ = decode_wire::<Status>(&bytes);
     }
 
     #[test]

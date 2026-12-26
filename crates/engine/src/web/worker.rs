@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use js_sys::Date;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::spawn_local;
@@ -17,8 +17,8 @@ use web_sys::{DedicatedWorkerGlobalScope, MessageEvent};
 use super::http::{self, TokenError};
 use super::keys;
 use super::messages::{
-    self, Call, Document, Hit, OpeningStep, Reply, Request, Start, Status, WorkerMessage,
-    Workspace, decode_id, encode_id,
+    self, BusMessage, Call, Document, Hit, IncomingBusMessage, OpeningStep, Reply, Request, Start,
+    Status, TabMessage, WorkerMessage, Workspace, decode_id, encode_id,
 };
 use super::session::{SessionEvent, WebSession};
 use super::{guest_worker, handlers, opfs, tabs};
@@ -34,31 +34,6 @@ struct TabConnection {
 struct ControlMessage {
     #[serde(rename = "__refmd_control")]
     control: String,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-enum BusMessage {
-    LeaderHere {
-        leader: String,
-    },
-    TabHere {
-        tab: String,
-    },
-    Event {
-        message: WorkerMessage,
-    },
-    EventExcept {
-        exclude: String,
-        message: WorkerMessage,
-    },
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-enum TabMessage {
-    Connected { leader: String, status: Status },
-    Response { message: WorkerMessage },
 }
 
 thread_local! {
@@ -111,16 +86,17 @@ pub(super) fn post(message: &WorkerMessage) {
     }
     if LEADER_MODE.with(Cell::get) {
         if let Ok(bus) = tabs::bus_channel()
-            && let Ok(text) = serde_json::to_string(&BusMessage::Event {
+            && let Ok(bytes) = refmd_web_api::encode_wire(&BusMessage::Event {
                 message: message.clone(),
             })
         {
-            tabs::post_channel(&bus, &text);
+            tabs::post_channel_bytes(&bus, &bytes);
         }
         return;
     }
-    if let (Ok(scope), Ok(text)) = (scope(), serde_json::to_string(message)) {
-        let _ = scope.post_message(&JsValue::from_str(&text));
+    if let (Ok(scope), Ok(bytes)) = (scope(), refmd_web_api::encode_wire(message)) {
+        let payload = js_sys::Uint8Array::from(bytes.as_slice());
+        let _ = scope.post_message(payload.as_ref());
     }
 }
 
@@ -129,18 +105,18 @@ fn post_except(exclude_tab: &str, message: &WorkerMessage) {
         return;
     }
     if let Ok(bus) = tabs::bus_channel()
-        && let Ok(text) = serde_json::to_string(&BusMessage::EventExcept {
+        && let Ok(bytes) = refmd_web_api::encode_wire(&BusMessage::EventExcept {
             exclude: exclude_tab.to_owned(),
             message: message.clone(),
         })
     {
-        tabs::post_channel(&bus, &text);
+        tabs::post_channel_bytes(&bus, &bytes);
     }
 }
 
 fn send_tab_message(channel: &JsValue, message: &TabMessage) {
-    if let Ok(text) = serde_json::to_string(message) {
-        tabs::post_channel(channel, &text);
+    if let Ok(bytes) = refmd_web_api::encode_wire(message) {
+        tabs::post_channel_bytes(channel, &bytes);
     }
 }
 
@@ -177,8 +153,8 @@ fn connect_tab(tab_id: String) {
     };
     let reply_channel = channel.clone();
     let rpc_tab = tab_id.clone();
-    let Ok(closure) = tabs::on_channel_message(&channel, move |text| {
-        let Ok(request) = serde_json::from_str::<Request>(&text) else {
+    let Ok(closure) = tabs::on_channel_bytes(&channel, move |bytes| {
+        let Ok(request) = refmd_web_api::decode_wire::<Request>(&bytes) else {
             return;
         };
         let reply_channel = reply_channel.clone();
@@ -246,15 +222,19 @@ async fn run_leader_election() {
     LEADER_ID.with(|slot| *slot.borrow_mut() = Some(leader_id.clone()));
     LEADER_MODE.with(|flag| flag.set(true));
     if let Ok(bus) = tabs::bus_channel() {
-        if let Ok(closure) = tabs::on_channel_message(&bus, |text| {
-            if let Ok(BusMessage::TabHere { tab }) = serde_json::from_str::<BusMessage>(&text) {
+        if let Ok(closure) = tabs::on_channel_bytes(&bus, |bytes| {
+            if let Ok(IncomingBusMessage::TabHere { tab }) =
+                refmd_web_api::decode_wire::<IncomingBusMessage>(&bytes)
+            {
                 connect_tab(tab);
             }
         }) {
             closure.forget();
         }
-        if let Ok(announce) = serde_json::to_string(&BusMessage::LeaderHere { leader: leader_id }) {
-            tabs::post_channel(&bus, &announce);
+        if let Ok(announce) =
+            refmd_web_api::encode_wire(&BusMessage::LeaderHere { leader: leader_id })
+        {
+            tabs::post_channel_bytes(&bus, &announce);
         }
     }
 }
@@ -312,29 +292,29 @@ fn report_opening_progress(percent: u8) {
 pub fn start() -> Result<(), JsValue> {
     let global = scope()?;
     let handler = Closure::<dyn FnMut(MessageEvent)>::new(|event: MessageEvent| {
-        let Some(text) = event.data().as_string() else {
-            return;
-        };
-        if let Ok(ctrl) = serde_json::from_str::<ControlMessage>(&text) {
-            match ctrl.control.as_str() {
-                "elect_leader" => {
-                    spawn_local(run_leader_election());
-                    return;
-                }
-                "shutdown" => {
-                    shutdown_worker();
-                    return;
-                }
-                "cancel_candidate" => {
-                    if !LEADER_MODE.with(Cell::get) {
+        let data = event.data();
+        if let Some(text) = data.as_string() {
+            if let Ok(ctrl) = serde_json::from_str::<ControlMessage>(&text) {
+                match ctrl.control.as_str() {
+                    "elect_leader" => {
+                        spawn_local(run_leader_election());
+                    }
+                    "shutdown" => {
                         shutdown_worker();
                     }
-                    return;
+                    "cancel_candidate" if !LEADER_MODE.with(Cell::get) => {
+                        shutdown_worker();
+                    }
+                    _ => {}
                 }
-                _ => {}
             }
+            return;
         }
-        let Ok(request) = serde_json::from_str::<Request>(&text) else {
+        let Ok(array) = data.dyn_into::<js_sys::Uint8Array>() else {
+            return;
+        };
+        let bytes = array.to_vec();
+        let Ok(request) = refmd_web_api::decode_wire::<Request>(&bytes) else {
             return;
         };
         spawn_local(async move {

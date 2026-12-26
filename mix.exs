@@ -48,7 +48,7 @@ defmodule Refmd.MixProject do
   # Type `mix help deps` for examples and options.
   defp deps do
     [
-      {:rekindle, "~> 0.1.16"},
+      {:rekindle, "~> 0.1.18"},
       {:assent, "~> 0.3"},
       {:argon2_elixir, "~> 5.0"},
       {:wax_, "~> 0.7.1"},

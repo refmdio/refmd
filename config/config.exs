@@ -58,8 +58,41 @@ config :refmd, Rekindle,
   targets: [
     web: [
       profiles: [dev: "dev", release: "web-release"],
+      wasm_opt: [
+        args: [
+          "-O1",
+          "--merge-similar-functions",
+          "--enable-bulk-memory",
+          "--enable-nontrapping-float-to-int",
+          "--enable-sign-ext",
+          "--enable-mutable-globals",
+          "--enable-simd",
+          "--enable-reference-types",
+          "--enable-multivalue",
+          "--strip-debug",
+          "--strip-producers"
+        ]
+      ],
       workers: [
-        store: [package: "refmd-engine", binary: "web-worker", features: ["web-worker"]],
+        store: [
+          package: "refmd-engine",
+          binary: "web-worker",
+          features: ["web-worker"],
+          wasm_opt: [
+            args: [
+              "-O1",
+              "--enable-bulk-memory",
+              "--enable-nontrapping-float-to-int",
+              "--enable-sign-ext",
+              "--enable-mutable-globals",
+              "--enable-simd",
+              "--enable-reference-types",
+              "--enable-multivalue",
+              "--strip-debug",
+              "--strip-producers"
+            ]
+          ]
+        ],
         plugin: [package: "refmd-plugins", binary: "plugin-worker", features: ["plugin-worker"]],
         nvim: [package: "refmd-nvim-worker", binary: "nvim-worker", features: ["nvim-worker"]],
         git: [

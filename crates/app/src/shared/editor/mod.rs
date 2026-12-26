@@ -284,13 +284,18 @@ impl<B: Backend> DocumentEditor<B> {
         let body = cx.new(|cx| {
             // Plain Markdown, with line numbers, highlighted as Markdown;
             // typed brackets stay as typed, as in prose.
-            EditorState::new(window, cx)
+            let mut state = EditorState::new(window, cx)
                 .language("markdown")
                 .line_number(false)
                 .folding(false)
                 .auto_close(false)
                 .soft_wrap(true)
-                .default_value(body_value)
+                .default_value(body_value);
+            state.set_highlighter_factory(
+                crate::shared::code_colors::input_highlighter_factory(),
+                cx,
+            );
+            state
         });
         let subscriptions = vec![
             cx.subscribe_in(&body, window, |this, _, event, window, cx| match event {

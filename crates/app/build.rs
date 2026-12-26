@@ -53,6 +53,9 @@ fn main() {
         "web_plugins.json",
         b"{\"plugins\":[]}",
     );
+    if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("wasm32") {
+        build_web_syntaxes(&out);
+    }
     let build_sha = std::env::var("REFMD_BUILD_SHA")
         .ok()
         .filter(|s| !s.trim().is_empty())
@@ -94,4 +97,70 @@ fn embed_manifest(out: &std::path::Path, variable: &str, name: &str, empty: &[u8
         _ => empty.to_vec(),
     };
     std::fs::write(out.join(name), contents).expect("write a manifest");
+}
+
+/// Core Markdown and programming language syntaxes bundled into the Web client.
+/// Desktop keeps syntect's full default collection; Web trims legacy/niche
+/// grammars (ActionScript, AppleScript, ASP, MATLAB, OCaml, Objective-C, PHP,
+/// etc.) to keep the compressed initial WASM download well under 10 MiB.
+const WEB_SYNTAXES: &[&str] = &[
+    "Plain Text",
+    "Markdown",
+    "MultiMarkdown",
+    "Bourne Again Shell (bash)",
+    "commands-builtin-shell-bash",
+    "Shell-Unix-Generic",
+    "Rust",
+    "Python",
+    "Regular Expressions (Python)",
+    "JavaScript",
+    "Regular Expressions (Javascript)",
+    "JSON",
+    "YAML",
+    "HTML",
+    "CSS",
+    "C",
+    "C++",
+    "C#",
+    "Java",
+    "JavaDoc",
+    "Go",
+    "Lua",
+    "Ruby",
+    "SQL",
+    "Diff",
+    "Makefile",
+    "XML",
+    "Regular Expression",
+];
+
+fn build_web_syntaxes(out: &std::path::Path) {
+    let defaults = syntect::parsing::SyntaxSet::load_defaults_newlines().into_builder();
+    let plain_contexts = defaults
+        .syntaxes()
+        .iter()
+        .find(|s| s.name == "Plain Text")
+        .expect("Plain Text syntax")
+        .contexts
+        .clone();
+    let mut builder = syntect::parsing::SyntaxSetBuilder::new();
+    for syntax in defaults.syntaxes() {
+        if WEB_SYNTAXES.contains(&syntax.name.as_str()) {
+            builder.add(syntax.clone());
+        } else {
+            // Preserve syntax_index slots referenced by `ContextReference::Direct`
+            // inside kept syntaxes while replacing trimmed grammars with tiny
+            // hidden stubs (~85 bytes each).
+            let mut stub = syntax.clone();
+            stub.file_extensions.clear();
+            stub.first_line_match = None;
+            stub.hidden = true;
+            stub.variables.clear();
+            stub.contexts = plain_contexts.clone();
+            builder.add(stub);
+        }
+    }
+    let set = builder.build();
+    syntect::dumps::dump_to_uncompressed_file(&set, out.join("web_syntaxes.packdump"))
+        .expect("write bundled web syntax set");
 }

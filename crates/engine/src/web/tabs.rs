@@ -148,12 +148,13 @@ pub fn close_bus() {
     }
 }
 
-/// Posts a string message to `channel`.
-pub fn post_channel(channel: &JsValue, text: &str) {
+/// Posts a binary message (`Uint8Array`) to `channel`.
+pub fn post_channel_bytes(channel: &JsValue, bytes: &[u8]) {
     if let Ok(post) = Reflect::get(channel, &"postMessage".into())
         && let Ok(post) = post.dyn_into::<Function>()
     {
-        let _ = post.call1(channel, &JsValue::from_str(text));
+        let payload = js_sys::Uint8Array::from(bytes);
+        let _ = post.call1(channel, payload.as_ref());
     }
 }
 
@@ -166,18 +167,20 @@ pub fn close_channel(channel: &JsValue) {
     }
 }
 
-/// Registers an `onmessage` callback on `channel`, returning the closure so
-/// the caller can keep it alive until the channel is closed.
-pub fn on_channel_message(
+/// Registers an `onmessage` callback on `channel` for binary `Uint8Array`
+/// payloads, returning the closure so the caller can keep it alive until the
+/// channel is closed.
+pub fn on_channel_bytes(
     channel: &JsValue,
-    handler: impl Fn(String) + 'static,
+    handler: impl Fn(Vec<u8>) + 'static,
 ) -> Result<Closure<dyn FnMut(JsValue)>, String> {
     let closure = Closure::<dyn FnMut(JsValue)>::new(move |event: JsValue| {
-        if let Some(text) = Reflect::get(&event, &"data".into())
+        if let Some(bytes) = Reflect::get(&event, &"data".into())
             .ok()
-            .and_then(|data| data.as_string())
+            .and_then(|data| data.dyn_into::<js_sys::Uint8Array>().ok())
+            .map(|array| array.to_vec())
         {
-            handler(text);
+            handler(bytes);
         }
     });
     Reflect::set(channel, &"onmessage".into(), closure.as_ref())

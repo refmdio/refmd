@@ -4,7 +4,10 @@ use std::collections::BTreeSet;
 
 use libfuzzer_sys::fuzz_target;
 use refmd_engine::transfer::{self, TreeSource, markdown, zip::ZipSource};
-use refmd_web_api::rpc::{Call, PresenceSender, Reply, Request, WorkerMessage};
+use refmd_web_api::rpc::{
+    BusMessage, Call, IncomingBusMessage, PresenceSender, Reply, Request, TabMessage, WorkerMessage,
+};
+use refmd_web_api::decode_wire;
 
 fuzz_target!(|data: &[u8]| {
     let Some((&mode, payload)) = data.split_first() else {
@@ -64,25 +67,33 @@ fuzz_target!(|data: &[u8]| {
                 let _ = transfer::item_reference(text);
             }
         }
-        // Web API RPC `Request` JSON decoding.
+        // Web API RPC `Request` JSON + postcard decoding.
         3 => {
             let _ = serde_json::from_slice::<Request>(payload);
+            let _ = decode_wire::<Request>(payload);
         }
-        // Web API RPC `Call` JSON decoding.
+        // Web API RPC `Call` JSON + postcard decoding.
         4 => {
             let _ = serde_json::from_slice::<Call>(payload);
+            let _ = decode_wire::<Call>(payload);
         }
-        // Web API RPC `WorkerMessage` JSON decoding.
+        // Web API RPC `WorkerMessage` JSON + postcard decoding.
         5 => {
             let _ = serde_json::from_slice::<WorkerMessage>(payload);
+            let _ = decode_wire::<WorkerMessage>(payload);
         }
-        // Web API RPC `Reply` JSON decoding.
+        // Web API RPC `Reply` JSON + postcard decoding.
         6 => {
             let _ = serde_json::from_slice::<Reply>(payload);
+            let _ = decode_wire::<Reply>(payload);
         }
-        // Web API RPC `PresenceSender` JSON decoding.
+        // Web API RPC `PresenceSender`, `BusMessage`, `IncomingBusMessage`, `TabMessage` decoding.
         _ => {
             let _ = serde_json::from_slice::<PresenceSender>(payload);
+            let _ = decode_wire::<PresenceSender>(payload);
+            let _ = decode_wire::<BusMessage>(payload);
+            let _ = decode_wire::<IncomingBusMessage>(payload);
+            let _ = decode_wire::<TabMessage>(payload);
         }
     }
 });

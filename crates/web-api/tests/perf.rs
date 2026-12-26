@@ -1,5 +1,6 @@
 //! Layer 1 (`L1_core`) performance benchmarks owned by `refmd-web-api`:
-//! JSON wire envelope encode+decode on 100 KiB `Call::SetText` RPC payloads.
+//! Binary `postcard` wire envelope encode+decode on 100 KiB `Call::SetText`
+//! RPC payloads.
 //!
 //! Run with:
 //! ```text
@@ -12,6 +13,7 @@ use std::hint::black_box;
 
 use refmd_perf_support::{MetricSpec, emit_durations, json, large_markdown_doc, time};
 use refmd_web_api::rpc::{Call, Request};
+use refmd_web_api::{decode_wire, encode_wire};
 
 #[test]
 #[ignore = "perf measurement"]
@@ -27,16 +29,16 @@ fn web_api_rpc_serde_bench() {
     };
 
     for _ in 0..5 {
-        let wire = serde_json::to_string(&req).unwrap();
-        let decoded: Request = serde_json::from_str(&wire).unwrap();
+        let wire = encode_wire(&req).unwrap();
+        let decoded: Request = decode_wire(&wire).unwrap();
         black_box(decoded);
     }
 
     let mut samples = Vec::with_capacity(40);
     for _ in 0..40 {
         let (_, took) = time(|| {
-            let wire = serde_json::to_string(black_box(&req)).unwrap();
-            let decoded: Request = serde_json::from_str(black_box(&wire)).unwrap();
+            let wire = encode_wire(black_box(&req)).unwrap();
+            let decoded: Request = decode_wire(black_box(&wire)).unwrap();
             assert_eq!(black_box(decoded.id), 42);
         });
         samples.push(took);
@@ -50,7 +52,7 @@ fn web_api_rpc_serde_bench() {
             platform: "shared",
             scenario: None,
             name: "web_api.rpc_request_serde_100kib",
-            label: "refmd_web_api::rpc::Request encode+decode (100 KiB SetText)",
+            label: "refmd_web_api::rpc::Request postcard encode+decode (100 KiB SetText)",
             target: None,
             meta: json!({"bytes": doc_100k.len()}),
         },

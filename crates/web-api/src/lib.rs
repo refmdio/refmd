@@ -8,6 +8,17 @@ pub mod rpc;
 pub use refmd_model::*;
 pub use rpc::*;
 
+/// Encodes a worker RPC envelope into a compact binary `postcard` payload for
+/// `Worker.postMessage` / `BroadcastChannel.postMessage` (`Uint8Array`).
+pub fn encode_wire<T: serde::Serialize>(value: &T) -> Result<Vec<u8>, postcard::Error> {
+    postcard::to_allocvec(value)
+}
+
+/// Decodes a worker RPC envelope produced by [`encode_wire`].
+pub fn decode_wire<'a, T: serde::Deserialize<'a>>(bytes: &'a [u8]) -> Result<T, postcard::Error> {
+    postcard::from_bytes(bytes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -20,7 +31,7 @@ mod tests {
             account: "AAAA".into(),
         };
         let text = serde_json::to_string(&start).unwrap();
-        assert_eq!(text, r#"{"state":"incompatible","account":"AAAA"}"#);
+        assert_eq!(text, r#"{"incompatible":{"account":"AAAA"}}"#);
         assert_eq!(serde_json::from_str::<Start>(&text).unwrap(), start);
         let call = Call::RemoveLocalData {
             account: "AAAA".into(),
@@ -127,7 +138,7 @@ mod tests {
                 message
             );
         }
-        let omitted_percent = r#"{"kind":"opening_progress","step":"loading_workspaces"}"#;
+        let omitted_percent = r#"{"opening_progress":{"step":"loading_workspaces"}}"#;
         assert_eq!(
             serde_json::from_str::<WorkerMessage>(omitted_percent).unwrap(),
             WorkerMessage::OpeningProgress {
@@ -135,5 +146,127 @@ mod tests {
                 percent: None,
             }
         );
+    }
+
+    #[test]
+    fn binary_wire_envelopes_round_trip() {
+        let request = Request {
+            id: 7,
+            call: Call::SetText {
+                workspace: encode_id(&[1; 16]),
+                resource: encode_id(&[2; 16]),
+                text: "# Heading\n\nBody".into(),
+            },
+        };
+        let bytes = encode_wire(&request).unwrap();
+        assert_eq!(decode_wire::<Request>(&bytes).unwrap(), request);
+
+        let messages = [
+            WorkerMessage::Ready,
+            WorkerMessage::Response {
+                id: 7,
+                result: Ok(Reply::Started {
+                    start: Start::Open {
+                        account: encode_id(&[1; 16]),
+                        enrolled: true,
+                    },
+                }),
+            },
+            WorkerMessage::Response {
+                id: 8,
+                result: Ok(Reply::Invited {
+                    invited: Invited::Added {
+                        account: encode_id(&[3; 16]),
+                        identity_changed: false,
+                    },
+                }),
+            },
+            WorkerMessage::Enrollment {
+                progress: Enrolling::Compare {
+                    emoji: vec![0, 1, 2],
+                },
+            },
+            WorkerMessage::Status {
+                status: Status::Offline {
+                    reason: "offline".into(),
+                },
+            },
+            WorkerMessage::Presence {
+                workspace: "ws".into(),
+                resource: "doc".into(),
+                device: "dev".into(),
+                sender: PresenceSender::Member {
+                    account: "acc".into(),
+                    email: Some("a@b.c".into()),
+                },
+                anchor: 1,
+                head: 2,
+            },
+        ];
+        for message in messages {
+            let bytes = encode_wire(&message).unwrap();
+            assert_eq!(decode_wire::<WorkerMessage>(&bytes).unwrap(), message);
+        }
+    }
+
+    #[test]
+    fn bus_and_tab_wire_envelopes_round_trip_and_match_incoming_bus_indices() {
+        let leader = BusMessage::LeaderHere {
+            leader: "leader-1".into(),
+        };
+        let leader_bytes = encode_wire(&leader).unwrap();
+        assert_eq!(decode_wire::<BusMessage>(&leader_bytes).unwrap(), leader);
+        assert_eq!(
+            decode_wire::<IncomingBusMessage>(&leader_bytes).unwrap(),
+            IncomingBusMessage::LeaderHere {
+                leader: "leader-1".into(),
+            }
+        );
+
+        let tab_here = BusMessage::TabHere {
+            tab: "tab-42".into(),
+        };
+        let tab_bytes = encode_wire(&tab_here).unwrap();
+        assert_eq!(decode_wire::<BusMessage>(&tab_bytes).unwrap(), tab_here);
+        assert_eq!(
+            decode_wire::<IncomingBusMessage>(&tab_bytes).unwrap(),
+            IncomingBusMessage::TabHere {
+                tab: "tab-42".into(),
+            }
+        );
+
+        let event = BusMessage::Event {
+            message: WorkerMessage::CaughtUp,
+        };
+        let event_bytes = encode_wire(&event).unwrap();
+        assert_eq!(decode_wire::<BusMessage>(&event_bytes).unwrap(), event);
+        assert!(decode_wire::<IncomingBusMessage>(&event_bytes).is_err());
+
+        let event_except = BusMessage::EventExcept {
+            exclude: "tab-42".into(),
+            message: WorkerMessage::CaughtUp,
+        };
+        let except_bytes = encode_wire(&event_except).unwrap();
+        assert_eq!(
+            decode_wire::<BusMessage>(&except_bytes).unwrap(),
+            event_except
+        );
+        assert!(decode_wire::<IncomingBusMessage>(&except_bytes).is_err());
+
+        for tab_msg in [
+            TabMessage::Connected {
+                leader: "leader-1".into(),
+                status: Status::Online,
+            },
+            TabMessage::Response {
+                message: WorkerMessage::Response {
+                    id: 9,
+                    result: Ok(Reply::Done),
+                },
+            },
+        ] {
+            let bytes = encode_wire(&tab_msg).unwrap();
+            assert_eq!(decode_wire::<TabMessage>(&bytes).unwrap(), tab_msg);
+        }
     }
 }
