@@ -12,19 +12,6 @@ defmodule Refmd.Sync.Retention.Cleanup do
   @message_days 30
   @deleted_workspace_days 30
 
-  def delete_expired_federation_records(now) do
-    from(p in "removed_workspace_proofs", where: p.expires_at < ^now) |> Repo.delete_all()
-
-    from(i in "federated_invites", where: i.expires_at < ^now and i.status == "pending")
-    |> Repo.delete_all()
-
-    from(n in "federation_s2s_nonces", where: n.expires_at < ^now) |> Repo.delete_all()
-
-    outbox_cutoff = DateTime.add(now, -7 * @day_ms, :millisecond)
-    from(o in "federation_outbox", where: o.inserted_at < ^outbox_cutoff) |> Repo.delete_all()
-    :ok
-  end
-
   def ready_for_deleted_cleanup?(_workspace, false, _now), do: true
 
   def ready_for_deleted_cleanup?(workspace, true, now) do
@@ -220,11 +207,7 @@ defmodule Refmd.Sync.Retention.Cleanup do
 
   def purge_workspace(workspace) do
     cleanup_workspace_dependents(workspace)
-
-    from(p in "workspace_federation_peers", where: p.workspace == ^workspace)
-    |> Repo.delete_all()
-
-    Refmd.Federation.State.invalidate_cached_peers(workspace)
+    Refmd.Federation.Sync.delete_workspace(workspace)
 
     from(o in "objects", where: o.scope_kind == "workspace" and o.scope_id == ^workspace)
     |> Repo.delete_all()

@@ -94,7 +94,7 @@ defmodule Refmd.Sync.Retention do
     Cleanup.delete_expired_deleted_workspaces(now)
     Cleanup.delete_unreferenced_chunks(now)
     Cleanup.delete_messages(now)
-    Cleanup.delete_expired_federation_records(now)
+    Refmd.Federation.Sync.delete_expired_records(now)
     Refmd.Accounts.purge_unconfirmed_users(DateTime.add(now, -@day_ms, :millisecond))
     :ok
   end

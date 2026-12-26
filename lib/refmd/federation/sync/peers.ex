@@ -6,10 +6,37 @@ defmodule Refmd.Federation.Sync.Peers do
 
   import Ecto.Query
 
-  alias Refmd.Federation.{Accounts, Config}
+  alias Refmd.Federation.{Accounts, Config, State}
   alias Refmd.Federation.Sync.RemovalProofs
   alias Refmd.{Protocol, Repo}
   alias Refmd.Sync.Scopes
+
+  @day_ms 24 * 60 * 60 * 1000
+
+  @doc "Deletes all federation peer records and cached peer entries for a purged workspace."
+  @spec delete_workspace(binary()) :: :ok
+  def delete_workspace(workspace) when is_binary(workspace) do
+    from(p in "workspace_federation_peers", where: p.workspace == ^workspace)
+    |> Repo.delete_all()
+
+    State.invalidate_cached_peers(workspace)
+    :ok
+  end
+
+  @doc "Purges expired federation proofs, pending invites, S2S nonces, and stale outbox rows."
+  @spec delete_expired_records(DateTime.t()) :: :ok
+  def delete_expired_records(%DateTime{} = now) do
+    from(p in "removed_workspace_proofs", where: p.expires_at < ^now) |> Repo.delete_all()
+
+    from(i in "federated_invites", where: i.expires_at < ^now and i.status == "pending")
+    |> Repo.delete_all()
+
+    from(n in "federation_s2s_nonces", where: n.expires_at < ^now) |> Repo.delete_all()
+
+    outbox_cutoff = DateTime.add(now, -7 * @day_ms, :millisecond)
+    from(o in "federation_outbox", where: o.inserted_at < ^outbox_cutoff) |> Repo.delete_all()
+    :ok
+  end
 
   @doc """
   Checks whether `origin_server` is currently an authorized participating peer
