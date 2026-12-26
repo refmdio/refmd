@@ -6,12 +6,9 @@ defmodule Refmd.Sync.MembershipsTest do
   setup do
     Ecto.Adapters.SQL.Sandbox.mode(Refmd.Repo, {:shared, self()})
 
-    for {_, pid, _, _} <- DynamicSupervisor.which_children(Refmd.Sync.ScopeSupervisor) do
-      DynamicSupervisor.terminate_child(Refmd.Sync.ScopeSupervisor, pid)
-    end
+    Refmd.ScenarioFixtures.reset_scope_servers()
 
-    scenario = "test/fixtures/sync_scenario.json" |> File.read!() |> Jason.decode!()
-    %{scenario: scenario}
+    %{scenario: Refmd.ScenarioFixtures.sync_scenario()}
   end
 
   test "lists the workspaces of an account and announces changes", %{scenario: scenario} do

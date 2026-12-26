@@ -24,7 +24,7 @@ defmodule RefmdWeb.AccountDeletionTest do
   end
 
   test "user with only a personal workspace deletes account via password", %{conn: conn} do
-    scenario = "test/fixtures/sync_scenario.json" |> File.read!() |> Jason.decode!()
+    scenario = Refmd.ScenarioFixtures.sync_scenario()
     owner = Base.decode64!(scenario["owner"])
     workspace = Base.decode64!(scenario["workspace"])
     [owner_creation, _member_creation, creation | _] = scenario["steps"]
@@ -89,7 +89,7 @@ defmodule RefmdWeb.AccountDeletionTest do
   test "sole owner of a shared workspace is blocked from self-service deletion until resolved", %{
     conn: conn
   } do
-    scenario = "test/fixtures/sync_scenario.json" |> File.read!() |> Jason.decode!()
+    scenario = Refmd.ScenarioFixtures.sync_scenario()
     owner = Base.decode64!(scenario["owner"])
     member = Base.decode64!(scenario["member"])
     workspace = Base.decode64!(scenario["workspace"])

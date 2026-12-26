@@ -9,7 +9,7 @@ defmodule Refmd.Sync.RetentionTest do
 
   setup do
     File.rm_rf!(Application.fetch_env!(:refmd, Refmd.Storage)[:root])
-    scenario = "test/fixtures/sync_scenario.json" |> File.read!() |> Jason.decode!()
+    scenario = Refmd.ScenarioFixtures.sync_scenario()
     owner = Base.decode64!(scenario["owner"])
 
     # The share link step brings the authorization state that the fixture's
@@ -134,7 +134,7 @@ defmodule Refmd.Sync.RetentionTest do
   test "update batches covered by the base snapshot are deleted after the history period",
        context do
     %{member: member, workspace: workspace, resource: resource} = context
-    scenario = "test/fixtures/sync_scenario.json" |> File.read!() |> Jason.decode!()
+    scenario = Refmd.ScenarioFixtures.sync_scenario()
     snapshot = Base.decode64!(scenario["snapshot"])
     assert {:ok, [_]} = Scopes.submit(:workspace, workspace, snapshot, member)
 

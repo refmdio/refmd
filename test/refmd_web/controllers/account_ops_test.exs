@@ -23,7 +23,7 @@ defmodule RefmdWeb.AccountOpsTest do
   test "usage, publications list, sessions list/revoke, and invitation decline work", %{
     conn: conn
   } do
-    scenario = "test/fixtures/sync_scenario.json" |> File.read!() |> Jason.decode!()
+    scenario = Refmd.ScenarioFixtures.sync_scenario()
     owner = Base.decode64!(scenario["owner"])
     workspace = Base.decode64!(scenario["workspace"])
     resource = Base.decode64!(scenario["resource"])

@@ -12,7 +12,7 @@ defmodule RefmdWeb.RemovalTest do
   @account_record 1
 
   setup do
-    scenario = "test/fixtures/removal_scenario.json" |> File.read!() |> Jason.decode!()
+    scenario = Refmd.ScenarioFixtures.removal_scenario()
 
     ids =
       Map.new(

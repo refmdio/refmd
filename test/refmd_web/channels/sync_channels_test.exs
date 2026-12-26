@@ -4,7 +4,7 @@ defmodule RefmdWeb.SyncChannelsTest do
   alias RefmdWeb.{SocketToken, UserSocket}
 
   setup do
-    scenario = "test/fixtures/sync_scenario.json" |> File.read!() |> Jason.decode!()
+    scenario = Refmd.ScenarioFixtures.sync_scenario()
 
     steps =
       Enum.map(scenario["steps"], fn step ->

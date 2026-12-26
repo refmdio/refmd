@@ -31,7 +31,7 @@ defmodule RefmdWeb.ApiControllerTest do
   # A workspace owned by the scenario's owner, with the member as an editor.
   # `steps` brings the state that signed structures of the fixture refer to.
   defp workspace_with_members(steps \\ [0, 1, 2, 3]) do
-    scenario = "test/fixtures/sync_scenario.json" |> File.read!() |> Jason.decode!()
+    scenario = Refmd.ScenarioFixtures.sync_scenario()
     owner = Base.decode64!(scenario["owner"])
 
     for index <- steps, step = Enum.at(scenario["steps"], index) do
@@ -76,9 +76,7 @@ defmodule RefmdWeb.ApiControllerTest do
   @signed_state [0, 1, 2, 3, 4, 5, 9]
 
   defp invitations do
-    "test/fixtures/sync_scenario.json"
-    |> File.read!()
-    |> Jason.decode!()
+    Refmd.ScenarioFixtures.sync_scenario()
     |> Map.fetch!("invitations")
   end
 

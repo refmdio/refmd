@@ -9,7 +9,6 @@ defmodule Refmd.Sync.ScopesTest do
 
   require ObjectType
 
-  @scenario "test/fixtures/sync_scenario.json"
   @zero_hash :binary.copy(<<0>>, 48)
   # Valid FIPS-203 ML-KEM-1024 public key encoding (all-zero polynomial coefficients < q = 3329).
   @valid_kem_pk <<1::16, 1568::16, 0::size(1568)-unit(8)>>
@@ -17,13 +16,9 @@ defmodule Refmd.Sync.ScopesTest do
   setup do
     Ecto.Adapters.SQL.Sandbox.mode(Refmd.Repo, {:shared, self()})
 
-    # Cached views of earlier tests refer to rolled-back data.
-    for {_, pid, _, _} <- DynamicSupervisor.which_children(Refmd.Sync.ScopeSupervisor) do
-      DynamicSupervisor.terminate_child(Refmd.Sync.ScopeSupervisor, pid)
-    end
+    Refmd.ScenarioFixtures.reset_scope_servers()
 
-    scenario = @scenario |> File.read!() |> Jason.decode!()
-    %{scenario: scenario}
+    %{scenario: Refmd.ScenarioFixtures.sync_scenario()}
   end
 
   defp decode(value), do: Base.decode64!(value)

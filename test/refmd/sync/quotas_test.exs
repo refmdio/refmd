@@ -6,13 +6,11 @@ defmodule Refmd.Sync.QuotasTest do
   setup do
     Ecto.Adapters.SQL.Sandbox.mode(Refmd.Repo, {:shared, self()})
 
-    for {_, pid, _, _} <- DynamicSupervisor.which_children(Refmd.Sync.ScopeSupervisor) do
-      DynamicSupervisor.terminate_child(Refmd.Sync.ScopeSupervisor, pid)
-    end
+    Refmd.ScenarioFixtures.reset_scope_servers()
 
     previous = Application.get_env(:refmd, Quotas)
     on_exit(fn -> Application.put_env(:refmd, Quotas, previous || []) end)
-    %{scenario: "test/fixtures/sync_scenario.json" |> File.read!() |> Jason.decode!()}
+    %{scenario: Refmd.ScenarioFixtures.sync_scenario()}
   end
 
   defp submit(step, owner) do

@@ -8,7 +8,7 @@ defmodule RefmdWeb.PublicationControllerTest do
   @endpoint RefmdWeb.Endpoint
 
   setup do
-    scenario = "test/fixtures/sync_scenario.json" |> File.read!() |> Jason.decode!()
+    scenario = Refmd.ScenarioFixtures.sync_scenario()
     owner = Base.decode64!(scenario["owner"])
 
     # The share link step brings the authorization state that the fixture's

@@ -152,7 +152,7 @@ const current = (url) =>
 // JSON, auth, OAuth, federation, metrics, and public routes.
 const appNavigation = (request, url) =>
   request.mode === "navigate" &&
-  !/^\/(api|oauth|auth|login|logout|register|account|consent|p|socket|_refmd|_share-target|\.well-known|healthz|readyz|metrics|sitemap\.xml|robots\.txt|favicon\.ico|dev)(\/|$)/.test(
+  !/^\/(api|oauth|auth|login|logout|register|account|consent|p|socket|guest_socket|_refmd|_share-target|\.well-known|healthz|readyz|metrics|sitemap\.xml|robots\.txt|favicon\.ico|dev)(\/|$)/.test(
     url.pathname,
   );
 

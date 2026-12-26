@@ -8,7 +8,7 @@ defmodule RefmdWeb.GuestTest do
   alias Refmd.Sync.Scopes
 
   setup do
-    scenario = "test/fixtures/sync_scenario.json" |> File.read!() |> Jason.decode!()
+    scenario = Refmd.ScenarioFixtures.sync_scenario()
     owner = Base.decode64!(scenario["owner"])
 
     # Accounts, the workspace, a member, a document with its first batch, and
@@ -41,7 +41,7 @@ defmodule RefmdWeb.GuestTest do
   end
 
   defp scenario_owner do
-    ("test/fixtures/sync_scenario.json" |> File.read!() |> Jason.decode!())["owner"]
+    Refmd.ScenarioFixtures.sync_scenario()["owner"]
   end
 
   defp types(<<length::32, body::binary-size(length), _caught_up::8>>), do: types(body, [])

@@ -13,9 +13,7 @@ defmodule RefmdWeb.FederationTest do
   setup do
     Ecto.Adapters.SQL.Sandbox.mode(Refmd.Repo, {:shared, self()})
 
-    for {_, pid, _, _} <- DynamicSupervisor.which_children(Refmd.Sync.ScopeSupervisor) do
-      DynamicSupervisor.terminate_child(Refmd.Sync.ScopeSupervisor, pid)
-    end
+    Refmd.ScenarioFixtures.reset_scope_servers()
 
     prev_fed = Application.get_env(:refmd, Refmd.Federation)
     prev_transport = Application.get_env(:refmd, :federation_transport)
@@ -576,7 +574,7 @@ defmodule RefmdWeb.FederationTest do
 
   describe "WorkspaceChannel capability gate for v2 workspaces" do
     test "v1 client joining a v1 workspace succeeds without dag_v2 capability" do
-      scenario = "test/fixtures/sync_scenario.json" |> File.read!() |> Jason.decode!()
+      scenario = Refmd.ScenarioFixtures.sync_scenario()
       owner = Base.decode64!(scenario["owner"])
       workspace = Base.decode64!(scenario["workspace"])
       [owner_creation, _member_creation, creation | _] = scenario["steps"]
@@ -618,7 +616,7 @@ defmodule RefmdWeb.FederationTest do
     end
 
     test "v1 client receives upgrade_required and channel stops when a v2 object arrives mid-connection" do
-      scenario = "test/fixtures/sync_scenario.json" |> File.read!() |> Jason.decode!()
+      scenario = Refmd.ScenarioFixtures.sync_scenario()
       owner = Base.decode64!(scenario["owner"])
       workspace = Base.decode64!(scenario["workspace"])
       [owner_creation, _member_creation, creation | _] = scenario["steps"]

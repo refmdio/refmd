@@ -18,7 +18,7 @@ defmodule Refmd.Accounts.SecurityNoticeTest do
   end
 
   test "users are emailed when a device is added after the account exists" do
-    scenario = "test/fixtures/sync_scenario.json" |> File.read!() |> Jason.decode!()
+    scenario = Refmd.ScenarioFixtures.sync_scenario()
     owner = Base.decode64!(scenario["owner"])
     user = Refmd.AccountsFixtures.bound_user_fixture(owner)
     creation = Enum.at(scenario["steps"], 0)

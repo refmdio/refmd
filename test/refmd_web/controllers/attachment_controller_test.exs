@@ -12,7 +12,7 @@ defmodule RefmdWeb.AttachmentControllerTest do
     # Chunks are files; the database sandbox does not roll them back.
     File.rm_rf!(Application.fetch_env!(:refmd, Refmd.Storage)[:root])
 
-    scenario = "test/fixtures/sync_scenario.json" |> File.read!() |> Jason.decode!()
+    scenario = Refmd.ScenarioFixtures.sync_scenario()
     owner = Base.decode64!(scenario["owner"])
 
     for index <- [0, 1, 2, 3, 4, 5] do

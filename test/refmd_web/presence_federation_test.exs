@@ -86,7 +86,7 @@ defmodule RefmdWeb.PresenceFederationTest do
   # Sets up a verified workspace with `owner` as a local user and `member` as a
   # remote user hosted on `peer_server`.
   defp setup_federated_workspace(peer_server) do
-    scenario = "test/fixtures/sync_scenario.json" |> File.read!() |> Jason.decode!()
+    scenario = Refmd.ScenarioFixtures.sync_scenario()
     owner = Base.decode64!(scenario["owner"])
     member = Base.decode64!(scenario["member"])
     workspace = Base.decode64!(scenario["workspace"])
