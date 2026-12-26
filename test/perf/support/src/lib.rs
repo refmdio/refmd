@@ -152,7 +152,7 @@ pub fn large_markdown_doc(target_bytes: usize) -> String {
         }
         for item in 0..4 {
             doc.push_str(&format!(
-                "- [{}] Checklist item {section}.{item} referencing `workspace_view_{item}` and [docs](https://refmd.io/docs/{section})\n",
+                "- [{}] Checklist item {section}.{item} referencing `workspace_view_{item}` and [guide](https://refmd.io/guide/{section})\n",
                 if item % 2 == 0 { "x" } else { " " }
             ));
         }
@@ -179,6 +179,153 @@ pub fn large_markdown_doc(target_bytes: usize) -> String {
             doc.push_str("    }\n");
             doc.push_str("    out\n}\n```\n\n");
         }
+    }
+    doc
+}
+
+/// Canonical size boundaries (10 KiB, 100 KiB, 1 MiB) for document equivalence
+/// class benchmarks.
+pub const DOC_SIZE_BOUNDARIES: [usize; 3] = [10 * 1024, 100 * 1024, 1024 * 1024];
+
+/// Four structural Markdown document equivalence classes used to avoid
+/// overfitting benchmarks to a single synthetic ASCII shape.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DocClass {
+    /// Natural ASCII paragraphs, headings, bullet lists, and `[[wikilinks]]`.
+    ProseAscii,
+    /// Dense GFM tables, task lists, blockquotes, and multi-language fenced code blocks.
+    DenseGfmCode,
+    /// 3-byte UTF-8 CJK prose, headings, and wikilinks without ASCII word boundaries.
+    CjkMultibyte,
+    /// Large structured YAML frontmatter (50+ properties, arrays, nested tags/aliases/dates) + body.
+    HeavyFrontmatter,
+}
+
+impl DocClass {
+    pub const ALL: [DocClass; 4] = [
+        DocClass::ProseAscii,
+        DocClass::DenseGfmCode,
+        DocClass::CjkMultibyte,
+        DocClass::HeavyFrontmatter,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            DocClass::ProseAscii => "prose_ascii",
+            DocClass::DenseGfmCode => "dense_gfm_code",
+            DocClass::CjkMultibyte => "cjk_multibyte",
+            DocClass::HeavyFrontmatter => "heavy_frontmatter",
+        }
+    }
+}
+
+/// Generates a deterministic Markdown document belonging to `class` with
+/// `len() >= target_bytes` (and tightly bounded above `target_bytes`).
+pub fn generate_doc(class: DocClass, target_bytes: usize) -> String {
+    match class {
+        DocClass::ProseAscii => generate_prose_ascii(target_bytes),
+        DocClass::DenseGfmCode => generate_dense_gfm_code(target_bytes),
+        DocClass::CjkMultibyte => generate_cjk_multibyte(target_bytes),
+        DocClass::HeavyFrontmatter => generate_heavy_frontmatter(target_bytes),
+    }
+}
+
+fn generate_prose_ascii(target_bytes: usize) -> String {
+    let mut doc = String::with_capacity(target_bytes + 1024);
+    doc.push_str("# Collaborative Architecture Notes\n\n");
+    let mut section = 0usize;
+    while doc.len() < target_bytes {
+        section += 1;
+        doc.push_str(&format!("## Chapter {section}: Design Overview\n\n"));
+        doc.push_str(&format!(
+            "This chapter explains local-first synchronization, encrypted snapshots, and quarterly encryption audit across [[Note {:04}]] and [[Subsystem {:02}]].\n\n",
+            section % 200,
+            section % 16
+        ));
+        doc.push_str(&format!(
+            "- Review [[Architecture Index]] for section {section} invariants.\n- Verify incremental persistence and backlink resolution in [[Workspace Graph]].\n\n"
+        ));
+    }
+    doc
+}
+
+fn generate_dense_gfm_code(target_bytes: usize) -> String {
+    let mut doc = String::with_capacity(target_bytes + 2048);
+    doc.push_str("# GFM Tables, Tasks, and Multi-Language Code\n\n");
+    let mut section = 0usize;
+    while doc.len() < target_bytes {
+        section += 1;
+        doc.push_str(&format!("## Module {section}\n\n"));
+        doc.push_str(&format!(
+            "> Blockquote {section}: deterministic benchmark stress for GFM parser, syntax highlighting, and task scanners.\n\n"
+        ));
+        doc.push_str("| Stage | Latency (ms) | Status | Owner |\n| --- | ---: | :---: | --- |\n");
+        for row in 0..4 {
+            doc.push_str(&format!(
+                "| pipeline_{section}_{row} | {} | {} | team-{} |\n",
+                (row + 1) * 3,
+                if row % 2 == 0 { "pass" } else { "pending" },
+                (section + row) % 8
+            ));
+        }
+        doc.push('\n');
+        doc.push_str(&format!(
+            "- [x] Task {section}.1: validate `table_cell_{section}` rendering\n- [ ] Task {section}.2: audit `fenced_block_{section}` tokenization\n\n"
+        ));
+        match section % 3 {
+            0 => doc.push_str(&format!(
+                "```rust\npub fn transform_{section}(buf: &[u8]) -> u64 {{\n    buf.iter().fold(0u64, |acc, &b| acc.wrapping_mul(31).wrapping_add(b as u64))\n}}\n```\n\n"
+            )),
+            1 => doc.push_str(&format!(
+                "```elixir\ndefmodule Stage{section} do\n  def run(items), do: Enum.map(items, &(&1 * 2))\nend\n```\n\n"
+            )),
+            _ => doc.push_str(&format!(
+                "```sql\nSELECT workspace, resource FROM documents WHERE kind = 'markdown' AND title LIKE 'Note {section}%';\n```\n\n"
+            )),
+        }
+    }
+    doc
+}
+
+fn generate_cjk_multibyte(target_bytes: usize) -> String {
+    let mut doc = String::with_capacity(target_bytes + 1024);
+    doc.push_str("# 日本語暗号化ワークスペース設計記録\n\n");
+    let mut section = 0usize;
+    while doc.len() < target_bytes {
+        section += 1;
+        doc.push_str(&format!("## 第{section}節 暗号化検索テストと同期処理\n\n"));
+        doc.push_str(&format!(
+            "暗号化された文書を複数端末で共同編集し、検索性能と描画遅延を継続的に計測します。関連資料は[[設計方針{section}]]および[[会議議事録{}]]を参照してください。\n\n",
+            section % 32
+        ));
+        doc.push_str(
+            "全角文字を中心とした段落構成により、バイト境界と文字境界の違いやトライグラム索引の挙動を検証します。\n\n",
+        );
+    }
+    doc
+}
+
+fn generate_heavy_frontmatter(target_bytes: usize) -> String {
+    let mut doc = String::with_capacity(target_bytes + 1024);
+    doc.push_str("---\n");
+    doc.push_str("title: Heavy Frontmatter Benchmark Document\n");
+    doc.push_str("status: active\n");
+    doc.push_str("created: 2026-01-15\n");
+    doc.push_str("updated: 2026-12-20\n");
+    doc.push_str("aliases:\n  - heavy-fm-primary\n  - heavy-fm-secondary\n  - heavy-fm-archive\n");
+    doc.push_str("tags:\n  - architecture\n  - frontmatter\n  - performance\n  - metadata\n");
+    for idx in 1..=52 {
+        doc.push_str(&format!("prop_{idx:02}: value_{idx:02}_alpha\n"));
+    }
+    doc.push_str("reviewers:\n  - alice\n  - bob\n  - carol\n");
+    doc.push_str("---\n\n# Heavy Frontmatter Body\n\n");
+    let mut section = 0usize;
+    while doc.len() < target_bytes {
+        section += 1;
+        doc.push_str(&format!(
+            "## Metadata Section {section}\n\nStructured frontmatter document body paragraph {section} verifying `front_matter::parse_model` and metadata indexing latency across [[Meta Note {:03}]].\n\n",
+            section % 100
+        ));
     }
     doc
 }
@@ -291,8 +438,8 @@ pub fn repo_root() -> std::path::PathBuf {
         .to_path_buf()
 }
 
-/// Discovers a built official `.wasm` plugin from `REFMD_PLUGIN_DIR`,
-/// `plugins/target/wasm32-wasip1/release/`, or `priv/static/plugins/web/manifest.json`.
+/// Discovers a built `.wasm` plugin from `REFMD_PLUGIN_DIR` (if explicitly set
+/// by the caller) or `priv/static/plugins/web/manifest.json`.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn load_official_wasm(plugin_id: &str, crate_name: &str) -> Option<Vec<u8>> {
     if let Ok(dir) = std::env::var("REFMD_PLUGIN_DIR") {
@@ -302,12 +449,6 @@ pub fn load_official_wasm(plugin_id: &str, crate_name: &str) -> Option<Vec<u8>> 
         }
     }
     let root = repo_root();
-    let target_path = root
-        .join("plugins/target/wasm32-wasip1/release")
-        .join(format!("{crate_name}.wasm"));
-    if let Ok(bytes) = std::fs::read(target_path) {
-        return Some(bytes);
-    }
     let web_dir = root.join("priv/static/plugins/web");
     let manifest_bytes = std::fs::read(web_dir.join("manifest.json")).ok()?;
     let manifest_json: Value = serde_json::from_slice(&manifest_bytes).ok()?;
@@ -321,6 +462,33 @@ pub fn load_official_wasm(plugin_id: &str, crate_name: &str) -> Option<Vec<u8>> 
         }
     }
     None
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn now_millis() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn duration_ms(duration: std::time::Duration) -> f64 {
+    duration.as_secs_f64() * 1000.0
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn report_durations(name: &str, samples: &[std::time::Duration]) {
+    if samples.is_empty() {
+        return;
+    }
+    let count = samples.len();
+    let mut vals: Vec<f64> = samples.iter().map(|d| duration_ms(*d)).collect();
+    vals.sort_by(|a, b| a.total_cmp(b));
+    let p50 = quantile(&vals, 0.50);
+    let p95 = quantile(&vals, 0.95);
+    let max = *vals.last().unwrap();
+    println!("{name:<58} n={count:<4} p50={p50:>9.2} ms  p95={p95:>9.2} ms  max={max:>9.2} ms");
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -375,5 +543,63 @@ fn append_jsonl(record: &Value) {
             .open(path)
             .expect("open REFMD_PERF_OUT");
         writeln!(file, "{record}").expect("write perf metric");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quantile_matches_hyndman_fan_type_7() {
+        assert!((quantile(&[42.0], 0.50) - 42.0).abs() < 1e-12);
+        let even = [10.0, 20.0, 30.0, 40.0];
+        assert!((quantile(&even, 0.0) - 10.0).abs() < 1e-12);
+        assert!((quantile(&even, 0.25) - 17.5).abs() < 1e-12);
+        assert!((quantile(&even, 0.50) - 25.0).abs() < 1e-12);
+        assert!((quantile(&even, 0.75) - 32.5).abs() < 1e-12);
+        assert!((quantile(&even, 0.95) - 38.5).abs() < 1e-12);
+        assert!((quantile(&even, 1.0) - 40.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn document_equivalence_classes_hit_size_boundaries_deterministically() {
+        for class in DocClass::ALL {
+            for target in DOC_SIZE_BOUNDARIES {
+                let first = generate_doc(class, target);
+                let second = generate_doc(class, target);
+                assert_eq!(first, second, "non-deterministic output for {class:?}");
+                assert!(
+                    first.len() >= target,
+                    "{class:?} at {target} bytes produced only {} bytes",
+                    first.len()
+                );
+                assert!(
+                    first.len() <= target + 4096,
+                    "{class:?} at {target} bytes overshot target too far: {} bytes",
+                    first.len()
+                );
+
+                match class {
+                    DocClass::ProseAscii => {
+                        assert!(first.is_ascii());
+                        assert!(first.contains("[[Note "));
+                    }
+                    DocClass::DenseGfmCode => {
+                        assert!(first.contains("| Stage |"));
+                        assert!(first.contains("- [x]"));
+                        assert!(first.contains("```rust"));
+                    }
+                    DocClass::CjkMultibyte => {
+                        assert!(!first.is_ascii());
+                        assert!(first.contains("暗号化検索テスト"));
+                    }
+                    DocClass::HeavyFrontmatter => {
+                        assert!(first.starts_with("---\n"));
+                        assert!(first.contains("prop_52: value_52_alpha"));
+                    }
+                }
+            }
+        }
     }
 }

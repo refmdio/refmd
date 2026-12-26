@@ -134,15 +134,15 @@ impl FrameTiming {
     }
 }
 
-/// Computes the `p`-th percentile (`p` in `0.0..=1.0`) of `samples`.
+/// Computes the `p`-th percentile (`p` in `0.0..=1.0`) of `samples` using
+/// Hyndman & Fan type-7 linear interpolation via `refmd_perf_support::quantile`.
 pub(crate) fn percentile(samples: &[f64], p: f64) -> f64 {
     if samples.is_empty() {
         return 0.0;
     }
     let mut sorted = samples.to_vec();
     sorted.sort_by(|a, b| a.total_cmp(b));
-    let idx = ((sorted.len() - 1) as f64 * p).round() as usize;
-    sorted[idx.min(sorted.len() - 1)]
+    refmd_perf_support::quantile(&sorted, p)
 }
 
 /// Waits for ONE real window frame to be presented (identical on Desktop & Web).
@@ -318,5 +318,22 @@ pub(crate) async fn handle_command<B: Hooks>(
             ui_flows::measure_overlays_sweep(any_handle, workbench, msg, cx).await
         }
         other => Err(format!("unknown perf harness cmd: {other}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::percentile;
+
+    #[test]
+    fn percentile_matches_perf_support_quantile() {
+        let samples: [f64; 4] = [40.0, 10.0, 30.0, 20.0];
+        let mut sorted = samples.to_vec();
+        sorted.sort_by(|a, b| a.total_cmp(b));
+        for q in [0.0, 0.25, 0.50, 0.75, 0.95, 1.0] {
+            let expected = refmd_perf_support::quantile(&sorted, q);
+            assert!((percentile(&samples, q) - expected).abs() < 1e-12);
+        }
+        assert_eq!(percentile(&[], 0.50), 0.0);
     }
 }

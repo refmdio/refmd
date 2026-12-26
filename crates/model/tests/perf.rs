@@ -2,8 +2,8 @@
 
 //! Layer 1 (`L1_core`) performance benchmarks owned by `refmd-model`:
 //! Quick Open fuzzy query scoring across 2,000 / 10,000 vault titles and
-//! binary `postcard` wire envelope encode+decode on 100 KiB `Call::SetText`
-//! RPC payloads.
+//! binary `postcard` wire envelope encode+decode across all 4 document
+//! equivalence classes and size boundaries (`10 KiB`, `100 KiB`, `1 MiB`).
 //!
 //! Run with:
 //! ```text
@@ -15,8 +15,18 @@ use std::hint::black_box;
 use refmd_model::rpc::{Call, Request};
 use refmd_model::{decode_wire, encode_wire};
 use refmd_perf_support::{
-    MetricSpec, emit_durations, is_full_mode, json, large_markdown_doc, time,
+    DOC_SIZE_BOUNDARIES, DocClass, MetricSpec, emit_durations, generate_doc, is_full_mode, json,
+    large_markdown_doc, time,
 };
+
+fn size_label(target_bytes: usize) -> &'static str {
+    match target_bytes {
+        10_240 => "10kib",
+        102_400 => "100kib",
+        1_048_576 => "1mib",
+        _ => "custom",
+    }
+}
 
 #[test]
 #[ignore = "perf measurement"]
@@ -117,4 +127,64 @@ fn web_api_rpc_serde_bench() {
         },
         samples,
     );
+}
+
+#[test]
+#[ignore = "perf measurement"]
+fn model_equivalence_classes_rpc_serde_matrix() {
+    for class in DocClass::ALL {
+        for target in DOC_SIZE_BOUNDARIES {
+            let doc = generate_doc(class, target);
+            let doc_len = doc.len();
+            let req = Request {
+                id: 99,
+                call: Call::SetText {
+                    workspace: "AAAAAAAAAAAAAAAAAAAAAA".into(),
+                    resource: "BBBBBBBBBBBBBBBBBBBBBB".into(),
+                    text: doc,
+                },
+            };
+            let iters = if target >= 1024 * 1024 { 10 } else { 25 };
+
+            for _ in 0..3 {
+                let wire = encode_wire(&req).unwrap();
+                let decoded: Request = decode_wire(&wire).unwrap();
+                black_box(decoded);
+            }
+
+            let mut samples = Vec::with_capacity(iters);
+            for _ in 0..iters {
+                let (_, took) = time(|| {
+                    let wire = encode_wire(black_box(&req)).unwrap();
+                    let decoded: Request = decode_wire(black_box(&wire)).unwrap();
+                    assert_eq!(black_box(decoded.id), 99);
+                });
+                samples.push(took);
+            }
+
+            let name = format!("model.rpc_serde_{}_{}", class.as_str(), size_label(target));
+            let label = format!(
+                "Request postcard encode+decode ({}, {})",
+                class.as_str(),
+                size_label(target)
+            );
+            emit_durations(
+                MetricSpec {
+                    suite: "model",
+                    layer: "L1_core",
+                    perspective: "component",
+                    platform: "shared",
+                    scenario: None,
+                    name: &name,
+                    label: &label,
+                    target: None,
+                    meta: json!({
+                        "doc_class": class.as_str(),
+                        "bytes": doc_len,
+                    }),
+                },
+                samples,
+            );
+        }
+    }
 }

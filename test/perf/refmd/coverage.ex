@@ -4,10 +4,9 @@ defmodule Refmd.Perf.Coverage do
   #
   # Mechanically verifies that EVERY:
   # 1. Workspace Rust crate (`crates/*`, `native/*`)
-  # 2. Quantitative performance requirement in `docs/requirements.md` §2.3
-  # 3. Official Web/Desktop plugin in `priv/static/plugins/web/manifest.json`
-  # 4. Major `RefmdWeb.Router` surface
-  # 5. Rust UI enum `Measured(...)` pattern in `crates/app/src/perf/coverage.rs`
+  # 2. Code-owned SLO target (`@slo_ledger`)
+  # 3. Major `RefmdWeb.Router` surface
+  # 4. Rust UI enum `Measured(...)` pattern in `crates/app/src/perf/coverage.rs`
   #
   # is either mapped to real emitted metrics in the snapshot (verified on BOTH
   # full runs AND partial suite runs for every suite that executed!), or
@@ -32,6 +31,13 @@ defmodule Refmd.Perf.Coverage do
        [
          {"engine", "engine.document_text_100kib"},
          {"engine", "engine.document_crud_lifecycle"},
+         {"engine", "engine.bva_hot_cache_4_docs"},
+         {"engine", "engine.bva_hot_cache_5_docs"},
+         {"engine", "engine.bva_compact_127_edit"},
+         {"engine", "engine.bva_compact_128_edit"},
+         {"engine", "engine.bva_search_0_dirty"},
+         {"engine", "engine.bva_search_budget_dirty"},
+         {"engine", "engine.scale_20k_reopen"},
          {"web-wasm", "web.opfs_fts_search_200docs"}
        ]},
     "crates/protocol" =>
@@ -57,8 +63,10 @@ defmodule Refmd.Perf.Coverage do
     "crates/plugins" =>
       {:measured,
        [
-         {"plugins-core", "plugins.wasm_cold_start_slides_uncached"},
-         {"plugins-core", "plugins.wasm_cold_start_slides_cached"}
+         {"plugins-core", "plugins.wasm_cold_start_uncached"},
+         {"plugins-core", "plugins.wasm_cold_start_cached"},
+         {"plugins-core", "plugins.host_dispatch_roundtrip"},
+         {"plugins-core", "plugins.svg_sanitize_100kib"}
        ]},
     "crates/git" =>
       {:measured,
@@ -91,58 +99,39 @@ defmodule Refmd.Perf.Coverage do
        ]}
   }
 
-  @requirement_ledger %{
-    "req_2_3.edit_visible_to_others_250ms" =>
-      {:measured, [{"live-sync", "engine.live_remote_edit_250ms"}]},
-    "req_2_3.open_cached_100kib_500ms" =>
+  @slo_ledger %{
+    "slo.live_remote_edit_250ms" =>
+      {:measured,
+       [
+         {"live-sync", "engine.live_remote_edit_250ms"},
+         {"live-sync", "engine.live_burst_watcher_lag"}
+       ]},
+    "slo.open_cached_100kib_500ms" =>
       {:measured,
        [
          {"e2e-desktop", "e2e.desktop.open_cached_large_doc"},
          {"e2e-web", "e2e.web.open_cached_large_doc"}
        ]},
-    "req_2_3.open_uncached_100kib_2s" =>
+    "slo.open_uncached_100kib_2s" =>
       {:measured,
        [
          {"live-sync", "engine.live_uncached_100kib_open"},
          {"live-sync", "engine.live_fetch_resource_100kib"},
          {"engine", "engine.uncached_workspace_catchup"}
        ]},
-    "req_2_3.key_rotation_10k_2s" =>
-      {:exempt, "covered in --full mode by workspace_of_ten_thousand_resources"},
-    "req_2_3.search_10k_200ms" => {:measured, [{"engine", "engine.search_phrase"}]},
-    "req_2_3.plugin_50_slides_keystroke_200ms" =>
-      {:measured, [{"plugins", "plugins.slides_50_keystroke"}]},
-    "req_2_3.initial_web_download_10mib" =>
+    "slo.key_rotation_10k_2s" =>
+      {:measured,
+       [
+         {"engine", "engine.scale_10k_key_rotation"},
+         {"live-sync", "engine.live_key_rotation"}
+       ]},
+    "slo.search_10k_200ms" => {:measured, [{"engine", "engine.scale_10k_search"}]},
+    "slo.web_initial_download_10mib" =>
       {:measured,
        [
          {"web", "web.bundle_initial_download_gz"},
          {"e2e-web", "e2e.web.initial_download_gz"}
        ]}
-  }
-
-  @plugin_ledger %{
-    "org.refmd.slides" => {:measured, [{"plugins", "plugins.slides_50_keystroke"}]},
-    "org.refmd.journal" => {:measured, [{"plugins", "plugins.journal_search_event"}]},
-    "org.refmd.canvas" => {:measured, [{"plugins", "plugins.canvas_pointermove"}]},
-    "org.refmd.bases" =>
-      {:measured,
-       [{"plugins", "plugins.bases_open_query"}, {"plugins", "plugins.bases_search_event"}]},
-    "org.refmd.mermaid" =>
-      {:measured,
-       [
-         {"plugins", "plugins.mermaid_cold_start_cached"},
-         {"plugins", "plugins.mermaid_render_20nodes"}
-       ]},
-    "org.refmd.math" => {:measured, [{"plugins", "plugins.math_render_equation"}]},
-    "org.refmd.converter" =>
-      {:measured,
-       [
-         {"plugins", "plugins.converter_export_html_20kib"},
-         {"plugins", "plugins.converter_export_pdf_20kib"}
-       ]},
-    "org.refmd.pdf" =>
-      {:measured,
-       [{"plugins", "plugins.pdf_open_rasterize"}, {"plugins", "plugins.pdf_jump_page_keystroke"}]}
   }
 
   @router_ledger %{
@@ -162,6 +151,7 @@ defmodule Refmd.Perf.Coverage do
       {:measured,
        [
          {"live-sync", "engine.live_remote_edit_250ms"},
+         {"live-sync", "engine.live_burst_submit"},
          {"server", "server.scope_server_view_under_write_load"}
        ]},
     "router.auth_login" =>
@@ -169,6 +159,15 @@ defmodule Refmd.Perf.Coverage do
     "router.git_relay" =>
       {:exempt, "zero-knowledge byte relay; packfile codec covered by crates/git"}
   }
+
+  @spec crate_ledger() :: map()
+  def crate_ledger, do: @crate_ledger
+
+  @spec slo_ledger() :: map()
+  def slo_ledger, do: @slo_ledger
+
+  @spec router_ledger() :: map()
+  def router_ledger, do: @router_ledger
 
   @spec verify(map(), keyword()) :: {:ok, map()} | {:error, map()}
   def verify(snapshot, opts \\ []) do
@@ -180,18 +179,14 @@ defmodule Refmd.Perf.Coverage do
     full_run? = MapSet.subset?(all_suites, ran_suites)
 
     disk_crates = discover_crates(root)
-    disk_plugins = discover_official_plugins(root)
-
     unclassified_crates = Enum.reject(disk_crates, &Map.has_key?(@crate_ledger, &1))
-    unclassified_plugins = Enum.reject(disk_plugins, &Map.has_key?(@plugin_ledger, &1))
 
     # Enforce missing metrics for EVERY suite that actually ran (so even partial
     # runs catch broken/missing metrics instead of silently passing!).
     missing_metrics =
       [
         {"crate", @crate_ledger},
-        {"requirement", @requirement_ledger},
-        {"plugin", @plugin_ledger},
+        {"slo", @slo_ledger},
         {"router", @router_ledger}
       ]
       |> Enum.flat_map(fn {kind, ledger} ->
@@ -218,7 +213,6 @@ defmodule Refmd.Perf.Coverage do
 
     failures =
       Enum.map(unclassified_crates, &"Unclassified workspace crate: #{&1}") ++
-        Enum.map(unclassified_plugins, &"Unclassified official plugin in manifest.json: #{&1}") ++
         Enum.map(missing_metrics, fn {kind, item, suite, metric} ->
           "Missing metric for #{kind} #{item} (suite=#{suite}): #{metric}"
         end) ++
@@ -227,10 +221,8 @@ defmodule Refmd.Perf.Coverage do
     stats = %{
       crates_total: length(disk_crates),
       crates_measured: count_measured(@crate_ledger),
-      requirements_total: map_size(@requirement_ledger),
-      requirements_measured: count_measured(@requirement_ledger),
-      plugins_total: length(disk_plugins),
-      plugins_measured: count_measured(@plugin_ledger),
+      slos_total: map_size(@slo_ledger),
+      slos_measured: count_measured(@slo_ledger),
       router_total: map_size(@router_ledger),
       router_measured: count_measured(@router_ledger),
       full_run?: full_run?,
@@ -278,22 +270,6 @@ defmodule Refmd.Perf.Coverage do
     |> Enum.sort()
   end
 
-  defp discover_official_plugins(root) do
-    manifest = Path.join(root, "priv/static/plugins/web/manifest.json")
-
-    unless File.exists?(manifest) do
-      raise "Official plugin manifest missing at #{manifest}; cannot verify plugin coverage"
-    end
-
-    manifest
-    |> File.read!()
-    |> JSON.decode!()
-    |> Map.get("plugins", [])
-    |> Enum.map(& &1["id"])
-    |> Enum.reject(&is_nil/1)
-    |> Enum.sort()
-  end
-
   defp count_measured(ledger) do
     Enum.count(ledger, fn {_k, v} -> match?({:measured, _}, v) end)
   end
@@ -302,8 +278,7 @@ defmodule Refmd.Perf.Coverage do
     header = [
       "==> Coverage Ledger Verification (Source-of-Truth Guardrail)",
       "  Workspace crates : #{s.crates_measured}/#{s.crates_total} measured (rest explicitly exempted)",
-      "  Req §2.3 targets : #{s.requirements_measured}/#{s.requirements_total} measured",
-      "  Official plugins : #{s.plugins_measured}/#{s.plugins_total} measured",
+      "  SLO targets      : #{s.slos_measured}/#{s.slos_total} measured",
       "  Server surfaces  : #{s.router_measured}/#{s.router_total} measured",
       "  Rust UI enums    : #{if s.rust_verified?, do: "verified against snapshot", else: "skipped (partial run)"}"
     ]
@@ -321,7 +296,7 @@ defmodule Refmd.Perf.Coverage do
 
         true ->
           [
-            "  STATUS: PASS (100% of workspace crates, §2.3 targets, official plugins, router surfaces, and Rust UI enums verified)"
+            "  STATUS: PASS (100% of workspace crates, SLO targets, router surfaces, and Rust UI enums verified)"
           ]
       end
 

@@ -27,6 +27,7 @@ defmodule Mix.Tasks.Refmd.Perf do
       ["parity", ref] -> show_parity(ref)
       ["coverage", ref] -> show_coverage(ref)
       ["list"] -> list_runs()
+      ["clean"] -> clean_artifacts()
       _ -> print_usage()
     end
   end
@@ -39,6 +40,7 @@ defmodule Mix.Tasks.Refmd.Perf do
       mix refmd.perf coverage <snapshot>
       mix refmd.perf compare <before> <after> [--suite <s1,s2>] [--threshold <pct>] [--min-delta-ms <ms>] [--allow-mismatch] [--fail-on-regression] [--fail-on-target]
       mix refmd.perf list
+      mix refmd.perf clean
     """)
   end
 
@@ -250,6 +252,32 @@ defmodule Mix.Tasks.Refmd.Perf do
       end
     else
       Mix.shell().info("No saved runs in #{@results_dir}/")
+    end
+  end
+
+  @doc false
+  @spec clean_dir(Path.t()) :: non_neg_integer()
+  def clean_dir(dir) do
+    if File.dir?(dir) do
+      dir
+      |> File.ls!()
+      |> Enum.reject(&(&1 == ".gitkeep"))
+      |> Enum.reduce(0, fn entry, count ->
+        File.rm_rf!(Path.join(dir, entry))
+        count + 1
+      end)
+    else
+      0
+    end
+  end
+
+  defp clean_artifacts do
+    removed = clean_dir(@results_dir)
+
+    if removed == 0 do
+      Mix.shell().info("#{@results_dir}/ is already clean.")
+    else
+      Mix.shell().info("Removed #{removed} artifact(s) from #{@results_dir}/.")
     end
   end
 

@@ -33,13 +33,26 @@ defmodule Refmd.Perf.Suites do
       if mode == "full" do
         [
           "hotpaths::engine_hotpaths_baseline",
+          "bva::bva_hot_doc_cache_cap_cliff",
+          "bva::bva_compact_updates_cliff",
+          "bva::bva_search_index_byte_budget_cliff",
+          "bva::bva_document_equivalence_classes",
           "scale::search_ten_thousand_documents",
           "scale::taking_in_remote_edits",
           "scale::uncached_document_of_100_kib",
-          "scale::workspace_of_ten_thousand_resources"
+          "scale::workspace_of_ten_thousand_resources",
+          "scale::reopen_twenty_thousand_objects"
         ]
       else
-        ["hotpaths::engine_hotpaths_baseline"]
+        [
+          "hotpaths::engine_hotpaths_baseline",
+          "bva::bva_hot_doc_cache_cap_cliff",
+          "bva::bva_compact_updates_cliff",
+          "bva::bva_search_index_byte_budget_cliff",
+          "bva::bva_document_equivalence_classes",
+          "scale::workspace_of_ten_thousand_resources",
+          "scale::reopen_twenty_thousand_objects"
+        ]
       end
 
     Enum.each(tests, fn test_name ->
@@ -239,7 +252,7 @@ defmodule Refmd.Perf.Suites do
            suite: "web",
            name: "web.bundle_initial_download_gz",
            label:
-             "Production Web eager boot assets compressed (excl. git/nvim workers, req 2.3 <= 10 MiB)",
+             "Production Web eager boot assets compressed (excl. git/nvim workers, SLO <= 10 MiB)",
            target_bytes: 10 * 1_048_576,
            exclude_substrings: ["workers/git", "workers/nvim"],
            out_path: jsonl_path
@@ -274,6 +287,8 @@ defmodule Refmd.Perf.Suites do
     tokens_path =
       Path.expand(Path.join("tmp/perf", ".live-tokens-#{System.unique_integer([:positive])}.txt"))
 
+    token_count = if mode == "full", do: 60, else: 16
+
     try do
       {tokens_out, 0} =
         System.cmd(
@@ -286,7 +301,7 @@ defmodule Refmd.Perf.Suites do
             "+",
             "run",
             "test/perf/refmd/scripts/tokens.exs",
-            "6"
+            Integer.to_string(token_count)
           ],
           env: [{"MIX_ENV", "test"}, {"PORT", Integer.to_string(port)}],
           stderr_to_stdout: true
@@ -296,9 +311,9 @@ defmodule Refmd.Perf.Suites do
         tokens_out
         |> String.split("\n", trim: true)
         |> Enum.filter(&Regex.match?(~r/^[A-Za-z0-9._-]{20,}$/, &1))
-        |> Enum.take(-6)
+        |> Enum.take(-token_count)
 
-      if length(tokens) < 4 do
+      if length(tokens) < token_count do
         Mix.raise("Failed to generate live-sync socket tokens:\n#{tokens_out}")
       end
 
@@ -311,28 +326,36 @@ defmodule Refmd.Perf.Suites do
             {"REFMD_PERF_TOKENS", tokens_path}
           ]
 
-      ServerProcess.cmd!(
-        "cargo",
-        [
-          "test",
-          "-p",
-          "refmd-engine",
-          "--features",
-          "test-support",
-          "--release",
-          "--test",
-          "live_sync_perf",
-          "edits_and_opening_through_a_server",
-          "--",
-          "--ignored",
-          "--exact",
-          "--nocapture",
-          "--test-threads",
-          "1"
-        ],
-        live_env,
-        verbose
-      )
+      live_tests = [
+        "edits_and_opening_through_a_server",
+        "key_replacement_through_a_server",
+        "fifty_members_ten_editors_through_a_server"
+      ]
+
+      Enum.each(live_tests, fn test_name ->
+        ServerProcess.cmd!(
+          "cargo",
+          [
+            "test",
+            "-p",
+            "refmd-engine",
+            "--features",
+            "test-support",
+            "--release",
+            "--test",
+            "live_sync_perf",
+            test_name,
+            "--",
+            "--ignored",
+            "--exact",
+            "--nocapture",
+            "--test-threads",
+            "1"
+          ],
+          live_env,
+          verbose
+        )
+      end)
     after
       File.rm(tokens_path)
       ServerProcess.stop(server_handle)

@@ -9,7 +9,7 @@ publish.workspace = true
 [features]
 desktop = []
 web = []
-perf-harness = []
+perf-harness = ["dep:refmd-perf-support"]
 perf-harness-desktop = ["desktop", "perf-harness", "refmd-engine/test-support"]
 perf-harness-web = ["web", "perf-harness"]
 
@@ -82,6 +82,9 @@ zeroize.workspace = true
 tokio = { workspace = true, features = ["io-util", "sync", "time"] }
 flate2.workspace = true
 tar.workspace = true
+
+# Perf support utilities (only linked when `perf-harness` is enabled or in tests).
+refmd-perf-support = { path = "../../test/perf/support", optional = true }
 
 [dev-dependencies]
 gpui-kit = { version = "1.0.0", default-features = false, features = ["gpui-fast", "test-support"] }

@@ -25,18 +25,26 @@ fn workspace_of_ten_thousand_resources() {
     server.sync(&mut alice).unwrap();
 
     // 100 folders, of which 20 hold 10 subfolders each, and documents spread
-    // over all of them: 10,000 resources in all.
+    // over all of them: 10,000 resources in full mode (scaled in quick mode).
+    let full = is_full_mode();
+    let mode_str = if full { "full" } else { "quick" };
+    let total: usize = std::env::var("REFMD_PERF_DOCUMENTS")
+        .map(|count| count.parse().unwrap())
+        .unwrap_or(if full { 10_000 } else { 400 });
+    let top_folders = if total >= 1_000 { 100 } else { 10 };
+    let sub_folders = if total >= 1_000 { 200 } else { 20 };
+
     let started = Instant::now();
     let mut folders = Vec::new();
-    for i in 0..100 {
+    for i in 0..top_folders {
         folders.push(
             alice
                 .create_document(workspace, &format!("Folder {i}"), KIND_FOLDER, None, now())
                 .unwrap(),
         );
     }
-    for i in 0..200 {
-        let parent = folders[i % 20];
+    for i in 0..sub_folders {
+        let parent = folders[i % (top_folders / 5).max(1)];
         folders.push(
             alice
                 .create_document(
@@ -52,11 +60,8 @@ fn workspace_of_ten_thousand_resources() {
     let mut documents = Vec::new();
     let mut create = Vec::new();
     let mut body_bytes = 0usize;
-    let total: usize = std::env::var("REFMD_PERF_DOCUMENTS")
-        .map(|count| count.parse().unwrap())
-        .unwrap_or(10_000);
     let mut batch_started = Instant::now();
-    for i in 0..(total - folders.len()) {
+    for i in 0..total.saturating_sub(folders.len()) {
         if i > 0 && i % 1000 == 0 {
             println!(
                 "  {i} documents; the last 1,000 took {:.1} s",
@@ -131,6 +136,20 @@ fn workspace_of_ten_thousand_resources() {
                 });
                 index_samples.push(took);
             }
+        }
+        if query == "encryption audit" {
+            emit_metric(
+                "engine.scale_10k_search",
+                &format!("Engine::search({query:?}) across {total} resources ({mode_str})"),
+                engine_samples.clone(),
+                Some(200.0),
+                serde_json::json!({
+                    "resource_count": total,
+                    "mode": mode_str,
+                    "query": query,
+                    "hits": hits,
+                }),
+            );
         }
         report(
             &format!("search {query:?} ({label}), {hits} hits"),
@@ -252,6 +271,20 @@ fn workspace_of_ten_thousand_resources() {
         ms(evaluate),
         ms(receive),
         encoded as f64 / 1e6
+    );
+    emit_metric(
+        "engine.scale_10k_key_rotation",
+        &format!("Replace every key of {total} resources ({mode_str})"),
+        vec![build + evaluate + receive],
+        Some(2000.0),
+        serde_json::json!({
+            "resource_count": total,
+            "mode": mode_str,
+            "build_ms": (ms(build) * 100.0).round() / 100.0,
+            "evaluate_ms": (ms(evaluate) * 100.0).round() / 100.0,
+            "receive_ms": (ms(receive) * 100.0).round() / 100.0,
+            "encoded_bytes": encoded,
+        }),
     );
     assert!(
         bob.workspace(&workspace)
@@ -551,6 +584,7 @@ fn search_ten_thousand_documents() {
 /// (`Engine::open_with_progress`) and checkpointed O(1) reopen latency plus
 /// zero full table scans in SQLite `EXPLAIN QUERY PLAN`.
 #[test]
+#[ignore = "a measurement; run with --ignored --release"]
 fn reopen_twenty_thousand_objects() {
     use refmd_protocol::federation::{
         ContentHeaderV2, ResourceKeysV2, SnapshotContentV2, UpdateBatchContentV2,
@@ -560,8 +594,10 @@ fn reopen_twenty_thousand_objects() {
     use refmd_protocol::sync::{AnyObject, ObjectType};
     use refmd_protocol::wire::{Hash, Signed, encode};
 
-    const TOTAL_OBJECTS: usize = 20_000;
-    const RESOURCE_COUNT: usize = 2_000;
+    let full = is_full_mode();
+    let mode_str = if full { "full" } else { "quick" };
+    let total_objects: usize = if full { 20_000 } else { 2_000 };
+    let resource_count: usize = if full { 2_000 } else { 200 };
     const RESOURCES_PER_KEY_BATCH: usize = 100;
 
     let directory = tempfile::tempdir().unwrap();
@@ -651,11 +687,11 @@ fn reopen_twenty_thousand_objects() {
     // Build deterministic resource IDs and content-addressed ResourceKeyItemV2s.
     let helper_sk = signature::SigningKey::generate(SignatureSuite::MlDsa87).unwrap();
     let rk_secret = [0x5a; 32];
-    let mut resources: Vec<(Id, Hash)> = Vec::with_capacity(RESOURCE_COUNT);
+    let mut resources: Vec<(Id, Hash)> = Vec::with_capacity(resource_count);
     let mut key_batches: Vec<refmd_protocol::sync::Object> =
-        Vec::with_capacity(RESOURCE_COUNT / RESOURCES_PER_KEY_BATCH);
+        Vec::with_capacity(resource_count / RESOURCES_PER_KEY_BATCH);
 
-    for chunk_idx in 0..(RESOURCE_COUNT / RESOURCES_PER_KEY_BATCH) {
+    for chunk_idx in 0..(resource_count / RESOURCES_PER_KEY_BATCH) {
         let mut items = Vec::with_capacity(RESOURCES_PER_KEY_BATCH);
         for offset in 0..RESOURCES_PER_KEY_BATCH {
             let idx = chunk_idx * RESOURCES_PER_KEY_BATCH + offset;
@@ -693,7 +729,7 @@ fn reopen_twenty_thousand_objects() {
             |row| row.get::<_, i64>(0),
         )
         .unwrap() as usize;
-    let remaining_content = TOTAL_OBJECTS - existing_count - key_batches.len();
+    let remaining_content = total_objects - existing_count - key_batches.len();
 
     let mut update_ct = template_ct.clone();
     update_ct.ciphertext = vec![0xa5u8; 768];
@@ -794,7 +830,7 @@ fn reopen_twenty_thousand_objects() {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(total_rows as usize, TOTAL_OBJECTS);
+        assert_eq!(total_rows as usize, total_objects);
 
         let startup_queries: &[(&str, &str, &[&str])] = &[
             (
@@ -869,7 +905,7 @@ fn reopen_twenty_thousand_objects() {
         assert_eq!(
             eng.workspace(&workspace)
                 .unwrap()
-                .active_resource_key_ids(&resources[RESOURCE_COUNT - 1].0)
+                .active_resource_key_ids(&resources[resource_count - 1].0)
                 .len(),
             1
         );
@@ -878,19 +914,22 @@ fn reopen_twenty_thousand_objects() {
     }
     let db_bytes = std::fs::metadata(&db_path).map(|m| m.len()).unwrap_or(0);
     let checkpointed_p50_ms = emit_metric(
-        "engine.reopen_store_20k_objects",
-        "Engine::open() steady-state reopen on 20,000-object v2 store (checkpointed)",
+        "engine.scale_20k_reopen",
+        &format!(
+            "Engine::open() steady-state reopen on {total_objects}-object v2 store ({mode_str})"
+        ),
         reopen_samples,
         None,
         serde_json::json!({
-            "objects": TOTAL_OBJECTS,
-            "resources": RESOURCE_COUNT,
+            "objects": total_objects,
+            "resource_count": resource_count,
+            "mode": mode_str,
             "db_bytes": db_bytes,
             "uncheckpointed_first_open_ms": (ms(uncheckpointed_took) * 100.0).round() / 100.0,
         }),
     );
     println!(
-        "20,000-object Engine::open ({:.1} MiB SQLCipher DB): uncheckpointed {:.2} ms -> checkpointed p50 {:.2} ms ({:.1}x speedup)",
+        "{total_objects}-object Engine::open ({:.1} MiB SQLCipher DB): uncheckpointed {:.2} ms -> checkpointed p50 {:.2} ms ({:.1}x speedup)",
         db_bytes as f64 / 1_048_576.0,
         ms(uncheckpointed_took),
         checkpointed_p50_ms,
@@ -931,12 +970,15 @@ fn reopen_twenty_thousand_objects() {
     }
     emit_metric(
         "engine.queries_20k_objects",
-        "Hot query sweep (workspaces+names+notifications+comments+audit+attachments+missing_accounts) on 20k-object store",
+        &format!(
+            "Hot query sweep (workspaces+names+notifications+comments+audit+attachments+missing_accounts) on {total_objects}-object store ({mode_str})"
+        ),
         query_samples,
         None,
         serde_json::json!({
-            "objects": TOTAL_OBJECTS,
-            "resources": RESOURCE_COUNT,
+            "objects": total_objects,
+            "resource_count": resource_count,
+            "mode": mode_str,
         }),
     );
 }

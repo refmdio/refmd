@@ -6,6 +6,7 @@ defmodule Refmd.Perf.ServerBench.NifBench do
 
   alias Refmd.{Protocol, Renderer}
   alias Refmd.Perf.ServerBench.Helpers
+  alias Refmd.Perf.Workload
   alias Refmd.Sync.Codec
   alias RefmdWeb.Views.Publication.OG, as: PublicationOG
 
@@ -150,27 +151,7 @@ defmodule Refmd.Perf.ServerBench.NifBench do
   end
 
   defp bench_renderer_nifs do
-    section =
-      """
-      ## Architecture Section
-
-      End-to-end encrypted **Markdown** with *inline* formatting, `code()`, and Japanese text:
-      暗号化された公開ページを高速にレンダリングします。
-
-      ```rust
-      fn encrypt(key: &[u8; 32], plaintext: &[u8]) -> Vec<u8> {
-          plaintext.iter().enumerate().map(|(i, b)| b ^ key[i % 32]).collect()
-      }
-      ```
-
-      | Metric | Target | Notes |
-      | --- | ---: | --- |
-      | Open 100 KiB | 500 ms | Cached local |
-      | Search 10k | 200 ms | Trigram FTS5 |
-
-      """
-
-    md_100k = String.duplicate(section, div(100 * 1024, byte_size(section)) + 1)
+    md_100k = Workload.large_markdown_doc(100 * 1024)
     {_html, _, _} = Renderer.render_publication(md_100k)
 
     pub_samples =

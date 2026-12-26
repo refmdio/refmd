@@ -1,5 +1,5 @@
 //! Layer 3 (`L3_e2e` / `suite: "live-sync"`) measurements against a running
-//! Phoenix server over real WebSockets (requirements §2.3: 250 ms remote edit
+//! Phoenix server over real WebSockets (SLO targets: 250 ms remote edit
 //! visibility, 2 s uncached 100 KiB open, 10k key rotation, 50-member burst).
 //!
 //! Needs `REFMD_PERF_SERVER` and `REFMD_PERF_TOKENS` (generated via
@@ -7,41 +7,13 @@
 
 #![cfg(not(target_arch = "wasm32"))]
 
+#[path = "perf/common.rs"]
+mod common;
+
 use std::time::Duration;
 
-use refmd_engine::{Engine, Id};
-use refmd_perf_support::{Corpus, MetricSpec, Rng, emit_durations, is_full_mode, quantile, time};
-
-pub(crate) fn now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_millis() as u64
-}
-
-pub(crate) fn role(engine: &Engine, workspace: Id, name: &str) -> Id {
-    engine
-        .roles(workspace)
-        .unwrap()
-        .into_iter()
-        .find(|(_, role, _)| role == name)
-        .unwrap()
-        .0
-}
-
-fn ms(duration: Duration) -> f64 {
-    duration.as_secs_f64() * 1000.0
-}
-
-fn report(name: &str, samples: Vec<Duration>) {
-    let count = samples.len();
-    let mut vals: Vec<f64> = samples.iter().map(|d| ms(*d)).collect();
-    vals.sort_by(|a, b| a.total_cmp(b));
-    let p50 = quantile(&vals, 0.50);
-    let p95 = quantile(&vals, 0.95);
-    let max = *vals.last().unwrap();
-    println!("{name:<58} n={count:<4} p50={p50:>9.2} ms  p95={p95:>9.2} ms  max={max:>9.2} ms");
-}
+use common::{grow_document, ms, now, report, role};
+use refmd_perf_support::{Corpus, MetricSpec, Rng, emit_durations, is_full_mode, time};
 
 fn emit_metric(
     name: &str,
@@ -66,34 +38,9 @@ fn emit_metric(
     )
 }
 
-fn grow_document(
-    engine: &mut Engine,
-    workspace: Id,
-    document: Id,
-    corpus: &Corpus,
-    rng: &mut Rng,
-    size: usize,
-    edits: usize,
-) {
-    let mut text = String::new();
-    let step = size / edits;
-    for i in 0..edits {
-        while text.len() < (i + 1) * step {
-            text.push_str(&corpus.sentence(rng));
-            text.push(if rng.below(4) == 0 { '\n' } else { ' ' });
-        }
-        engine
-            .set_document_text(workspace, document, &text, now())
-            .unwrap();
-    }
-}
-
-//
 //   REFMD_PERF_SERVER  the server, such as http://127.0.0.1:4157
 //   REFMD_PERF_TOKENS  a file of socket tokens of users without accounts, one
 //                      per line (test/perf/refmd/scripts/tokens.exs prints them)
-//   REFMD_PERF_START,  optional: files created when a burst starts and ends,
-//   REFMD_PERF_STOP    for test/perf/refmd/scripts/stats.exs
 
 mod live {
     use std::collections::VecDeque;
@@ -552,7 +499,7 @@ async fn edits_and_opening_through_a_server() {
     let uncached_total = started.elapsed();
     emit_metric(
         "engine.live_uncached_100kib_open",
-        "Live WebSocket uncached 100 KiB doc catch-up (req 2.3 <= 2000 ms)",
+        "Live WebSocket uncached 100 KiB doc catch-up (SLO <= 2000 ms)",
         vec![uncached_total],
         Some(2000.0),
         serde_json::json!({"bytes": size}),
@@ -588,16 +535,18 @@ async fn edits_and_opening_through_a_server() {
     );
 }
 
-/// (e) Replacing every key of a workspace of `REFMD_PERF_RESOURCES`
-/// resources (10,000 by default) through the server.
+/// Replacing every key of a workspace of `REFMD_PERF_RESOURCES` resources
+/// (10,000 in full mode, 200 in quick mode) through the server.
 #[tokio::test(flavor = "current_thread")]
 #[ignore = "a measurement against a running server"]
 async fn key_replacement_through_a_server() {
     use live::*;
     let Some(setup) = setup() else { return };
+    let full = is_full_mode();
+    let mode_str = if full { "full" } else { "quick" };
     let count: usize = std::env::var("REFMD_PERF_RESOURCES")
         .map(|count| count.parse().unwrap())
-        .unwrap_or(10_000);
+        .unwrap_or(if full { 10_000 } else { 200 });
     let alice = setup.participant().await;
     let bob = setup.participant().await;
     let (workspace, alice_scope) = workspace(&alice, &[&bob]).await;
@@ -665,6 +614,18 @@ async fn key_replacement_through_a_server() {
         );
     }
     let submit = flush_all(&alice, &alice_scope).await;
+    emit_metric(
+        "engine.live_key_rotation",
+        &format!("Live WebSocket key rotation across {count} resources ({mode_str})"),
+        vec![build + submit],
+        Some(2000.0),
+        serde_json::json!({
+            "resource_count": count,
+            "mode": mode_str,
+            "build_ms": (ms(build) * 100.0).round() / 100.0,
+            "submit_ms": (ms(submit) * 100.0).round() / 100.0,
+        }),
+    );
     print(
         &format!("replace every key of {count} resources: build and sign"),
         build,
@@ -675,12 +636,8 @@ async fn key_replacement_through_a_server() {
     );
 }
 
-/// (f) A workspace of 50 members, of whom 10 edit one document at once while
-/// the others have it open. The editors and one watching member run full
-/// engines, each on its own thread as on its own device; the other 38 members
-/// are plain channel clients (see `passive_member`). Run test/perf/refmd/scripts/stats.exs
-/// against the server node meanwhile; it samples between the files
-/// `REFMD_PERF_START` and `REFMD_PERF_STOP`.
+/// Multi-member concurrent editing burst through a live server (50 members /
+/// 10 editors in full mode; scaled in quick mode).
 #[test]
 #[ignore = "a measurement against a running server"]
 fn fifty_members_ten_editors_through_a_server() {
@@ -688,6 +645,12 @@ fn fifty_members_ten_editors_through_a_server() {
     use std::sync::mpsc;
 
     let Some(setup) = setup() else { return };
+    let full = is_full_mode();
+    let mode_str = if full { "full" } else { "quick" };
+    let active_editors: usize = if full { 10 } else { 2 };
+    let passive_count: usize = if full { 38 } else { 2 };
+    let edits: usize = if full { 100 } else { 10 };
+    let total_members = active_editors + 2 + passive_count;
     let setup = Arc::new(setup);
     let runtime = || {
         tokio::runtime::Builder::new_current_thread()
@@ -711,9 +674,9 @@ fn fifty_members_ten_editors_through_a_server() {
         Submits(Vec<Duration>),
     }
 
-    // Ten editors and a watcher on their own threads.
+    // Active editors plus one watcher on their own threads.
     let mut members = Vec::new();
-    for _ in 0..11 {
+    for _ in 0..(active_editors + 1) {
         let (commands, receive_commands) = mpsc::channel::<Command>();
         let (send_replies, replies) = mpsc::channel::<Reply>();
         let setup = setup.clone();
@@ -779,7 +742,7 @@ fn fifty_members_ten_editors_through_a_server() {
         let owner = setup.participant().await;
         // The passive members create their accounts like the others.
         let mut passive = Vec::new();
-        for _ in 0..38 {
+        for _ in 0..passive_count {
             passive.push(setup.participant().await);
         }
         let mut accounts: Vec<(Arc<Mutex<Engine>>, Id)> = engines.clone();
@@ -864,20 +827,19 @@ fn fifty_members_ten_editors_through_a_server() {
             .map(|(_, _, received)| received.load(std::sync::atomic::Ordering::Relaxed))
             .sum();
 
-        // Ten editors type for 20 seconds, an edit each every 200 ms; the
-        // eleventh member watches.
-        let edits = 100;
+        // Active editors type an edit each every 200 ms; the last active
+        // thread watches.
         if let Ok(start) = std::env::var("REFMD_PERF_START") {
             std::fs::write(start, b"").unwrap();
         }
         let at = std::time::Instant::now() + Duration::from_millis(500);
-        for (index, (commands, _, _)) in members.iter().take(10).enumerate() {
+        for (index, (commands, _, _)) in members.iter().take(active_editors).enumerate() {
             commands.send(Command::Edit { at, edits, index }).unwrap();
         }
         // The update batches the watcher has stored count the edits it has
         // taken in; other objects, such as snapshots, are interleaved with
         // them. Counting is cheap, so watching does not slow its engine down.
-        let watcher = &engines[10].0;
+        let watcher = &engines[active_editors].0;
         let cursor = || {
             watcher
                 .lock()
@@ -892,7 +854,7 @@ fn fifty_members_ten_editors_through_a_server() {
                 .unwrap() as usize
         };
         let start_cursor = cursor();
-        let total = 10 * edits;
+        let total = active_editors * edits;
         let mut last = 0;
         let mut lag = Vec::new();
         let deadline = std::time::Instant::now() + Duration::from_secs(180);
@@ -901,7 +863,7 @@ fn fifty_members_ten_editors_through_a_server() {
             if seen != last {
                 // The k-th edit of every editor is issued at `at + 200 ms * k`.
                 for n in (last + 1)..=seen {
-                    let k = (n - 1) / 10;
+                    let k = (n - 1) / active_editors;
                     let issued = at + Duration::from_millis(200 * k as u64);
                     lag.push(std::time::Instant::now().saturating_duration_since(issued));
                 }
@@ -916,7 +878,7 @@ fn fifty_members_ten_editors_through_a_server() {
             std::fs::write(stop, b"").unwrap();
         }
         let mut submits = Vec::new();
-        for (_, replies, _) in members.iter().take(10) {
+        for (_, replies, _) in members.iter().take(active_editors) {
             match replies.recv().unwrap() {
                 Reply::Submits(list) => submits.extend(list),
                 _ => unreachable!(),
@@ -927,10 +889,44 @@ fn fifty_members_ten_editors_through_a_server() {
             .iter()
             .map(|(_, _, received)| received.load(std::sync::atomic::Ordering::Relaxed))
             .sum();
-        summary("burst: submission round trip of 1,000 edits by 10 editors", submits);
+        if !submits.is_empty() {
+            emit_metric(
+                "engine.live_burst_submit",
+                &format!(
+                    "Live WebSocket burst submission ({total_members} members, {active_editors} editors, {mode_str})"
+                ),
+                submits.clone(),
+                None,
+                serde_json::json!({
+                    "members": total_members,
+                    "editors": active_editors,
+                    "edits_per_editor": edits,
+                    "mode": mode_str,
+                    "complete": complete,
+                }),
+            );
+        }
+        if !lag.is_empty() {
+            emit_metric(
+                "engine.live_burst_watcher_lag",
+                &format!(
+                    "Live WebSocket burst watcher lag ({total_members} members, {active_editors} editors, {mode_str})"
+                ),
+                lag.clone(),
+                Some(250.0),
+                serde_json::json!({
+                    "members": total_members,
+                    "editors": active_editors,
+                    "edits_per_editor": edits,
+                    "mode": mode_str,
+                    "complete": complete,
+                }),
+            );
+        }
+        summary("burst: submission round trip of edits by active editors", submits);
         summary("burst: edit issued to stored and imported by the watching member", lag);
         println!(
-            "burst: {:.1} s; the watching member {} the final text; the 38 other members received {} pushes",
+            "burst: {:.1} s; the watching member {} the final text; the {passive_count} passive members received {} pushes",
             burst.as_secs_f64(),
             if complete { "reached" } else { "did NOT reach" },
             after - before

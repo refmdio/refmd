@@ -289,10 +289,10 @@ defmodule Refmd.Perf.E2E.Runner do
 
       # 3. Single keystroke typing -> durable CRDT/SQLite save + presented frame (<= 100 ms).
       #    `editor_typing_large_doc` awaits asynchronous durable CRDT + SQLite `fdatasync`
-      #    persistence with `PRAGMA synchronous = FULL` (docs/storage.md §5; on Web OPFS
-      #    `DELETE` journal mode this commits synchronously to OPFS), while 60fps UI frame
-      #    responsiveness is strictly gated at 16.67 ms by `editor_burst_typing_large_doc`
-      #    (and reported via `work_p95_ms` in meta).
+      #    persistence with `PRAGMA synchronous = FULL` (on Web OPFS `DELETE` journal mode
+      #    this commits synchronously to OPFS), while 60fps UI frame responsiveness is
+      #    strictly gated at 16.67 ms by `editor_burst_typing_large_doc` (and reported via
+      #    `work_p95_ms` in meta).
       {:ok, state, type_samples, type_meta} = driver_mod.measure_typing(state, 20)
       state = put_state.(state)
 
