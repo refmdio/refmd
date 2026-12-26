@@ -81,8 +81,11 @@ impl Engine {
         let own = self.account()?;
         let (_, own_certificate, _, _) = self.identity()?;
         let own_key = SignaturePublicKey(self.identity()?.0.signing.verifying_key());
-        let view = self.workspace(&workspace).ok_or(Error::NoWorkspace)?;
-        let legacy = view.frozen_legacy_v1();
+        let view = self.workspace(&workspace);
+        if view.is_none() && !self.has_pending_workspace_creation(workspace)? {
+            return Err(Error::NoWorkspace);
+        }
+        let legacy = view.and_then(|v| v.frozen_legacy_v1());
         let context = legacy.map(|l| Context::new(l.log(), l.directory()));
         let document = document::load(
             self.store().connection(),
@@ -181,7 +184,7 @@ impl Engine {
                 let (signing_key, author) = if header.signer.certificate == own_certificate {
                     (own_key.clone(), own)
                 } else {
-                    match view.signer_principal_v2(&header.signer) {
+                    match view.and_then(|v| v.signer_principal_v2(&header.signer)) {
                         Some((key, author)) => (key, author),
                         None => return Ok(None),
                     }

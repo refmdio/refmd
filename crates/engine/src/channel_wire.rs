@@ -92,6 +92,8 @@ pub enum ScopeEvent {
     Ingested(Changes),
     /// The scope has caught up with the server.
     CaughtUp,
+    /// The scope channel disconnected or errored and will rejoin from its cursor.
+    Reconnecting,
     /// The account's workspaces, from the account channel (`docs/sync.md`, section 4.2).
     Workspaces(Vec<Id>),
     /// Account log records of a workspace's principals were added.

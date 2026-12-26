@@ -301,7 +301,14 @@ async fn joined_loop(
                 index_after = INDEX_IDLE;
             }
             Some((scope, event)) = events.recv() => {
-                if event == ScopeEvent::CaughtUp
+                if matches!(scope, Scope::Account(_)) && event == ScopeEvent::Closed {
+                    return Err(SessionError::Connection("the connection closed".into()));
+                }
+                if event == ScopeEvent::Reconnecting {
+                    if joined.contains_key(&scope) {
+                        catching_up.get_or_insert_with(BTreeSet::new).insert(scope);
+                    }
+                } else if matches!(event, ScopeEvent::CaughtUp | ScopeEvent::Closed)
                     && let Some(waiting) = catching_up.as_mut()
                 {
                     waiting.remove(&scope);
@@ -315,7 +322,14 @@ async fn joined_loop(
                 index_after = INDEX_IDLE;
             }
             _ = tokio::time::sleep(index_after) => {
-                let more = context.engine()?.index_in_background()?;
+                let more = {
+                    let mut engine = context.engine()?;
+                    let more = engine.index_in_background()?;
+                    if !more {
+                        let _ = engine.save_all_workspace_checkpoints();
+                    }
+                    more
+                };
                 index_after = if more {
                     // Yields to the loop between batches.
                     Duration::from_millis(1)
@@ -330,7 +344,6 @@ async fn joined_loop(
                 match now {
                     SocketStatus::Connected if !was_connected => {
                         was_connected = true;
-                        catching_up = Some(joined.keys().copied().collect());
                         context.status(SyncStatus::Online);
                         sync_driver::flush_all(&host, &mut joined).await?;
                     }

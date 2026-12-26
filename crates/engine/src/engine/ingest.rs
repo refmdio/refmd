@@ -38,7 +38,7 @@ impl Engine {
     /// is taken in; only a failure of the local store fails the batch, which
     /// then leaves nothing stored and the cursor where it was.
     pub fn ingest(&mut self, scope: Scope, batch: &ObjectBatch) -> Result<Changes, Error> {
-        self.ingest_with_checkpoint(scope, batch, true)
+        self.ingest_with_checkpoint(scope, batch, true, false)
     }
 
     fn ingest_with_checkpoint(
@@ -46,6 +46,7 @@ impl Engine {
         scope: Scope,
         batch: &ObjectBatch,
         save_checkpoint: bool,
+        live_after_catchup: bool,
     ) -> Result<Changes, Error> {
         let mut changes = self.in_batch(|engine| engine.take_in(scope, &batch.objects, true))?;
         changes.extend(std::mem::take(&mut self.acknowledged));
@@ -56,7 +57,11 @@ impl Engine {
             changes.extend(self.forget_lost(scope, at)?);
         }
         if save_checkpoint && let Scope::Workspace(workspace) = scope {
-            self.maybe_save_workspace_checkpoint_on_ingest(workspace, batch.caught_up)?;
+            self.maybe_save_workspace_checkpoint_on_ingest(
+                workspace,
+                batch.caught_up,
+                live_after_catchup,
+            )?;
         }
         Ok(changes)
     }
@@ -82,7 +87,21 @@ impl Engine {
         batch: &ObjectBatch,
         skipped: &[(u64, u16)],
     ) -> Result<(Changes, usize), Error> {
-        let changes = self.ingest_with_checkpoint(scope, batch, skipped.is_empty())?;
+        self.ingest_channel_batch(scope, batch, skipped, false)
+    }
+
+    /// Ingests a channel batch already decoded by [`decode_batch`], throttling
+    /// `workspace_checkpoints` rewrites across live post-catch-up broadcasts
+    /// once a baseline checkpoint exists.
+    pub fn ingest_channel_batch(
+        &mut self,
+        scope: Scope,
+        batch: &ObjectBatch,
+        skipped: &[(u64, u16)],
+        live_after_catchup: bool,
+    ) -> Result<(Changes, usize), Error> {
+        let changes =
+            self.ingest_with_checkpoint(scope, batch, skipped.is_empty(), live_after_catchup)?;
         if let Some(last) = skipped.iter().map(|(position, _)| *position).max() {
             let (kind, id) = scope.key();
             let connection = self.store.connection();
@@ -101,7 +120,11 @@ impl Engine {
                 Some(&(count + skipped.len() as u64).to_be_bytes()),
             )?;
             if let Scope::Workspace(workspace) = scope {
-                self.maybe_save_workspace_checkpoint_on_ingest(workspace, batch.caught_up)?;
+                self.maybe_save_workspace_checkpoint_on_ingest(
+                    workspace,
+                    batch.caught_up,
+                    live_after_catchup,
+                )?;
             }
         }
         Ok((changes, skipped.len()))

@@ -179,14 +179,23 @@ impl Client {
         let engine = self.engine.clone();
         let sender = events.clone();
         tokio::spawn(async move {
-            while let Ok(event) = objects.next().await {
-                let payload = match event {
-                    SubscriptionEvent::Message(payload) => payload,
-                    SubscriptionEvent::ChannelClosed(_) => {
-                        let _ = sender.send((scope, ScopeEvent::Closed));
+            let mut caught_up_emitted = false;
+            loop {
+                let payload = match objects.next().await {
+                    Ok(SubscriptionEvent::Message(payload)) => payload,
+                    Ok(SubscriptionEvent::Disconnected | SubscriptionEvent::ChannelError(_)) => {
+                        caught_up_emitted = false;
+                        let _ = caught_up_sender.send(false);
+                        let _ = sender.send((scope, ScopeEvent::Reconnecting));
                         continue;
                     }
-                    _ => continue,
+                    Ok(SubscriptionEvent::ChannelClosed(_) | SubscriptionEvent::Lagged { .. })
+                    | Err(phoenix_channel_runtime_native::NativeEventError::Lagged(_)) => {
+                        let _ = caught_up_sender.send(false);
+                        let _ = sender.send((scope, ScopeEvent::Closed));
+                        break;
+                    }
+                    Err(phoenix_channel_runtime_native::NativeEventError::Closed) => break,
                 };
                 let Some(bytes) = binary(&payload) else {
                     continue;
@@ -196,16 +205,18 @@ impl Client {
                 let Ok((batch, skipped)) = crate::engine::decode_batch(bytes) else {
                     continue;
                 };
+                let is_live_after_catchup = caught_up_emitted;
                 let ingested = engine.lock().map_err(|_| ()).and_then(|mut engine| {
                     engine
-                        .ingest_decoded_batch(scope, &batch, &skipped)
+                        .ingest_channel_batch(scope, &batch, &skipped, is_live_after_catchup)
                         .map(|(changes, _)| changes)
                         .map_err(|_| ())
                 });
                 match ingested {
                     Ok(changes) => {
                         let _ = sender.send((scope, ScopeEvent::Ingested(changes)));
-                        if batch.caught_up {
+                        if batch.caught_up && !caught_up_emitted {
+                            caught_up_emitted = true;
                             let _ = caught_up_sender.send(true);
                             let _ = sender.send((scope, ScopeEvent::CaughtUp));
                         }

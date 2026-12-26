@@ -102,7 +102,8 @@ pub(crate) fn try_restore_workspace_checkpoint(
 /// 3. Zero out-of-order objects exist ahead of `C` (`position > C`) in `workspace`.
 ///
 /// Skips redundant writes when `workspace_checkpoints.position` already equals
-/// `C`, or when `min_advance` is `Some(step)` and `C - existing_pos < step`.
+/// `C`, or when `min_advance` is `Some(step)`, an earlier checkpoint row already
+/// exists at `existing_pos`, and `C - existing_pos < step`.
 pub(crate) fn maybe_save_workspace_checkpoint_in(
     connection: &Connection,
     workspace: Id,
@@ -124,7 +125,8 @@ pub(crate) fn maybe_save_workspace_checkpoint_in(
         return Ok(false);
     }
     if let Some(step) = min_advance
-        && cursor_pos.saturating_sub(existing_pos.unwrap_or(0)) < step
+        && let Some(existing) = existing_pos
+        && cursor_pos.saturating_sub(existing) < step
     {
         return Ok(false);
     }
@@ -481,6 +483,15 @@ impl Engine {
         Ok(())
     }
 
+    /// Flushes exact verified checkpoints for all loaded workspaces whose
+    /// cursors have advanced past their last persisted checkpoint.
+    pub fn save_all_workspace_checkpoints(&mut self) -> Result<(), Error> {
+        for ws in self.workspace_ids() {
+            self.maybe_save_workspace_checkpoint(ws)?;
+        }
+        Ok(())
+    }
+
     /// Saves a verified gap-free checkpoint for `workspace` at `cursors.position`
     /// when zero pending objects and zero out-of-order objects ahead of `cursor`
     /// exist in `workspace`.
@@ -492,8 +503,15 @@ impl Engine {
         &mut self,
         workspace: Id,
         caught_up: bool,
+        live_after_catchup: bool,
     ) -> Result<bool, Error> {
-        let min_advance = (!caught_up).then_some(INGEST_CHECKPOINT_INTERVAL);
+        let min_advance = if !caught_up {
+            Some(INGEST_CHECKPOINT_INTERVAL)
+        } else if live_after_catchup {
+            Some(AUTO_CHECKPOINT_REPLAY_THRESHOLD as i64)
+        } else {
+            None
+        };
         self.maybe_save_workspace_checkpoint_with_interval(workspace, min_advance)
     }
 
@@ -1282,5 +1300,310 @@ mod tests {
             checkpoint_row(&reopened, ws_keep).expect("self-healed checkpoint re-saved");
         assert!(healed_pos >= 36);
         assert_ne!(healed_bytes, vec![0xDE, 0xAD, 0xBE, 0xEF, 0x00, 0x11, 0x22]);
+    }
+
+    #[test]
+    fn pending_workspace_offline_lifecycle_before_sync_produces_zero_duplicates() {
+        use refmd_protocol::authorization::Permissions;
+
+        use crate::document::KIND_FOLDER;
+
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("pending_ws_lifecycle.db");
+        let db_key = DatabaseKey::generate().unwrap();
+        let mut server = LocalServer::default();
+
+        let mut engine = Engine::open(Store::open(&db_path, &db_key).unwrap()).unwrap();
+        engine.create_account(1).unwrap();
+        server.sync(&mut engine).unwrap();
+
+        // Locally create a workspace WITHOUT syncing first.
+        let ws = engine.create_workspace("Pending Offline", 2).unwrap();
+        assert!(engine.workspace(&ws).is_none());
+        assert!(engine.has_pending_workspace_creation(ws).unwrap());
+        assert_eq!(
+            engine.permissions(ws),
+            None,
+            "verified permissions remain None until the server acknowledges CreateWorkspace"
+        );
+        assert!(!engine.can_share(ws));
+
+        let summaries = engine.workspaces().unwrap();
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(summaries[0].workspace, ws);
+        assert!(summaries[0].pending);
+        assert!(summaries[0].can_edit);
+
+        // Create top-level folders + child markdown doc with `Some(folder)` parent
+        // (regression test for `wrap_for_covering_links` failing after committing!).
+        let folder_a = engine
+            .create_document(ws, "Folder A", KIND_FOLDER, None, 3)
+            .unwrap();
+        let folder_b = engine
+            .create_document(ws, "Folder B", KIND_FOLDER, None, 4)
+            .unwrap();
+        let child = engine
+            .create_document(ws, "Draft Child", KIND_MARKDOWN, Some(folder_a), 5)
+            .unwrap();
+
+        // Edit body, rename, post + read + delete own pending comments, move, trash, restore.
+        engine
+            .set_document_text(ws, child, "Hello pre-sync world", 6)
+            .unwrap();
+        engine
+            .rename_document(ws, child, "Renamed Child", 7)
+            .unwrap();
+
+        let c1 = engine
+            .post_comment(ws, child, None, Some(0..5), "Offline note", 8)
+            .unwrap();
+        let reply = engine
+            .post_comment(ws, child, Some(c1), None, "Temporary reply", 9)
+            .unwrap();
+        let threads_before_delete = engine.comments(ws, child).unwrap();
+        assert_eq!(threads_before_delete.len(), 1);
+        assert_eq!(threads_before_delete[0].comments.len(), 2);
+        assert!(threads_before_delete[0].comments[0].mine);
+        assert!(threads_before_delete[0].comments[0].pending);
+        assert_eq!(threads_before_delete[0].comments[0].text, "Offline note");
+        assert_eq!(threads_before_delete[0].range, Some(0..5));
+
+        engine.delete_comment(ws, child, reply, 10).unwrap();
+        let threads_after_delete = engine.comments(ws, child).unwrap();
+        assert!(threads_after_delete[0].comments[1].deleted);
+
+        engine.move_document(ws, child, Some(folder_b), 11).unwrap();
+        engine.trash_document(ws, child, 12).unwrap();
+        assert_eq!(engine.documents(ws).unwrap().len(), 2);
+        assert_eq!(engine.trashed_documents(ws).unwrap().len(), 1);
+
+        engine.restore_document(ws, child, 13).unwrap();
+        let pre_sync_docs = engine.documents(ws).unwrap();
+        assert_eq!(pre_sync_docs.len(), 3);
+
+        // Also create, trash, and permanently purge a document offline on the
+        // pending workspace so `ResourcePurgeTombstone` emission is verified.
+        let purged_doc = engine
+            .create_document(ws, "Purged Offline", KIND_MARKDOWN, Some(folder_a), 14)
+            .unwrap();
+        engine.trash_document(ws, purged_doc, 15).unwrap();
+        engine.purge_document(ws, purged_doc).unwrap();
+
+        // Now sync everything with LocalServer and verify zero duplicate docs,
+        // causal `ResourceTrashEvent` chain + `ResourcePurgeTombstone` state,
+        // verified permissions, and valid persisted checkpoint.
+        server.sync(&mut engine).unwrap();
+        assert!(engine.workspace(&ws).is_some());
+        assert!(!engine.has_pending_workspace_creation(ws).unwrap());
+        assert_eq!(engine.permissions(ws), Some(Permissions::ALL));
+        assert!(engine.can_share(ws));
+        assert!(
+            !engine
+                .workspace(&ws)
+                .unwrap()
+                .trash_event_heads(&child)
+                .is_empty(),
+            "back-to-back offline trash + restore must emit causally chained ResourceTrashEvents"
+        );
+        assert!(
+            engine
+                .workspace(&ws)
+                .unwrap()
+                .is_resource_purged(&purged_doc),
+            "offline purge_document on pending workspace must emit ResourcePurgeTombstone"
+        );
+        assert!(engine.trashed_documents(ws).unwrap().is_empty());
+
+        let post_sync_docs = engine.documents(ws).unwrap();
+        assert_eq!(
+            post_sync_docs.len(),
+            3,
+            "sync must produce zero duplicate documents and forget purged_doc: {post_sync_docs:?}"
+        );
+        assert!(!post_sync_docs.iter().any(|d| d.resource == purged_doc));
+        let synced_child = post_sync_docs
+            .iter()
+            .find(|d| d.resource == child)
+            .expect("child doc exists");
+        assert_eq!(synced_child.title, "Renamed Child");
+        assert_eq!(synced_child.parent, Some(folder_b));
+        assert_eq!(synced_child.trashed, None);
+        assert_eq!(
+            engine.document_text(ws, child).unwrap(),
+            "Hello pre-sync world"
+        );
+
+        let synced_threads = engine.comments(ws, child).unwrap();
+        assert_eq!(synced_threads.len(), 1);
+        assert_eq!(synced_threads[0].comments[0].text, "Offline note");
+        assert!(!synced_threads[0].comments[0].pending);
+        assert!(synced_threads[0].comments[1].deleted);
+
+        let cursor = engine.cursor(crate::Scope::Workspace(ws)).unwrap() as i64;
+        assert!(cursor > 0);
+        assert_eq!(checkpoint_row(&engine, ws).map(|(p, _)| p), Some(cursor));
+
+        drop(engine);
+        let reopened = Engine::open(Store::open(&db_path, &db_key).unwrap()).unwrap();
+        assert_eq!(reopened.documents(ws).unwrap(), post_sync_docs);
+        assert_eq!(
+            reopened.document_text(ws, child).unwrap(),
+            "Hello pre-sync world"
+        );
+        assert_eq!(reopened.permissions(ws), Some(Permissions::ALL));
+        assert!(
+            !reopened
+                .workspace(&ws)
+                .unwrap()
+                .trash_event_heads(&child)
+                .is_empty()
+        );
+        assert!(
+            reopened
+                .workspace(&ws)
+                .unwrap()
+                .is_resource_purged(&purged_doc)
+        );
+    }
+
+    #[test]
+    fn ingest_channel_batch_throttles_live_checkpoints_until_threshold_or_flush() {
+        use refmd_protocol::sync::ObjectBatch;
+
+        use super::AUTO_CHECKPOINT_REPLAY_THRESHOLD;
+        use crate::Scope;
+
+        let mut server = LocalServer::default();
+        let mut alice =
+            Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap())
+                .unwrap();
+        let a_id = alice.create_account(1).unwrap().account;
+        server.sync(&mut alice).unwrap();
+
+        let mut bob =
+            Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap())
+                .unwrap();
+        let b_id = bob.create_account(2).unwrap().account;
+        server.sync(&mut bob).unwrap();
+        for rec in bob.account_records(b_id).unwrap() {
+            alice.add_account_record(b_id, &rec).unwrap();
+        }
+        for rec in alice.account_records(a_id).unwrap() {
+            bob.add_account_record(a_id, &rec).unwrap();
+        }
+
+        let ws = alice.create_workspace("LiveStream", 3).unwrap();
+        server.sync(&mut alice).unwrap();
+        let editor = alice
+            .roles(ws)
+            .unwrap()
+            .into_iter()
+            .find(|(_, name, _)| name == "Editor")
+            .unwrap()
+            .0;
+        let bob_log = alice.account_log(&b_id).unwrap().clone();
+        alice.add_member(ws, &bob_log, editor, 4).unwrap();
+        let doc = alice
+            .create_document(ws, "LiveDoc", KIND_MARKDOWN, None, 5)
+            .unwrap();
+        server.sync(&mut alice).unwrap();
+
+        let scope = Scope::Workspace(ws);
+        assert!(checkpoint_row(&bob, ws).is_none());
+
+        // 1. `live_after_catchup = true` MUST still save immediately when
+        //    `existing_pos.is_none()` (no baseline checkpoint exists yet), even
+        //    when `cursor_pos < 32`!
+        let initial_batch = server.scope_batch(scope, 0, true);
+        let initial_cursor = initial_batch.objects.last().unwrap().position as i64;
+        assert!(initial_cursor < AUTO_CHECKPOINT_REPLAY_THRESHOLD as i64);
+        bob.ingest_channel_batch(scope, &initial_batch, &[], true)
+            .unwrap();
+        assert_eq!(
+            checkpoint_row(&bob, ws).map(|(p, _)| p),
+            Some(initial_cursor),
+            "live_after_catchup = true must save immediately when no checkpoint row exists yet"
+        );
+
+        // 2. `live_after_catchup = false` always saves immediately, even for a
+        //    1-object advance above an existing checkpoint.
+        alice
+            .set_document_text(ws, doc, "catchup-exact", 6)
+            .unwrap();
+        server.flush(&mut alice, scope).unwrap();
+        let exact_batch = server.scope_batch(scope, bob.cursor(scope).unwrap(), true);
+        assert_eq!(exact_batch.objects.len(), 1);
+        bob.ingest_channel_batch(scope, &exact_batch, &[], false)
+            .unwrap();
+        let base_cp = bob.cursor(scope).unwrap() as i64;
+        assert_eq!(base_cp, initial_cursor + 1);
+        assert_eq!(
+            checkpoint_row(&bob, ws).map(|(p, _)| p),
+            Some(base_cp),
+            "live_after_catchup = false must save immediately"
+        );
+
+        // 3. `live_after_catchup = true` throttles checkpoint writes while
+        //    `cursor_pos - existing_pos < 32`, then saves automatically at delta == 32.
+        let threshold = AUTO_CHECKPOINT_REPLAY_THRESHOLD as u64;
+        for step in 1..threshold {
+            let text = format!("live-step-{step}");
+            alice.set_document_text(ws, doc, &text, 10 + step).unwrap();
+            server.flush(&mut alice, scope).unwrap();
+            let live_one: ObjectBatch = server.scope_batch(scope, bob.cursor(scope).unwrap(), true);
+            assert_eq!(live_one.objects.len(), 1);
+            bob.ingest_channel_batch(scope, &live_one, &[], true)
+                .unwrap();
+            assert_eq!(bob.document_text(ws, doc).unwrap(), text);
+            assert_eq!(bob.cursor(scope).unwrap() as i64, base_cp + step as i64);
+            assert_eq!(
+                checkpoint_row(&bob, ws).map(|(p, _)| p),
+                Some(base_cp),
+                "checkpoint must remain throttled at delta {step} (< {threshold})"
+            );
+        }
+
+        // Step 32 (`delta == 32`): automatically saves checkpoint!
+        alice
+            .set_document_text(ws, doc, "live-step-32", 10 + threshold)
+            .unwrap();
+        server.flush(&mut alice, scope).unwrap();
+        let threshold_batch = server.scope_batch(scope, bob.cursor(scope).unwrap(), true);
+        assert_eq!(threshold_batch.objects.len(), 1);
+        bob.ingest_channel_batch(scope, &threshold_batch, &[], true)
+            .unwrap();
+        let second_cp = base_cp + threshold as i64;
+        assert_eq!(
+            checkpoint_row(&bob, ws).map(|(p, _)| p),
+            Some(second_cp),
+            "checkpoint must advance automatically once delta reaches {threshold}"
+        );
+
+        // 4. Push 5 more live edits (< 32 delta), then call
+        //    `save_all_workspace_checkpoints()` (idle / shutdown hook) and verify
+        //    the exact latest cursor is flushed.
+        for extra in 1..=5u64 {
+            alice
+                .set_document_text(ws, doc, &format!("tail-{extra}"), 100 + extra)
+                .unwrap();
+            server.flush(&mut alice, scope).unwrap();
+            let live_tail = server.scope_batch(scope, bob.cursor(scope).unwrap(), true);
+            bob.ingest_channel_batch(scope, &live_tail, &[], true)
+                .unwrap();
+        }
+        let latest_cursor = bob.cursor(scope).unwrap() as i64;
+        assert_eq!(latest_cursor, second_cp + 5);
+        assert_eq!(
+            checkpoint_row(&bob, ws).map(|(p, _)| p),
+            Some(second_cp),
+            "tail live edits remain throttled prior to explicit idle/shutdown flush"
+        );
+
+        bob.save_all_workspace_checkpoints().unwrap();
+        assert_eq!(
+            checkpoint_row(&bob, ws).map(|(p, _)| p),
+            Some(latest_cursor),
+            "save_all_workspace_checkpoints must flush the exact latest cursor"
+        );
     }
 }

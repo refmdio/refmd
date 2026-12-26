@@ -321,6 +321,36 @@ impl Engine {
         Ok((keys, signer))
     }
 
+    /// Whether this device has a locally queued `CreateWorkspace` authorization
+    /// entry for `workspace` awaiting server acknowledgement.
+    pub(crate) fn has_pending_workspace_creation(&self, workspace: Id) -> Result<bool, Error> {
+        for queued in
+            outbox::pending_control(self.store().connection(), Scope::Workspace(workspace))?
+        {
+            for object in &queued.submission.objects {
+                match object.parse() {
+                    Ok(AnyObject::AuthorizationEntryV2(entry))
+                        if entry.tbs.workspace == workspace
+                            && matches!(entry.tbs.operation, OperationV2::CreateWorkspace(_)) =>
+                    {
+                        return Ok(true);
+                    }
+                    Ok(AnyObject::AuthorizationEntry(entry))
+                        if entry.tbs.workspace == workspace
+                            && matches!(
+                                entry.tbs.operation,
+                                refmd_protocol::authorization::Operation::CreateWorkspace(_)
+                            ) =>
+                    {
+                        return Ok(true);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(false)
+    }
+
     /// Looks for a locally queued v2 creation or upgrade entry in the outbox so
     /// immediate follow-up writes before sync reference its hash and key.
     pub(crate) fn pending_auth_head(&self, workspace: Id) -> Result<Option<Hash>, Error> {

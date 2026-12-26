@@ -72,10 +72,18 @@ impl Engine {
     }
 
     /// Returns the current workspace authorization frontier (`AuthorizationRefV2`)
-    /// anchored to the workspace's current DAG heads.
+    /// anchored to the workspace's current DAG heads (or a pending local creation
+    /// entry in the outbox).
     pub fn workspace_auth_ref(&self, workspace: Id) -> Result<AuthorizationRefV2, Error> {
-        let view = self.workspace(&workspace).ok_or(Error::NoWorkspace)?;
-        Ok(view.dag().current_heads())
+        if let Some(view) = self.workspace(&workspace) {
+            Ok(view.dag().current_heads())
+        } else if let Some(pending_head) = self.pending_auth_head(workspace)? {
+            Ok(AuthorizationRefV2 {
+                heads: vec![pending_head],
+            })
+        } else {
+            Err(Error::NoWorkspace)
+        }
     }
 }
 

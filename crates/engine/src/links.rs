@@ -353,6 +353,9 @@ impl Engine {
         resource: Id,
         created: Timestamp,
     ) -> Result<(), Error> {
+        if !self.workspace(&workspace).is_some_and(|view| view.is_v2()) {
+            return Ok(());
+        }
         let links: Vec<_> = self
             .share_links(workspace)?
             .into_iter()
@@ -360,9 +363,6 @@ impl Engine {
             .collect();
         // Most workspaces have no link of this device to wrap for.
         if links.is_empty() {
-            return Ok(());
-        }
-        if !self.workspace(&workspace).is_some_and(|view| view.is_v2()) {
             return Ok(());
         }
         let ancestors = self.ancestors(workspace, resource)?;
@@ -476,6 +476,9 @@ impl Engine {
         workspace: Id,
         resource: Id,
     ) -> Result<std::collections::BTreeSet<Id>, Error> {
+        if self.workspace(&workspace).is_none() && self.has_pending_workspace_creation(workspace)? {
+            return Ok(std::collections::BTreeSet::new());
+        }
         let ancestors = self.ancestors(workspace, resource)?;
         Ok(self
             .share_links(workspace)?

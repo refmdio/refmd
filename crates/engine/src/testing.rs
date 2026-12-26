@@ -116,9 +116,9 @@ impl LocalServer {
             .collect()
     }
 
-    /// Delivers the objects of a scope after the engine's cursor.
-    pub fn catch_up(&self, engine: &mut Engine, scope: Scope) -> Result<Changes, Error> {
-        let cursor = engine.cursor(scope)?;
+    /// The stored objects of `scope` strictly after `after`, packaged as an
+    /// [`ObjectBatch`] with the requested `caught_up` flag.
+    pub fn scope_batch(&self, scope: Scope, after: u64, caught_up: bool) -> ObjectBatch {
         let stored = match scope {
             Scope::Account(account) => self.accounts.get(&account).map(|(_, stored)| stored),
             Scope::Workspace(workspace) => {
@@ -128,16 +128,17 @@ impl LocalServer {
         let objects: Vec<StoredObject> = stored
             .into_iter()
             .flatten()
-            .filter(|object| object.position > cursor)
+            .filter(|object| object.position > after)
             .cloned()
             .collect();
-        engine.ingest(
-            scope,
-            &ObjectBatch {
-                objects,
-                caught_up: true,
-            },
-        )
+        ObjectBatch { objects, caught_up }
+    }
+
+    /// Delivers the objects of a scope after the engine's cursor.
+    pub fn catch_up(&self, engine: &mut Engine, scope: Scope) -> Result<Changes, Error> {
+        let cursor = engine.cursor(scope)?;
+        let batch = self.scope_batch(scope, cursor, true);
+        engine.ingest(scope, &batch)
     }
 
     /// Sends every outbox of an engine, then delivers every scope it knows,

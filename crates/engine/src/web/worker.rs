@@ -270,6 +270,7 @@ fn shutdown_worker() {
     SESSION.with(|slot| {
         if let Some(session) = slot.borrow_mut().take() {
             if let Ok(mut engine) = session.engine().try_borrow_mut() {
+                let _ = engine.save_all_workspace_checkpoints();
                 engine.store_mut().close_for_shutdown();
             }
             session.stop();

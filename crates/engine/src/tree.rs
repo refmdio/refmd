@@ -248,7 +248,7 @@ impl Engine {
             self.trash_document(workspace, resource, created)?;
         }
 
-        let is_v2 = self.workspace(&workspace).is_some_and(|v| v.is_v2());
+        let is_v2 = self.is_v2_or_pending_v2_workspace(workspace)?;
         if is_v2 && !to_purge.is_empty() {
             const TOMBSTONE_BATCH: usize = 50;
             let auth_ref = self.workspace_auth_ref(workspace)?;
@@ -313,6 +313,28 @@ impl Engine {
         Ok(count)
     }
 
+    fn is_v2_or_pending_v2_workspace(&self, workspace: Id) -> Result<bool, Error> {
+        if let Some(view) = self.workspace(&workspace) {
+            return Ok(view.is_v2());
+        }
+        for queued in
+            outbox::pending_control(self.store().connection(), Scope::Workspace(workspace))?
+        {
+            for object in &queued.submission.objects {
+                if let Ok(AnyObject::AuthorizationEntryV2(entry)) = object.parse()
+                    && entry.tbs.workspace == workspace
+                    && matches!(
+                        entry.tbs.operation,
+                        refmd_protocol::federation::OperationV2::CreateWorkspace(_)
+                    )
+                {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
     fn queue_trash_event(
         &mut self,
         workspace: Id,
@@ -320,13 +342,32 @@ impl Engine {
         action: TrashAction,
         created: Timestamp,
     ) -> Result<(), Error> {
-        let Some(parents) = self
-            .workspace(&workspace)
-            .filter(|v| v.is_v2())
-            .map(|v| v.trash_event_heads(&resource))
-        else {
+        if !self.is_v2_or_pending_v2_workspace(workspace)? {
             return Ok(());
-        };
+        }
+        let mut heads: std::collections::BTreeSet<refmd_protocol::wire::Hash> = self
+            .workspace(&workspace)
+            .map(|v| v.trash_event_heads(&resource).into_iter().collect())
+            .unwrap_or_default();
+        for queued in
+            outbox::pending_control(self.store().connection(), Scope::Workspace(workspace))?
+        {
+            for object in &queued.submission.objects {
+                if let Ok(AnyObject::ResourceTrashEvent(ev)) = object.parse()
+                    && ev.tbs.resource == resource
+                {
+                    for parent in &ev.tbs.parents {
+                        heads.remove(parent);
+                    }
+                    let event_hash =
+                        refmd_protocol::wire::Hash(refmd_protocol::suite::hash::sha384(&[
+                            &refmd_protocol::wire::encode(object),
+                        ]));
+                    heads.insert(event_hash);
+                }
+            }
+        }
+        let parents: Vec<refmd_protocol::wire::Hash> = heads.into_iter().collect();
         let auth_ref = self.workspace_auth_ref(workspace)?;
         let event =
             self.create_trash_event(workspace, resource, action, parents, auth_ref, created)?;
@@ -347,7 +388,7 @@ impl Engine {
         resource: Id,
         created: Timestamp,
     ) -> Result<(), Error> {
-        if !self.workspace(&workspace).is_some_and(|v| v.is_v2()) {
+        if !self.is_v2_or_pending_v2_workspace(workspace)? {
             return Ok(());
         }
         let auth_ref = self.workspace_auth_ref(workspace)?;
@@ -607,7 +648,12 @@ impl Engine {
     fn require(&self, workspace: Id, permission: Permission) -> Result<(), Error> {
         let permitted = self
             .permissions(workspace)
-            .is_some_and(|permissions| permissions.contains(permission));
+            .is_some_and(|permissions| permissions.contains(permission))
+            || (self.workspace(&workspace).is_none()
+                && self.is_full_device().unwrap_or(false)
+                && self
+                    .has_pending_workspace_creation(workspace)
+                    .unwrap_or(false));
         if permitted {
             Ok(())
         } else {

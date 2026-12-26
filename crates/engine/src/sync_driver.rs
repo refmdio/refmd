@@ -455,6 +455,7 @@ pub(crate) async fn handle<H: SyncHost>(
                 }
             }
         }
+        ScopeEvent::Reconnecting => {}
         ScopeEvent::EnrollmentExpired => enrollment_prompts(host, joined).await?,
         ScopeEvent::DevicesOnline(full) => host.emit_devices_online(full),
         ScopeEvent::Workspaces(list) => {

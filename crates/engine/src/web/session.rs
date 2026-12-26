@@ -14,7 +14,7 @@ use wasm_bindgen::JsCast as _;
 use wasm_bindgen_futures::spawn_local;
 
 use super::channel::{
-    Client, ClientError, JoinedScope, ScopeEvent, Sent, SharedEngine, TokenLoader,
+    Client, ClientError, JoinedScope, MacrotaskYielder, ScopeEvent, Sent, SharedEngine, TokenLoader,
 };
 use super::http::{self, SocketToken, TokenError, WebTransport, map_web_ui_error};
 use super::messages::Status;
@@ -305,6 +305,12 @@ impl Context {
     }
 }
 
+/// Coalesces any duplicate queued `wake` tokens so a burst of local mutations
+/// triggers one `flush_all` sweep instead of hundreds of empty sweeps.
+fn drain_wake(signals: &mut Signals) {
+    while signals.wake.try_recv().is_ok() {}
+}
+
 async fn run(context: Context, mut signals: Signals, mut initial_token: Option<SocketToken>) {
     if context.with(|engine| engine.is_this_device_revoked()).ok() == Some(true) {
         context.status(Status::Revoked);
@@ -344,7 +350,7 @@ async fn run(context: Context, mut signals: Signals, mut initial_token: Option<S
                 attempt += 1;
                 futures::select! {
                     _ = signals.stop.next() => return,
-                    _ = signals.wake.next() => {}
+                    _ = signals.wake.next() => drain_wake(&mut signals),
                     online = signals.network.next() => {
                         if online == Some(true) {
                             attempt = 0;
@@ -547,6 +553,7 @@ async fn joined_loop(
     // Documents changed since they were indexed for search are indexed a few
     // at a time once nothing happened for a second.
     let mut index_after = INDEX_IDLE;
+    let mut yielder = MacrotaskYielder::new();
     loop {
         if catching_up.as_ref().is_some_and(BTreeSet::is_empty) {
             catching_up = None;
@@ -567,12 +574,19 @@ async fn joined_loop(
                 }
             }
             _ = signals.wake.next() => {
+                drain_wake(signals);
                 sync_driver::flush_all(&host, &mut joined).await?;
                 sync_driver::fetch_opened(&host, &joined).await?;
                 index_after = INDEX_IDLE;
             }
             () = gloo_timers::future::sleep(index_after).fuse() => {
-                let more = context.with(|engine| engine.index_in_background())?;
+                let more = context.with(|engine| {
+                    let more = engine.index_in_background()?;
+                    if !more {
+                        let _ = engine.save_all_workspace_checkpoints();
+                    }
+                    Ok(more)
+                })?;
                 index_after = if more {
                     // Yields to the page between batches.
                     Duration::from_millis(1)
@@ -584,9 +598,16 @@ async fn joined_loop(
                 let Some((scope, event)) = event else {
                     return Err(SyncError::Connection("the connection closed".into()));
                 };
+                if matches!(scope, Scope::Account(_)) && event == ScopeEvent::Closed {
+                    return Err(SyncError::Connection("the connection closed".into()));
+                }
                 let yield_macrotask =
                     matches!(event, ScopeEvent::Ingested(_) | ScopeEvent::CaughtUp);
-                if event == ScopeEvent::CaughtUp
+                if event == ScopeEvent::Reconnecting {
+                    if joined.contains_key(&scope) {
+                        catching_up.get_or_insert_with(BTreeSet::new).insert(scope);
+                    }
+                } else if matches!(event, ScopeEvent::CaughtUp | ScopeEvent::Closed)
                     && let Some(waiting) = catching_up.as_mut()
                 {
                     waiting.remove(&scope);
@@ -599,7 +620,7 @@ async fn joined_loop(
                 }
                 index_after = INDEX_IDLE;
                 if yield_macrotask {
-                    gloo_timers::future::TimeoutFuture::new(0).await;
+                    yielder.maybe_yield().await;
                 }
             }
             now = status.changed().fuse() => {
@@ -612,7 +633,6 @@ async fn joined_loop(
                 match now {
                     Some(SocketStatus::Connected) if !was_connected => {
                         was_connected = true;
-                        catching_up = Some(joined.keys().copied().collect());
                         context.status(Status::Online);
                         sync_driver::flush_all(&host, &mut joined).await?;
                     }
@@ -664,7 +684,7 @@ async fn enroll(
         }
         futures::select! {
             _ = signals.stop.next() => return Ok(Exit::Stopped),
-            _ = signals.wake.next() => {}
+            _ = signals.wake.next() => drain_wake(signals),
             online = signals.network.next() => {
                 if network_change(online.unwrap_or(true), client.connected()) != NetworkChange::Ignore {
                     return Err(SyncError::Connection(OFFLINE.into()));

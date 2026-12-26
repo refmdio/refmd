@@ -27,6 +27,35 @@ use crate::channel_wire::{
 };
 use crate::{Changes, Engine, Error, Scope};
 
+/// Yields to the browser worker macrotask queue once the current slice has run
+/// for at least [`MACROTASK_BUDGET_MS`], avoiding Chromium's 4 ms clamp on
+/// nested `setTimeout(0)` timers during burst WebSocket ingestion while keeping
+/// BroadcastChannel handshakes, `"shutdown"`, and UI RPCs responsive.
+pub(super) struct MacrotaskYielder {
+    last_yield_ms: f64,
+}
+
+const MACROTASK_BUDGET_MS: f64 = 8.0;
+
+impl MacrotaskYielder {
+    pub(super) fn new() -> Self {
+        Self {
+            last_yield_ms: js_sys::Date::now(),
+        }
+    }
+
+    pub(super) async fn maybe_yield(&mut self) {
+        let now = js_sys::Date::now();
+        if now < self.last_yield_ms {
+            self.last_yield_ms = now;
+        }
+        if now - self.last_yield_ms >= MACROTASK_BUDGET_MS {
+            gloo_timers::future::TimeoutFuture::new(0).await;
+            self.last_yield_ms = js_sys::Date::now();
+        }
+    }
+}
+
 /// Obtains a fresh socket token for each connection attempt.
 pub type TokenLoader = Rc<dyn Fn() -> LocalBoxFuture<'static, Result<String, String>>>;
 
@@ -158,14 +187,20 @@ impl Client {
         let engine = self.engine.clone();
         let sender = events.clone();
         spawn_local(async move {
+            let mut caught_up_emitted = false;
+            let mut yielder = MacrotaskYielder::new();
             while let Some(event) = objects.next().await {
                 let payload = match event {
                     SubscriptionEvent::Message(payload) => payload,
-                    SubscriptionEvent::ChannelClosed(_) => {
-                        let _ = sender.unbounded_send((scope, ScopeEvent::Closed));
+                    SubscriptionEvent::Disconnected | SubscriptionEvent::ChannelError(_) => {
+                        caught_up_emitted = false;
+                        let _ = sender.unbounded_send((scope, ScopeEvent::Reconnecting));
                         continue;
                     }
-                    _ => continue,
+                    SubscriptionEvent::ChannelClosed(_) | SubscriptionEvent::Lagged { .. } => {
+                        let _ = sender.unbounded_send((scope, ScopeEvent::Closed));
+                        break;
+                    }
                 };
                 // Objects of types this client does not know are skipped,
                 // counted, and do not fail the batch.
@@ -175,20 +210,23 @@ impl Client {
                 let Ok((batch, skipped)) = crate::engine::decode_batch(bytes) else {
                     continue;
                 };
+                let is_live_after_catchup = caught_up_emitted;
                 let ingested = engine
                     .borrow_mut()
-                    .ingest_decoded_batch(scope, &batch, &skipped)
+                    .ingest_channel_batch(scope, &batch, &skipped, is_live_after_catchup)
                     .map(|(changes, _)| changes);
                 match ingested {
                     Ok(changes) => {
                         let _ = sender.unbounded_send((scope, ScopeEvent::Ingested(changes)));
-                        if batch.caught_up {
+                        if batch.caught_up && !caught_up_emitted {
+                            caught_up_emitted = true;
                             let _ = sender.unbounded_send((scope, ScopeEvent::CaughtUp));
                         }
-                        // Yield to the worker macrotask queue after each batch so
-                        // back-to-back catch-up WebSocket frames never starve
-                        // BroadcastChannel handshakes, `"shutdown"`, or UI RPCs.
-                        gloo_timers::future::TimeoutFuture::new(0).await;
+                        // Yield to the worker macrotask queue once the time budget
+                        // is spent so back-to-back catch-up or live WebSocket frames
+                        // never starve BroadcastChannel handshakes, `"shutdown"`, or
+                        // UI RPCs.
+                        yielder.maybe_yield().await;
                     }
                     // The local store failed and kept nothing of the batch;
                     // later batches would leave a gap, so the scope is

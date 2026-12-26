@@ -870,14 +870,23 @@ fn live_connected_session_shuts_down_socket_immediately_on_token_loader_invalid_
         );
     }
 
-    let reqs_after_sign_out = post_revocation_requests.lock().unwrap().len();
-    // Only 1 socket-token (401) + 1 oauth/token (400 invalid_grant)!
+    let observed = post_revocation_requests.lock().unwrap().clone();
+    let reqs_after_sign_out = observed.len();
+    // Under heavy CPU contention, `enroll`/`joined_loop` may observe the socket
+    // close and re-enter `connection()` (sending a single `GET /api/server`
+    // before `POST /api/socket-token` -> `401` -> `POST /oauth/token` -> `400
+    // invalid_grant`) rather than `NativeSocket`'s internal `TokenLoader`
+    // running first.
+    let stripped = observed
+        .strip_prefix(&["GET /api/server HTTP/1.1".to_owned()])
+        .unwrap_or(observed.as_slice());
     assert_eq!(
-        *post_revocation_requests.lock().unwrap(),
-        vec![
+        stripped,
+        &[
             "POST /api/socket-token HTTP/1.1".to_owned(),
             "POST /oauth/token HTTP/1.1".to_owned(),
-        ]
+        ],
+        "unexpected post-revocation HTTP requests: {observed:?}"
     );
     std::thread::sleep(Duration::from_millis(1500));
     assert_eq!(
