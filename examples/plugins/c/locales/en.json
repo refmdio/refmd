@@ -1,5 +1,0 @@
-{
-  "command.hello": "Run Hello C",
-  "manifest.description": "Hello C plugin for RefMD",
-  "manifest.name": "Hello C"
-}

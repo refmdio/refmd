@@ -4,7 +4,7 @@ defmodule Mix.Tasks.Refmd.SdkParity do
   Verifies that:
     1. Every method in `sdk/host-api.json` is handled by `crates/plugins/src/dispatch.rs`.
     2. All 7 official SDK targets under `sdk/` (Rust, TypeScript, AssemblyScript, Go, Zig, C, MoonBit) expose every method in `sdk/host-api.json`.
-    3. CLI plugin templates (`crates/cli/templates/plugins/`) match `examples/plugins/`.
+    3. CLI plugin templates (`crates/cli/templates/plugins/`) contain non-empty starter templates for all 7 SDK targets.
 
       mix refmd.sdk_parity
   """
@@ -23,7 +23,6 @@ defmodule Mix.Tasks.Refmd.SdkParity do
     {"c", ["sdk/c/refmd_plugin.h"]}
   ]
   @templates_dir "crates/cli/templates/plugins"
-  @examples_dir "examples/plugins"
 
   @impl true
   def run(_args) do
@@ -77,42 +76,37 @@ defmodule Mix.Tasks.Refmd.SdkParity do
       Mix.raise("SDK host API parity check failed")
     end
 
-    check_template_example_parity!()
+    check_cli_templates!()
   end
 
-  defp check_template_example_parity! do
-    template_files =
-      Path.wildcard(Path.join(@templates_dir, "**/*"))
-      |> Enum.filter(&File.regular?/1)
-      |> Enum.map(&Path.relative_to(&1, @templates_dir))
-      |> Enum.sort()
+  defp check_cli_templates! do
+    expected_langs = Enum.map(@targets, fn {lang, _files} -> lang end)
 
-    drifted =
-      Enum.flat_map(template_files, fn rel ->
-        tpl_path = Path.join(@templates_dir, rel)
-        ex_path = Path.join(@examples_dir, rel)
+    missing_or_empty =
+      Enum.filter(expected_langs, fn lang ->
+        dir = Path.join(@templates_dir, lang)
 
-        cond do
-          not File.exists?(ex_path) ->
-            []
+        files =
+          Path.wildcard(Path.join(dir, "**/*"))
+          |> Enum.filter(&File.regular?/1)
 
-          File.read!(tpl_path) != File.read!(ex_path) ->
-            [rel]
-
-          true ->
-            []
-        end
+        files == []
       end)
 
-    if drifted != [] do
+    if missing_or_empty != [] do
       Mix.raise(
-        "CLI templates (#{@templates_dir}) drifted from examples (#{@examples_dir}): " <>
-          Enum.join(drifted, ", ")
+        "CLI plugin templates (#{@templates_dir}) missing or empty for targets: " <>
+          Enum.join(missing_or_empty, ", ")
       )
     end
 
+    total_files =
+      Path.wildcard(Path.join(@templates_dir, "**/*"))
+      |> Enum.filter(&File.regular?/1)
+      |> length()
+
     Mix.shell().info(
-      "OK   [templates]: #{length(template_files)} files checked against #{@examples_dir}"
+      "OK   [templates]: #{length(expected_langs)}/#{length(expected_langs)} targets present (#{total_files} files in #{@templates_dir})"
     )
   end
 end

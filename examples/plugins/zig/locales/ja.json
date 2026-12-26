@@ -1,5 +1,0 @@
-{
-  "command.hello": "Hello Zig を実行",
-  "manifest.description": "RefMD 用 Hello Zig プラグイン",
-  "manifest.name": "Hello Zig"
-}

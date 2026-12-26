@@ -57,18 +57,12 @@ npm-debug.log
 /sdk/rust/target/
 /sdk/rust/Cargo.lock
 /sdk/ts/runtime/target/
-/examples/plugins/*/dist/
-/examples/plugins/*/target/
-/examples/plugins/*/node_modules/
 /sdk/ts/node_modules/
 /sdk/ts/dist/
 /sdk/zig/.zig-cache/
 /sdk/zig/zig-out/
 /sdk/moonbit/_build/
 /sdk/moonbit/target/
-/examples/plugins/moonbit/_build/
-/examples/plugins/moonbit/target/
-/deploy/refmd.env
 /dist/
 
 # Nix development artifacts.

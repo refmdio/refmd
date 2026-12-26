@@ -15,8 +15,64 @@ server's data loses ciphertext that clients may still hold locally ([Threat Mode
 | Reverse proxy | Terminates TLS 1.3 with hybrid post-quantum key exchange (X25519MLKEM768), which the native clients require, such as nginx with OpenSSL 3.5 or later or Caddy 2.10 or later, and forwards WebSocket upgrades |
 | SMTP relay | Login codes and invitations |
 
-`deploy/compose.yaml` runs the server and PostgreSQL on one host, with
-`deploy/refmd.env.example` as the template of its configuration.
+Run the server and PostgreSQL on one host with Docker Compose (`compose.yaml` + `refmd.env` configured per section 2):
+
+```yaml
+services:
+  migrate:
+    image: ${REFMD_IMAGE:-ghcr.io/refmdio/refmd:latest}
+    env_file: refmd.env
+    environment:
+      DATABASE_URL: ecto://refmd:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres/refmd
+      PHX_SERVER: "false"
+    command: ["/app/bin/refmd", "eval", "Refmd.Release.migrate()"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  refmd:
+    image: ${REFMD_IMAGE:-ghcr.io/refmdio/refmd:latest}
+    env_file: refmd.env
+    environment:
+      DATABASE_URL: ecto://refmd:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres/refmd
+      PHX_SERVER: "true"
+    ports:
+      - "127.0.0.1:${REFMD_PORT:-4000}:4000"
+    volumes:
+      - storage:/var/lib/refmd/storage
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/4000"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:19
+    environment:
+      POSTGRES_USER: refmd
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      POSTGRES_DB: refmd
+    volumes:
+      - postgres:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "refmd"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+
+volumes:
+  storage:
+  postgres:
+```
 
 ## 2. Configuration
 
@@ -101,8 +157,17 @@ Each node names itself by its address, or by `REFMD_NODE_ADDRESS` when it has
 several. When neither `DNS_CLUSTER_QUERY` nor `REFMD_CLUSTER_STRATEGY=postgres`
 is set, Erlang distribution is turned off. Allow
 the Erlang distribution ports, 4369 and the dynamic range, only between the
-nodes. `deploy/compose.cluster.yaml` runs a cluster of nodes on one host as an
-example.
+nodes. To test a multi-node cluster with Docker Compose (`--scale refmd=2`, paired with a load balancer and `REFMD_S3_*` storage), add:
+
+```yaml
+services:
+  refmd:
+    environment:
+      DNS_CLUSTER_QUERY: refmd
+      RELEASE_COOKIE: ${RELEASE_COOKIE:?set RELEASE_COOKIE}
+    ports: !override
+      - "127.0.0.1::4000"
+```
 
 Each workspace and account is served by a process on every node that receives
 its connections. They order their writes through PostgreSQL, so a node can
@@ -173,8 +238,7 @@ path.
 
 ## 9. Public HTTP Surface and Reverse Proxy Hardening
 
-Ready-to-adapt reverse proxy templates live under `deploy/proxy/` (`Caddyfile`,
-`nginx.conf`, and `traefik.yaml`). When publishing RefMD on a public domain:
+When publishing RefMD on a public domain behind a TLS 1.3 post-quantum reverse proxy:
 
 - **Health checks**: `GET /healthz` (liveness, no database query) and
   `GET /readyz` (readiness, `SELECT 1` against PostgreSQL) bypass `HostGuard`
@@ -206,3 +270,95 @@ Ready-to-adapt reverse proxy templates live under `deploy/proxy/` (`Caddyfile`,
   `REFMD_FEDERATION_ENABLED=false`, forward `GET /.well-known/refmd/server`,
   `GET /.well-known/refmd/client`, `GET /_refmd/key/v1/server`, and
   `/_refmd/federation/v1/*` unchanged over HTTPS.
+
+### Caddy (2.10+ / Go 1.24+, automatic `X25519MLKEM768`)
+
+```caddyfile
+refmd.example.com {
+	encode zstd gzip
+	reverse_proxy 127.0.0.1:4000 {
+		header_up Host {host}
+		header_up X-Forwarded-Proto {scheme}
+		flush_interval -1
+	}
+}
+
+# Optional separate publication origin (`REFMD_PUBLICATION_URL`)
+pages.refmd.example.com {
+	encode zstd gzip
+	@published path /p/* /sitemap.xml /robots.txt /favicon.ico
+	handle @published {
+		reverse_proxy 127.0.0.1:4000 {
+			header_up Host {host}
+			header_up X-Forwarded-Proto {scheme}
+		}
+	}
+	handle {
+		respond "Not found" 404
+	}
+}
+```
+
+### Nginx (with OpenSSL 3.5+)
+
+```nginx
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      '';
+}
+
+upstream refmd_upstream {
+    server 127.0.0.1:4000;
+    keepalive 32;
+}
+
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    http2 on;
+    server_name refmd.example.com;
+
+    ssl_certificate     /etc/letsencrypt/live/refmd.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/refmd.example.com/privkey.pem;
+    ssl_protocols       TLSv1.3;
+    ssl_ecdh_curve      X25519MLKEM768:SecP256r1MLKEM768:X25519;
+
+    large_client_header_buffers 4 32k;
+    client_max_body_size 16m;
+
+    location / {
+        proxy_pass http://refmd_upstream; # no trailing slash
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+        proxy_buffering off;
+    }
+}
+```
+
+### Traefik (dynamic file provider, Go 1.24+)
+
+```yaml
+http:
+  routers:
+    refmd-app:
+      rule: "Host(`refmd.example.com`)"
+      entryPoints: [websecure]
+      tls: { certResolver: letsencrypt, options: refmd-tls13 }
+      service: refmd
+  services:
+    refmd:
+      loadBalancer:
+        passHostHeader: true
+        servers:
+          - url: "http://127.0.0.1:4000"
+tls:
+  options:
+    refmd-tls13:
+      minVersion: VersionTLS13
+```

@@ -1,5 +1,0 @@
-{
-  "command.hello": "Hello Go を実行",
-  "manifest.description": "RefMD 用 Hello Go プラグイン",
-  "manifest.name": "Hello Go"
-}

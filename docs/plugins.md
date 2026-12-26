@@ -33,8 +33,8 @@ A plugin is one WebAssembly module, which runs unchanged on every platform:
 - Language-agnostic packing & JSON Schema: authors in any language can use
   `refmd plugin init --lang rust|go|ts|as|zig|c|moonbit`, `refmd plugin pack`,
   `refmd plugin inspect`, and `refmd plugin schema` against
-  `refmd plugin schema` (source: `crates/plugins/assets/manifest.schema.json`). Language-specific SDK setup and build
-  recipes live in `sdk/README.md` and `examples/plugins/README.md`.
+  `refmd plugin schema` (source: `crates/plugins/assets/manifest.schema.json`). Language-specific SDK setup,
+  starter scaffolding (`refmd plugin init`), and build recipes live in `sdk/README.md`.
 - It carries these custom sections:
 
   | Section | Content |
@@ -1277,7 +1277,7 @@ also offer **Check for update** in their card.
 `refmd-sdk` (Rust) provides `manifest!`, `templates!`, `locales!`,
 `style!`, `plugin!`, and typed `host::*` wrappers. SDKs for Go, TypeScript,
 AssemblyScript, Zig, C/C++, and MoonBit live under `sdk/` (see `sdk/README.md`
-and `examples/plugins/README.md`).
+and scaffold starters with `refmd plugin init`).
 
 ## 10. Scope Boundaries
 

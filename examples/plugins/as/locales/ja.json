@@ -1,5 +1,0 @@
-{
-  "command.hello": "Hello AssemblyScript を実行",
-  "manifest.description": "RefMD 用 Hello AssemblyScript プラグイン",
-  "manifest.name": "Hello AssemblyScript"
-}

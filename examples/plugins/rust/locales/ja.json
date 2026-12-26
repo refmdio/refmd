@@ -1,5 +1,0 @@
-{
-  "command.hello": "Hello Rust を実行",
-  "manifest.description": "RefMD 用 Hello Rust プラグイン",
-  "manifest.name": "Hello Rust"
-}

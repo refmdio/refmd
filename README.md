@@ -24,19 +24,13 @@ Pre-built Desktop and CLI binaries are published on [GitHub Releases](https://gi
 
 ## Self-Hosting
 
-RefMD ships as a single container image on GHCR (`ghcr.io/refmdio/refmd`):
+RefMD ships as a single container image on GHCR (`ghcr.io/refmdio/refmd`, `linux/amd64` and `linux/arm64`). Generate `REFMD_OAUTH_SIGNING_JWK` and start with Docker Compose:
 
 ```sh
-cp deploy/refmd.env.example deploy/refmd.env
-# Configure PHX_HOST, 48-byte secrets (SECRET_KEY_BASE, TOKEN_SIGNING_SECRET,
-# REFMD_OAUTH_REFRESH_SECRET), and REFMD_OAUTH_SIGNING_JWK:
-#   docker run --rm ghcr.io/refmdio/refmd:latest /app/bin/refmd eval 'Refmd.Release.gen_oauth_key()'
-
-POSTGRES_PASSWORD="<strong-password>" \
-  docker compose -f deploy/compose.yaml up -d
+docker run --rm ghcr.io/refmdio/refmd:latest /app/bin/refmd eval 'Refmd.Release.gen_oauth_key()'
 ```
 
-For multi-node deployments (Erlang clustering via DNS or PostgreSQL discovery and S3-compatible attachment storage), see [Operating a Server](docs/operations.md) and [`deploy/compose.cluster.yaml`](deploy/compose.cluster.yaml).
+See [Operating a Server](docs/operations.md) for the complete `compose.yaml`, environment configuration, reverse-proxy templates, multi-node Erlang clustering, and S3 attachment storage.
 
 ## Documentation
 
