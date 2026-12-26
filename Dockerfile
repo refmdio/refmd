@@ -74,6 +74,7 @@ COPY sdk/rust sdk/rust
 # the official plugins, which the web client fetches when it needs them
 COPY plugins plugins
 COPY native native
+COPY test/perf/support test/perf/support
 
 COPY priv priv
 COPY lib lib
