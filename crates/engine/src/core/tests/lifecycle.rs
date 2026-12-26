@@ -340,3 +340,39 @@ fn lifecycle_member_removal_key_rotation_and_late_old_key_update_rejection() {
     // Verify Alice's device still has full permissions post-rotation.
     assert_eq!(alice.permissions(ws), Some(Permissions::ALL));
 }
+
+#[test]
+fn offline_trash_then_purge_delivers_tombstone_after_prior_content_updates() {
+    let mut server = LocalServer::default();
+    let (mut alice, _) = person(&mut server);
+    let ws = alice.create_workspace("Offline Purge WS", 10).unwrap();
+    server.sync(&mut alice).unwrap();
+
+    // While offline, create, edit, trash, and permanently purge a document before
+    // any intermediate sync occurs.
+    let doc = alice
+        .create_document(ws, "Ephemeral Note", KIND_MARKDOWN, None, 11)
+        .unwrap();
+    alice
+        .set_document_text(ws, doc, "Draft body before offline purge", 12)
+        .unwrap();
+    alice.trash_document(ws, doc, 13).unwrap();
+    alice.purge_document(ws, doc).unwrap();
+
+    // Every queued outbox item must be admitted cleanly in causal order without
+    // ResourcePurgeTombstoneV2 jumping ahead of UpdateBatchV2 / ResourceTrashEventV2.
+    for item in alice.sendable(Scope::Workspace(ws)).unwrap() {
+        assert!(
+            server.submit(Scope::Workspace(ws), &item.submission),
+            "server rejected offline trash-then-purge outbox item: {:?}",
+            item.submission
+                .objects
+                .iter()
+                .map(|o| o.object_type)
+                .collect::<Vec<_>>()
+        );
+    }
+    server.sync(&mut alice).unwrap();
+    assert!(alice.documents(ws).unwrap().is_empty());
+    assert!(alice.trashed_documents(ws).unwrap().is_empty());
+}

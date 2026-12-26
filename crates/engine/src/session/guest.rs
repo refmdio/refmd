@@ -142,6 +142,7 @@ impl GuestLinkSession {
         }
         match tokio::time::timeout(timeout, self.sync_once()).await {
             Ok(Ok(())) => Ok(()),
+            Ok(Err(err)) if err.starts_with("the server refused the change (") => Err(err),
             Ok(Err(_)) => {
                 // Retry once after renewing the guest token in case it expired.
                 self.register().await?;

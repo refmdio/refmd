@@ -298,3 +298,120 @@ fn a_key_whose_place_another_holder_took_is_dropped() {
     assert_eq!(log.unreadable, 0);
     assert_eq!(reported(&log.items).len(), 1);
 }
+
+#[test]
+fn audit_log_and_rows_cover_roles_links_settings_devices_and_unreadable_entries() {
+    use refmd_protocol::authorization::{Permission, Permissions, ShareLevel};
+
+    let mut server = LocalServer::default();
+    let (mut alice, _) = person(&mut server);
+    let workspace = alice.create_workspace("AuditAll", 2).unwrap();
+    server.sync(&mut alice).unwrap();
+    alice.maintain_audit(workspace, 3).unwrap();
+    server.sync(&mut alice).unwrap();
+
+    let doc = alice
+        .create_document(workspace, "Doc", KIND_MARKDOWN, None, 4)
+        .unwrap();
+    alice
+        .rename_document(workspace, doc, "Doc Renamed", 5)
+        .unwrap();
+    let folder = alice
+        .create_document(workspace, "Folder", crate::document::KIND_FOLDER, None, 6)
+        .unwrap();
+    alice
+        .move_document(workspace, doc, Some(folder), 7)
+        .unwrap();
+    alice.trash_document(workspace, doc, 8).unwrap();
+    alice.restore_document(workspace, doc, 9).unwrap();
+    alice
+        .record_audit(workspace, AuditOperation::Publish, doc, 10)
+        .unwrap();
+    alice
+        .record_audit(workspace, AuditOperation::Withdraw, doc, 11)
+        .unwrap();
+    alice
+        .record_audit(workspace, AuditOperation::RestoreVersion, doc, 12)
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+
+    // Custom role define -> change -> delete.
+    let custom = alice
+        .define_role(
+            workspace,
+            "Auditor",
+            Permissions::of(&[Permission::ViewAudit]),
+            13,
+        )
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+    alice
+        .change_role(
+            workspace,
+            custom,
+            "Senior Auditor",
+            Permissions::of(&[Permission::ViewAudit, Permission::Comment]),
+            14,
+        )
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+    alice.delete_role(workspace, custom, 15).unwrap();
+    server.sync(&mut alice).unwrap();
+
+    // Share link create -> change -> revoke.
+    let link = alice
+        .create_share_link(workspace, doc, ShareLevel::View, None, 16)
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+    alice
+        .change_share_link(workspace, link, Some(999_999), Some(5), 17)
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+    alice.revoke_share_link(workspace, link, 18).unwrap();
+    server.sync(&mut alice).unwrap();
+
+    // Workspace settings + manual key replacement.
+    let mut settings = alice.workspace_settings(workspace).unwrap();
+    settings.name = "AuditAll V2".to_owned();
+    alice
+        .change_workspace_settings(workspace, &settings, 19)
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+    alice
+        .change_members(
+            workspace,
+            Intent::ReplaceKeys {
+                reason: refmd_protocol::authorization::KeyReplacementReason::Manual,
+            },
+            20,
+        )
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+
+    let rows = alice.audit_rows(workspace).unwrap();
+    assert!(rows.permitted);
+    assert_eq!(rows.unreadable, 0);
+    let kinds: Vec<_> = rows.rows.iter().map(|r| r.action).collect();
+    for expected in [
+        refmd_model::AuditKind::CreatedWorkspace,
+        refmd_model::AuditKind::RecordedAuditKey,
+        refmd_model::AuditKind::Created,
+        refmd_model::AuditKind::Renamed,
+        refmd_model::AuditKind::Moved,
+        refmd_model::AuditKind::Trashed,
+        refmd_model::AuditKind::Restored,
+        refmd_model::AuditKind::Published,
+        refmd_model::AuditKind::Withdrew,
+        refmd_model::AuditKind::RestoredVersion,
+        refmd_model::AuditKind::DefinedRole,
+        refmd_model::AuditKind::ChangedRole,
+        refmd_model::AuditKind::DeletedRole,
+        refmd_model::AuditKind::CreatedShareLink,
+        refmd_model::AuditKind::ChangedShareLink,
+        refmd_model::AuditKind::RevokedShareLink,
+        refmd_model::AuditKind::ChangedSettings,
+        refmd_model::AuditKind::ReplacedKeys,
+    ] {
+        assert!(kinds.contains(&expected), "missing audit kind {expected:?}");
+    }
+}

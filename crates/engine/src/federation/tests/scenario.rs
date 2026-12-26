@@ -1878,3 +1878,202 @@ fn upgraded_v1_plus_v2_workspace_also_rebuilds_to_pure_v2() {
         "Hello legacy world!"
     );
 }
+
+#[test]
+fn federated_invites_home_server_and_refusal_boundaries() {
+    let mut server = LocalServer::default();
+    let mut alice = fresh_engine();
+    let mut bob = fresh_engine();
+    let mut carol = fresh_engine();
+
+    // No account yet -> home_server is None, set_home_server fails.
+    assert_eq!(alice.home_server().unwrap(), None);
+    assert!(alice.set_home_server("local.example", 1).is_err());
+
+    let alice_id = alice.create_account(1).unwrap().account;
+    let bob_id = bob.create_account(1).unwrap().account;
+    let carol_id = carol.create_account(1).unwrap().account;
+    server.sync(&mut alice).unwrap();
+    server.sync(&mut bob).unwrap();
+    server.sync(&mut carol).unwrap();
+    sync_account(&mut server, &mut alice, &mut bob);
+    sync_account(&mut server, &mut alice, &mut carol);
+    sync_account(&mut server, &mut bob, &mut alice);
+
+    // Invalid server names rejected; valid canonicalized.
+    for bad in [
+        "",
+        "localhost",
+        "127.0.0.1",
+        "bad..example.com",
+        "ex.com:80",
+    ] {
+        assert!(matches!(
+            alice.set_home_server(bad, 2),
+            Err(Error::Refused("invalid server name"))
+        ));
+    }
+    alice.set_home_server("  Local.Example:8448  ", 2).unwrap();
+    server.sync(&mut alice).unwrap();
+    assert_eq!(
+        alice.home_server().unwrap().as_deref(),
+        Some("local.example:8448")
+    );
+
+    // Pending workspace_auth_ref works before first sync; unknown workspace returns NoWorkspace.
+    assert!(matches!(
+        alice.workspace_auth_ref(Id([0xEE; 16])),
+        Err(Error::NoWorkspace)
+    ));
+    let workspace = alice.create_workspace("Fed Invites", 3).unwrap();
+    assert!(
+        !alice
+            .workspace_auth_ref(workspace)
+            .unwrap()
+            .heads
+            .is_empty()
+    );
+    server.sync(&mut alice).unwrap();
+
+    let editor = alice
+        .roles(workspace)
+        .unwrap()
+        .into_iter()
+        .find(|(_, name, _)| name == "Editor")
+        .unwrap()
+        .0;
+    let bob_log = alice.account_log(&bob_id).unwrap().clone();
+    let carol_log = alice.account_log(&carol_id).unwrap().clone();
+    let auth_ref = alice.workspace_auth_ref(workspace).unwrap();
+
+    // Mismatched invitee_account vs invitee_log -> Refused.
+    assert!(
+        alice
+            .create_federated_invite(FederatedInviteParams {
+                workspace,
+                invitee_account: carol_id,
+                invitee_log: &bob_log,
+                invitee_home_server: None,
+                role: editor,
+                workspace_name_preview: "Fed Invites",
+                authorization: auth_ref.clone(),
+                expires: 1_000_000,
+                created: 10,
+            })
+            .is_err()
+    );
+
+    // Unknown role -> Refused.
+    assert!(
+        alice
+            .create_federated_invite(FederatedInviteParams {
+                workspace,
+                invitee_account: bob_id,
+                invitee_log: &bob_log,
+                invitee_home_server: None,
+                role: Id([0x99; 16]),
+                workspace_name_preview: "",
+                authorization: auth_ref.clone(),
+                expires: 1_000_000,
+                created: 10,
+            })
+            .is_err()
+    );
+
+    // Valid invite with preview vs without preview.
+    let invite_with_preview = alice
+        .create_federated_invite(FederatedInviteParams {
+            workspace,
+            invitee_account: bob_id,
+            invitee_log: &bob_log,
+            invitee_home_server: Some("Remote.Example"),
+            role: editor,
+            workspace_name_preview: "Fed Invites",
+            authorization: auth_ref.clone(),
+            expires: 1_000,
+            created: 10,
+        })
+        .unwrap();
+    assert_eq!(
+        bob.open_federated_invite_preview(&invite_with_preview)
+            .as_deref(),
+        Some("Fed Invites")
+    );
+    // Wrong account cannot decrypt preview.
+    assert_eq!(
+        carol.open_federated_invite_preview(&invite_with_preview),
+        None
+    );
+
+    let invite_no_preview = alice
+        .create_federated_invite(FederatedInviteParams {
+            workspace,
+            invitee_account: bob_id,
+            invitee_log: &bob_log,
+            invitee_home_server: None,
+            role: editor,
+            workspace_name_preview: "",
+            authorization: auth_ref.clone(),
+            expires: 1_000,
+            created: 10,
+        })
+        .unwrap();
+    assert_eq!(bob.open_federated_invite_preview(&invite_no_preview), None);
+
+    // accept_federated_invite_entry refusals: wrong invitee, expired, empty parents, fingerprint mismatch.
+    assert!(
+        carol
+            .accept_federated_invite_entry(
+                &invite_with_preview,
+                auth_ref.heads.clone(),
+                auth_ref.heads.clone(),
+                20
+            )
+            .is_err()
+    );
+    assert!(
+        bob.accept_federated_invite_entry(
+            &invite_with_preview,
+            auth_ref.heads.clone(),
+            auth_ref.heads.clone(),
+            1_001
+        )
+        .is_err()
+    );
+    assert!(
+        bob.accept_federated_invite_entry(&invite_with_preview, vec![], vec![], 20)
+            .is_err()
+    );
+    let mut bad_fp = invite_with_preview.clone();
+    bad_fp.tbs.invitee_fingerprint = Hash([0xFF; 48]);
+    assert!(
+        bob.accept_federated_invite_entry(
+            &bad_fp,
+            auth_ref.heads.clone(),
+            auth_ref.heads.clone(),
+            20
+        )
+        .is_err()
+    );
+
+    // Add Bob as Editor -> Bob lacks ManageMembers so cannot create federated invites.
+    alice.add_member(workspace, &bob_log, editor, 11).unwrap();
+    server.sync(&mut alice).unwrap();
+    server.sync(&mut bob).unwrap();
+    sync_account(&mut server, &mut bob, &mut carol);
+    assert!(
+        bob.create_federated_invite(FederatedInviteParams {
+            workspace,
+            invitee_account: carol_id,
+            invitee_log: &carol_log,
+            invitee_home_server: None,
+            role: editor,
+            workspace_name_preview: "Fed Invites",
+            authorization: bob.workspace_auth_ref(workspace).unwrap(),
+            expires: 1_000,
+            created: 12,
+        })
+        .is_err()
+    );
+    let _ = alice_id;
+}

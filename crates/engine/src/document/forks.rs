@@ -295,10 +295,17 @@ impl Engine {
 
 fn workspace_outbox_tier(item: &crate::outbox::Queued) -> u8 {
     use refmd_protocol::sync::ObjectType;
+    if item.submission.objects.is_empty() {
+        return 0;
+    }
     let mut has_manifest = false;
-    let mut all_content = !item.submission.objects.is_empty();
+    let mut has_purge_tombstone = false;
+    let mut all_content_or_lifecycle = true;
     for object in &item.submission.objects {
         match object.object_type {
+            ObjectType::ResourcePurgeTombstone => {
+                has_purge_tombstone = true;
+            }
             ObjectType::AttachmentManifest | ObjectType::AttachmentManifestV2 => {
                 has_manifest = true;
             }
@@ -307,15 +314,18 @@ fn workspace_outbox_tier(item: &crate::outbox::Queued) -> u8 {
             | ObjectType::Snapshot
             | ObjectType::SnapshotV2
             | ObjectType::CommentEvent
-            | ObjectType::CommentEventV2 => {}
+            | ObjectType::CommentEventV2
+            | ObjectType::ResourceTrashEvent => {}
             _ => {
-                all_content = false;
+                all_content_or_lifecycle = false;
                 break;
             }
         }
     }
-    if !all_content {
+    if !all_content_or_lifecycle {
         0
+    } else if has_purge_tombstone {
+        3
     } else if has_manifest {
         1
     } else {

@@ -773,8 +773,8 @@ fn live_connected_session_shuts_down_socket_immediately_on_token_loader_invalid_
                             break;
                         }
                         if opcode == 0x01
-                            && let Ok(text) = String::from_utf8(payload)
-                            && let Ok(arr) = serde_json::from_str::<Vec<serde_json::Value>>(&text)
+                            && let Ok(text) = std::str::from_utf8(&payload)
+                            && let Ok(arr) = serde_json::from_str::<Vec<serde_json::Value>>(text)
                             && arr.len() == 5
                         {
                             let event = arr[3].as_str().unwrap_or_default();
@@ -973,4 +973,443 @@ fn transient_oauth_token_failures_keep_refresh_token_intact() {
             "mode {mode_name}: refresh token must NOT be deleted on transient error"
         );
     }
+}
+
+fn write_ws_binary_frame(socket: &mut std::net::TcpStream, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let mut frame = vec![0x82];
+    if bytes.len() < 126 {
+        frame.push(bytes.len() as u8);
+    } else if bytes.len() <= u16::MAX as usize {
+        frame.push(126);
+        frame.extend_from_slice(&(bytes.len() as u16).to_be_bytes());
+    } else {
+        frame.push(127);
+        frame.extend_from_slice(&(bytes.len() as u64).to_be_bytes());
+    }
+    frame.extend_from_slice(bytes);
+    socket.write_all(&frame)
+}
+
+fn encode_phx_broadcast_binary(topic: &str, event: &str, payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(3 + topic.len() + event.len() + payload.len());
+    out.push(2); // broadcast
+    out.push(topic.len() as u8);
+    out.push(event.len() as u8);
+    out.extend_from_slice(topic.as_bytes());
+    out.extend_from_slice(event.as_bytes());
+    out.extend_from_slice(payload);
+    out
+}
+
+fn encode_phx_reply_binary(
+    join_ref: &str,
+    msg_ref: &str,
+    topic: &str,
+    status: &str,
+    payload: &[u8],
+) -> Vec<u8> {
+    let mut out = Vec::with_capacity(
+        5 + join_ref.len() + msg_ref.len() + topic.len() + status.len() + payload.len(),
+    );
+    out.push(1); // reply
+    out.push(join_ref.len() as u8);
+    out.push(msg_ref.len() as u8);
+    out.push(topic.len() as u8);
+    out.push(status.len() as u8);
+    out.extend_from_slice(join_ref.as_bytes());
+    out.extend_from_slice(msg_ref.as_bytes());
+    out.extend_from_slice(topic.as_bytes());
+    out.extend_from_slice(status.as_bytes());
+    out.extend_from_slice(payload);
+    out
+}
+
+fn decode_phx_push_binary(bytes: &[u8]) -> Option<(String, String, String, String, Vec<u8>)> {
+    if bytes.len() < 5 || bytes[0] != 0 {
+        return None;
+    }
+    let jr_len = bytes[1] as usize;
+    let r_len = bytes[2] as usize;
+    let t_len = bytes[3] as usize;
+    let e_len = bytes[4] as usize;
+    let mut off = 5;
+    let jr = std::str::from_utf8(bytes.get(off..off + jr_len)?)
+        .ok()?
+        .to_owned();
+    off += jr_len;
+    let r = std::str::from_utf8(bytes.get(off..off + r_len)?)
+        .ok()?
+        .to_owned();
+    off += r_len;
+    let t = std::str::from_utf8(bytes.get(off..off + t_len)?)
+        .ok()?
+        .to_owned();
+    off += t_len;
+    let e = std::str::from_utf8(bytes.get(off..off + e_len)?)
+        .ok()?
+        .to_owned();
+    off += e_len;
+    Some((jr, r, t, e, bytes[off..].to_vec()))
+}
+
+struct GuestMockState {
+    server: crate::testing::LocalServer,
+    link_level: &'static str,
+    link_error: Option<(&'static str, &'static str)>,
+    submit_reject: Option<&'static str>,
+    send_removed: bool,
+    uploaded_chunks: Vec<String>,
+    guest_cert_hash: Option<refmd_protocol::wire::Hash>,
+    workspace: Id,
+    link: Id,
+}
+
+fn spawn_guest_mock_server(state: Arc<Mutex<GuestMockState>>) -> String {
+    use base64ct::{Base64, Base64UrlUnpadded, Encoding as _};
+    use refmd_protocol::keys::GuestCertificate;
+    use refmd_protocol::sync::{AnyObject, ObjectBatch, StoredObject, Submission};
+    use refmd_protocol::wire::{decode, encode};
+    use std::io::Write as _;
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for socket in listener.incoming() {
+            let Ok(mut socket) = socket else { return };
+            let request = read_http_request(&mut socket);
+            if request.is_empty() {
+                continue;
+            }
+            if request.starts_with("GET /guest_socket") {
+                let ws_key = request
+                    .lines()
+                    .find_map(|line| {
+                        let (k, v) = line.split_once(':')?;
+                        k.eq_ignore_ascii_case("sec-websocket-key")
+                            .then(|| v.trim().to_owned())
+                    })
+                    .unwrap();
+                let mut accept_input = ws_key.into_bytes();
+                accept_input.extend_from_slice(b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
+                let accept = Base64::encode_string(&sha1_digest(&accept_input));
+                let handshake = format!(
+                    "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\nSec-WebSocket-Protocol: phoenix\r\n\r\n"
+                );
+                let _ = socket.write_all(handshake.as_bytes());
+                let state = state.clone();
+                std::thread::spawn(move || {
+                    while let Some((opcode, payload)) = read_ws_frame(&mut socket) {
+                        if opcode == 0x08 {
+                            break;
+                        }
+                        if opcode == 0x01
+                            && let Ok(text) = std::str::from_utf8(&payload)
+                            && let Ok(arr) = serde_json::from_str::<Vec<serde_json::Value>>(text)
+                            && arr.len() == 5
+                        {
+                            let event = arr[3].as_str().unwrap_or_default();
+                            let topic = arr[2].as_str().unwrap_or_default();
+                            if event == "phx_join" {
+                                let after = arr[4]["after"].as_u64().unwrap_or(0);
+                                let reply = serde_json::json!([
+                                    arr[0],
+                                    arr[1],
+                                    topic,
+                                    "phx_reply",
+                                    { "status": "ok", "response": {} }
+                                ])
+                                .to_string();
+                                let _ = write_ws_text_frame(&mut socket, &reply);
+                                let (send_removed, batch_bytes) = {
+                                    let st = state.lock().unwrap();
+                                    let cert = st
+                                        .guest_cert_hash
+                                        .unwrap_or(refmd_protocol::wire::Hash::ZERO);
+                                    let batch =
+                                        st.server.guest_batch(st.workspace, st.link, cert, after);
+                                    (st.send_removed, encode(&batch))
+                                };
+                                if send_removed {
+                                    let removed_msg = serde_json::json!([
+                                        arr[0],
+                                        serde_json::Value::Null,
+                                        topic,
+                                        "removed",
+                                        {}
+                                    ])
+                                    .to_string();
+                                    let _ = write_ws_text_frame(&mut socket, &removed_msg);
+                                } else {
+                                    let frame =
+                                        encode_phx_broadcast_binary(topic, "objects", &batch_bytes);
+                                    let _ = write_ws_binary_frame(&mut socket, &frame);
+                                }
+                            } else if event == "heartbeat" {
+                                let reply = serde_json::json!([
+                                    serde_json::Value::Null,
+                                    arr[1],
+                                    "phoenix",
+                                    "phx_reply",
+                                    { "status": "ok", "response": {} }
+                                ])
+                                .to_string();
+                                let _ = write_ws_text_frame(&mut socket, &reply);
+                            }
+                        } else if opcode == 0x02
+                            && let Some((jr, r, topic, event, body)) =
+                                decode_phx_push_binary(&payload)
+                        {
+                            if event == "account_records" && body.len() >= 24 {
+                                let mut id_bytes = [0u8; 16];
+                                id_bytes.copy_from_slice(&body[..16]);
+                                let account = Id(id_bytes);
+                                let records = state.lock().unwrap().server.account_records(account);
+                                let batch = ObjectBatch {
+                                    objects: records
+                                        .into_iter()
+                                        .enumerate()
+                                        .map(|(i, rec)| StoredObject {
+                                            position: i as u64 + 1,
+                                            stored: 1,
+                                            object: AnyObject::AccountRecord(rec).to_object(),
+                                        })
+                                        .collect(),
+                                    caught_up: true,
+                                };
+                                let frame =
+                                    encode_phx_reply_binary(&jr, &r, &topic, "ok", &encode(&batch));
+                                let _ = write_ws_binary_frame(&mut socket, &frame);
+                            } else if event == "submit" {
+                                let reject = state.lock().unwrap().submit_reject;
+                                if let Some(reason) = reject {
+                                    let reply = serde_json::json!([
+                                        jr,
+                                        r,
+                                        topic,
+                                        "phx_reply",
+                                        { "status": "error", "response": { "reason": reason } }
+                                    ])
+                                    .to_string();
+                                    let _ = write_ws_text_frame(&mut socket, &reply);
+                                } else {
+                                    let sub: Submission = decode(&body).unwrap();
+                                    let ok = {
+                                        let mut st = state.lock().unwrap();
+                                        let ws = st.workspace;
+                                        st.server.submit(crate::Scope::Workspace(ws), &sub)
+                                    };
+                                    let reply = if ok {
+                                        serde_json::json!([
+                                            jr,
+                                            r,
+                                            topic,
+                                            "phx_reply",
+                                            { "status": "ok", "response": {} }
+                                        ])
+                                    } else {
+                                        serde_json::json!([
+                                            jr,
+                                            r,
+                                            topic,
+                                            "phx_reply",
+                                            { "status": "error", "response": { "reason": "invalid" } }
+                                        ])
+                                    }
+                                    .to_string();
+                                    let _ = write_ws_text_frame(&mut socket, &reply);
+                                }
+                            }
+                        }
+                    }
+                });
+                continue;
+            }
+
+            let first_line = request.lines().next().unwrap_or_default().to_owned();
+            let body_str = request.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+            let (status, resp_body) = if first_line.starts_with("POST /api/guests/link") {
+                let st = state.lock().unwrap();
+                if let Some((err_status, err_body)) = st.link_error {
+                    (err_status, err_body.to_owned())
+                } else {
+                    (
+                        "200 OK",
+                        format!(r#"{{"level":"{}","expires":null}}"#, st.link_level),
+                    )
+                }
+            } else if first_line.starts_with("POST /api/guests") {
+                let json: serde_json::Value = serde_json::from_str(body_str).unwrap_or_default();
+                if let Some(cert_b64) = json["certificate"].as_str()
+                    && let Ok(cert_bytes) = Base64UrlUnpadded::decode_vec(cert_b64)
+                    && let Ok(cert) = decode::<GuestCertificate>(&cert_bytes)
+                {
+                    let mut st = state.lock().unwrap();
+                    st.guest_cert_hash = Some(refmd_protocol::keys::guest_certificate_hash(&cert));
+                    let ws = st.workspace;
+                    let _ = st.server.submit(
+                        crate::Scope::Workspace(ws),
+                        &Submission {
+                            objects: vec![AnyObject::GuestCertificate(cert).to_object()],
+                        },
+                    );
+                }
+                ("200 OK", r#"{"token":"guest-token-1"}"#.to_owned())
+            } else if first_line.starts_with("PUT /api/guests/workspaces/") {
+                state.lock().unwrap().uploaded_chunks.push(first_line);
+                ("200 OK", "{}".to_owned())
+            } else {
+                ("404 Not Found", r#"{"error":"not_found"}"#.to_owned())
+            };
+            let response = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                resp_body.len()
+            );
+            let _ = socket.write_all(response.as_bytes());
+        }
+    });
+    format!("http://127.0.0.1:{port}")
+}
+
+#[test]
+fn guest_link_session_syncs_edits_uploads_chunks_reopens_and_handles_errors() {
+    use refmd_protocol::authorization::ShareLevel;
+    use refmd_protocol::keys::ShareLinkUrl;
+
+    let mut local_server = crate::testing::LocalServer::default();
+    let (mut alice, _) = crate::testing::person(&mut local_server);
+    let workspace = alice.create_workspace("Shared", 2).unwrap();
+    local_server.sync(&mut alice).unwrap();
+    let doc = alice
+        .create_document(workspace, "Plan", crate::document::KIND_MARKDOWN, None, 3)
+        .unwrap();
+    alice
+        .set_document_text(workspace, doc, "Initial text", 4)
+        .unwrap();
+    local_server.sync(&mut alice).unwrap();
+    let link = alice
+        .create_share_link(workspace, doc, ShareLevel::Edit, None, 5)
+        .unwrap();
+    local_server.sync(&mut alice).unwrap();
+
+    let state = Arc::new(Mutex::new(GuestMockState {
+        server: local_server,
+        link_level: "edit",
+        link_error: None,
+        submit_reject: None,
+        send_removed: false,
+        uploaded_chunks: Vec::new(),
+        guest_cert_hash: None,
+        workspace,
+        link,
+    }));
+    let origin = spawn_guest_mock_server(state.clone());
+    let share_url_str = alice
+        .share_link_url(workspace, link, &origin)
+        .unwrap()
+        .unwrap();
+    let share_url = ShareLinkUrl::parse(&share_url_str).unwrap();
+
+    block_on(async {
+        // 1. Ephemeral in-memory guest session: open, catch up, edit, attach chunk, sync!
+        let mut mem_session = guest::GuestLinkSession::open_in_memory(&share_url)
+            .await
+            .unwrap();
+        assert_eq!(mem_session.origin(), origin);
+        mem_session.sync(Duration::from_secs(5)).await.unwrap();
+        assert_eq!(
+            mem_session.engine().document_text(doc).unwrap(),
+            "Initial text"
+        );
+
+        mem_session
+            .engine_mut()
+            .set_document_text(doc, "Edited by guest", 10)
+            .unwrap();
+        let (_att, _path) = mem_session
+            .engine_mut()
+            .add_named_attachment(doc, "hello.txt", b"guest attachment", 11)
+            .unwrap();
+        mem_session.sync(Duration::from_secs(5)).await.unwrap();
+        assert_eq!(state.lock().unwrap().uploaded_chunks.len(), 1);
+
+        // Alice syncs from the mock server and sees the guest's edit.
+        state.lock().unwrap().server.sync(&mut alice).unwrap();
+        assert_eq!(
+            alice.document_text(workspace, doc).unwrap(),
+            "Edited by guest"
+        );
+
+        // 2. Permanent submit rejection clears the outbox item and surfaces the
+        //    refusal directly without masking it behind a token-renewal retry;
+        //    retryable rejection keeps the item in the outbox and fails.
+        state.lock().unwrap().submit_reject = Some("forbidden");
+        mem_session
+            .engine_mut()
+            .set_document_text(doc, "Rejected edit", 12)
+            .unwrap();
+        let forbidden_err = mem_session.sync(Duration::from_secs(5)).await.unwrap_err();
+        assert!(forbidden_err.contains("forbidden"), "got: {forbidden_err}");
+        assert!(
+            crate::outbox::pending(
+                mem_session.engine().store().connection(),
+                crate::Scope::Workspace(workspace),
+            )
+            .unwrap()
+            .is_empty(),
+            "non-retryable rejection must drop the blocked outbox item"
+        );
+        state.lock().unwrap().submit_reject = Some("rate_limited");
+        mem_session
+            .engine_mut()
+            .set_document_text(doc, "Rate limited edit", 13)
+            .unwrap();
+        let err = mem_session.sync(Duration::from_secs(5)).await.unwrap_err();
+        assert!(err.contains("rate_limited"), "got: {err}");
+        state.lock().unwrap().submit_reject = None;
+        // Now that rate_limited clears, the preserved outbox item flushes cleanly.
+        mem_session.sync(Duration::from_secs(5)).await.unwrap();
+
+        // 3. Persistent open_path: create, reopen, and reject mismatched ShareLinkUrl.
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("guest.db");
+        let db_key = DatabaseKey::generate().unwrap();
+        let mut disk_session = guest::GuestLinkSession::open_path(&db_path, &db_key, &share_url)
+            .await
+            .unwrap();
+        disk_session.sync(Duration::from_secs(5)).await.unwrap();
+        assert_eq!(
+            disk_session.engine().document_text(doc).unwrap(),
+            "Edited by guest"
+        );
+        drop(disk_session);
+
+        // Reopen existing store without re-fetching link_info.
+        let reopened = guest::GuestLinkSession::open_path(&db_path, &db_key, &share_url)
+            .await
+            .unwrap();
+        assert_eq!(
+            reopened.engine().document_text(doc).unwrap(),
+            "Edited by guest"
+        );
+        drop(reopened);
+
+        // Mismatched share link URL fails cleanly.
+        let mut wrong_url = share_url.clone();
+        wrong_url.link = Id([0xEE; 16]);
+        let mismatch = guest::GuestLinkSession::open_path(&db_path, &db_key, &wrong_url).await;
+        assert!(mismatch.is_err());
+
+        // 4. `removed` event on channel reports turned-off link.
+        state.lock().unwrap().send_removed = true;
+        let removed_err = mem_session.sync(Duration::from_secs(5)).await.unwrap_err();
+        assert!(removed_err.contains("turned off"), "got: {removed_err}");
+        state.lock().unwrap().send_removed = false;
+
+        // 5. Link error mapping from POST /api/guests/link.
+        state.lock().unwrap().link_error = Some(("410 Gone", r#"{"error":"expired"}"#));
+        let expired = guest::GuestLinkSession::open_in_memory(&share_url).await;
+        assert!(expired.err().unwrap().contains("expired"));
+    })
+    .unwrap();
 }

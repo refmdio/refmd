@@ -702,3 +702,97 @@ fn guest_search_uses_fts_titles_and_tags() {
     // Empty / whitespace query returns nothing.
     assert!(guest.search("   ").unwrap().is_empty());
 }
+
+#[test]
+fn guest_ingests_v2_snapshots_and_rejects_tampered_or_wrong_workspace_objects() {
+    use refmd_protocol::sync::{ObjectBatch, StoredObject};
+
+    let mut server = LocalServer::default();
+    let mut alice = Engine::open(store()).unwrap();
+    alice.create_account(1).unwrap();
+    server.sync(&mut alice).unwrap();
+    let workspace = alice.create_workspace("SnapTeam", 2).unwrap();
+    server.sync(&mut alice).unwrap();
+    let plan = alice
+        .create_document(workspace, "Plan", KIND_MARKDOWN, None, 3)
+        .unwrap();
+    alice
+        .set_document_text(workspace, plan, "Snapshot body v1", 4)
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+    // Trigger a SnapshotV2 by exceeding the update threshold.
+    for i in 0..105u64 {
+        alice
+            .set_document_text(workspace, plan, &format!("Snapshot body v1 ({i})"), 10 + i)
+            .unwrap();
+    }
+    server.sync(&mut alice).unwrap();
+    alice
+        .write_due_snapshots(std::collections::BTreeSet::from([(workspace, plan)]), 200)
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+
+    let link = alice
+        .create_share_link(workspace, plan, ShareLevel::Edit, None, 201)
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+
+    // Guest catches up and receives the SnapshotV2 during initial replay.
+    let mut guest = join(&mut server, &alice, workspace, link);
+    catch_up(&server, &mut guest);
+    assert_eq!(guest.document_text(plan).unwrap(), "Snapshot body v1 (104)");
+
+    // Live SnapshotV2 after guest already holds the resource key.
+    for i in 0..105u64 {
+        alice
+            .set_document_text(workspace, plan, &format!("Snapshot body v2 ({i})"), 300 + i)
+            .unwrap();
+    }
+    server.sync(&mut alice).unwrap();
+    alice
+        .write_due_snapshots(std::collections::BTreeSet::from([(workspace, plan)]), 500)
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+    catch_up(&server, &mut guest);
+    assert_eq!(guest.document_text(plan).unwrap(), "Snapshot body v2 (104)");
+
+    // Tampered UpdateBatchV2 ciphertext is rejected without corrupting text.
+    let full = server.guest_batch(workspace, link, guest.certificate_hash(), 0);
+    if let Some(mut upd) = full
+        .objects
+        .iter()
+        .find(|s| matches!(s.object.parse(), Ok(AnyObject::UpdateBatchV2(_))))
+        .cloned()
+        && let Ok(AnyObject::UpdateBatchV2(mut batch)) = upd.object.parse()
+    {
+        if let Some(first) = batch.tbs.ciphertext.ciphertext.first_mut() {
+            *first ^= 0xFF;
+        }
+        upd.position = 9999;
+        upd.object = AnyObject::UpdateBatchV2(batch).to_object();
+        guest
+            .ingest(&ObjectBatch {
+                objects: vec![upd],
+                caught_up: true,
+            })
+            .unwrap();
+    }
+    assert_eq!(guest.document_text(plan).unwrap(), "Snapshot body v2 (104)");
+
+    // Wrong workspace authorization entry is rejected before view creation.
+    let wrong_secret = LinkSecret::new(Id([0xEE; 16]), link, [1u8; 32]);
+    let mut wrong_guest =
+        GuestEngine::create(store(), &wrong_secret, ShareLevel::View, None).unwrap();
+    let first_auth = full.objects[0].clone();
+    wrong_guest
+        .ingest(&ObjectBatch {
+            objects: vec![StoredObject {
+                position: 1,
+                stored: 1,
+                object: first_auth.object,
+            }],
+            caught_up: true,
+        })
+        .unwrap();
+    assert!(wrong_guest.view().is_none());
+}

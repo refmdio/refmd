@@ -763,4 +763,97 @@ mod tests {
         };
         assert_eq!(decode::<PresenceState>(&encode(&state)).unwrap(), state);
     }
+
+    #[test]
+    fn presence_name_truncates_utf8_at_128_byte_boundary_and_filters_blanks() {
+        // Exact 128 ASCII bytes kept verbatim; 129th byte truncated.
+        let exact = "a".repeat(PRESENCE_NAME as usize);
+        assert_eq!(presence_name(Some(exact.clone())).len(), 128);
+        let over = "a".repeat(PRESENCE_NAME as usize + 5);
+        assert_eq!(presence_name(Some(over)).len(), 128);
+
+        // Multi-byte UTF-8 ("あ" is 3 bytes): 43 * 3 = 129 -> truncated cleanly to 42 * 3 = 126 bytes.
+        let jp = "あ".repeat(43);
+        let cut = presence_name(Some(jp));
+        assert_eq!(cut.len(), 126);
+        assert!(std::str::from_utf8(&cut).is_ok());
+
+        // Blank and invalid UTF-8 names return None from stated_name.
+        assert_eq!(
+            stated_name(&PresenceState {
+                sent: 0,
+                anchor: vec![],
+                head: vec![],
+                name: b"   ".to_vec(),
+            }),
+            None
+        );
+        assert_eq!(
+            stated_name(&PresenceState {
+                sent: 0,
+                anchor: vec![],
+                head: vec![],
+                name: vec![0xFF, 0xFE],
+            }),
+            None
+        );
+        assert_eq!(
+            stated_name(&PresenceState {
+                sent: 0,
+                anchor: vec![],
+                head: vec![],
+                name: b"Ada".to_vec(),
+            })
+            .as_deref(),
+            Some("Ada")
+        );
+    }
+
+    #[test]
+    fn seal_presence_with_name_override_and_tamper_rejection() {
+        let mut server = LocalServer::default();
+        let (mut alice, _) = crate::testing::person(&mut server);
+        let (mut bob, b) = crate::testing::person(&mut server);
+        crate::testing::learn(&mut alice, &bob);
+        let workspace = alice.create_workspace("Presence", 2).unwrap();
+        server.sync(&mut alice).unwrap();
+        let editor = crate::testing::role(&alice, workspace, "Editor");
+        let bob_log = alice.account_log(&b).unwrap().clone();
+        alice.add_member(workspace, &bob_log, editor, 3).unwrap();
+        let doc = alice
+            .create_document(workspace, "Doc", KIND_MARKDOWN, None, 4)
+            .unwrap();
+        alice.set_document_text(workspace, doc, "Hello", 5).unwrap();
+        server.sync(&mut alice).unwrap();
+        server.sync(&mut bob).unwrap();
+
+        let mut gens = Generations::default();
+        let sealed = alice
+            .seal_presence_with_name(workspace, doc, (0, 5), 99, Some("CLI Bot"), &mut gens)
+            .unwrap();
+        let peer = bob.open_presence(workspace, doc, &sealed).unwrap();
+        assert_eq!(
+            peer.sender,
+            Sender::Member {
+                account: alice.account().unwrap().unwrap(),
+                email: Some("CLI Bot".into()),
+            }
+        );
+
+        // Tampered bytes and unknown workspace are rejected.
+        let mut tampered = sealed.clone();
+        let last = tampered.len() - 1;
+        tampered[last] ^= 0xFF;
+        assert!(bob.open_presence(workspace, doc, &tampered).is_err());
+        assert!(bob.open_presence(Id([0xEE; 16]), doc, &sealed).is_err());
+
+        // PresenceHub local state API: open, update, close, display_name, take_events (once).
+        let hub = PresenceHub::default();
+        hub.set_display_name(Some("  Bot  ".into()));
+        hub.open(workspace, doc);
+        hub.update(workspace, doc, 1, 3);
+        hub.close(workspace, doc);
+        assert!(hub.take_events().is_some());
+        assert!(hub.take_events().is_none());
+    }
 }

@@ -742,6 +742,10 @@ mod unknown_objects {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+mod api_and_wire;
 mod channel_wire_fuzz;
 mod ep_bva;
 mod lifecycle;
+#[cfg(not(target_arch = "wasm32"))]
+mod sync_driver;

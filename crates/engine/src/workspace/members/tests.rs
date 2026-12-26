@@ -646,3 +646,248 @@ fn invited_personal_workspace_exposes_owner_metadata_and_sorts_after_own_persona
     assert!(workspaces[1].owned_by_other);
     assert_eq!(workspaces[1].owner_name.as_deref(), Some("Alice"));
 }
+
+#[rstest::rstest]
+#[case::empty("")]
+#[case::whitespace("   \t\n  ")]
+fn custom_role_rejects_empty_or_whitespace_name(#[case] bad_name: &str) {
+    use refmd_protocol::authorization::{Permission, Permissions};
+
+    let mut server = LocalServer::default();
+    let (mut alice, _) = person(&mut server);
+    let workspace = alice.create_workspace("Roles", 2).unwrap();
+    server.sync(&mut alice).unwrap();
+
+    let perms = Permissions::of(&[Permission::Edit, Permission::Comment]);
+    assert!(matches!(
+        alice.define_role(workspace, bad_name, perms, 3),
+        Err(Error::Refused("empty role name"))
+    ));
+    let editor = role(&alice, workspace, "Editor");
+    assert!(matches!(
+        alice.change_role(workspace, editor, bad_name, perms, 3),
+        Err(Error::Refused("empty role name"))
+    ));
+}
+
+#[test]
+fn custom_role_define_change_assign_delete_and_refusals() {
+    use refmd_protocol::authorization::{Permission, Permissions};
+
+    let mut server = LocalServer::default();
+    let (mut alice, _) = person(&mut server);
+    let (mut bob, b) = person(&mut server);
+    learn(&mut alice, &bob);
+
+    let workspace = alice.create_workspace("Team", 2).unwrap();
+    server.sync(&mut alice).unwrap();
+
+    // Unknown workspace is refused.
+    assert!(matches!(
+        alice.define_role(Id([0xEE; 16]), "Reviewer", Permissions::NONE, 3),
+        Err(Error::Refused(_))
+    ));
+
+    // Define a custom role with trimmed name and specific permissions.
+    let reviewer_perms = Permissions::of(&[Permission::Comment, Permission::Export]);
+    let reviewer = alice
+        .define_role(workspace, "  Reviewer  ", reviewer_perms, 3)
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+
+    let roles = alice.roles(workspace).unwrap();
+    assert!(roles.iter().any(|(id, name, perms)| *id == reviewer
+        && name == "Reviewer"
+        && *perms == reviewer_perms));
+
+    // Assign the custom role to Bob and verify Bob's permissions.
+    let bob_log = alice.account_log(&b).unwrap().clone();
+    alice.add_member(workspace, &bob_log, reviewer, 4).unwrap();
+    server.sync(&mut alice).unwrap();
+    server.sync(&mut bob).unwrap();
+    assert_eq!(bob.permissions(workspace), Some(reviewer_perms));
+
+    // Non-admin (Reviewer) cannot define, change, or delete roles.
+    assert!(matches!(
+        bob.define_role(workspace, "Rogue", Permissions::NONE, 5),
+        Err(Error::Refused(_))
+    ));
+    assert!(matches!(
+        bob.change_role(workspace, reviewer, "Hacked", Permissions::ALL, 5),
+        Err(Error::Refused(_))
+    ));
+    assert!(matches!(
+        bob.delete_role(workspace, reviewer, 5),
+        Err(Error::Refused(_))
+    ));
+
+    // Deleting a role still assigned to a member is refused.
+    assert!(matches!(
+        alice.delete_role(workspace, reviewer, 6),
+        Err(Error::Refused(_))
+    ));
+
+    // Deleting OWNER_ROLE or an unknown role is refused.
+    assert!(matches!(
+        alice.delete_role(workspace, Id::OWNER_ROLE, 6),
+        Err(Error::Refused(_))
+    ));
+    assert!(matches!(
+        alice.delete_role(workspace, Id([0x99; 16]), 6),
+        Err(Error::Refused(_))
+    ));
+
+    // Update the custom role's name and permissions via change_role.
+    let updated_perms =
+        Permissions::of(&[Permission::Edit, Permission::Comment, Permission::Export]);
+    alice
+        .change_role(workspace, reviewer, "Senior Reviewer", updated_perms, 7)
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+    server.sync(&mut bob).unwrap();
+    assert_eq!(bob.permissions(workspace), Some(updated_perms));
+    assert!(
+        alice
+            .roles(workspace)
+            .unwrap()
+            .iter()
+            .any(|(id, name, perms)| {
+                *id == reviewer && name == "Senior Reviewer" && *perms == updated_perms
+            })
+    );
+
+    // Reassign Bob to Viewer, then delete the now-unused custom role.
+    let viewer = role(&alice, workspace, "Viewer");
+    alice
+        .change_members(
+            workspace,
+            Intent::ChangeMemberRole {
+                account: b,
+                role: viewer,
+            },
+            8,
+        )
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+
+    alice.delete_role(workspace, reviewer, 9).unwrap();
+    server.sync(&mut alice).unwrap();
+    assert!(
+        !alice
+            .roles(workspace)
+            .unwrap()
+            .iter()
+            .any(|(id, _, _)| *id == reviewer)
+    );
+}
+
+#[test]
+fn pending_role_raw_rejects_missing_truncated_and_invalid_permission_bits() {
+    let mut server = LocalServer::default();
+    let (mut alice, _) = person(&mut server);
+    let workspace = alice.create_workspace("Team", 2).unwrap();
+    server.sync(&mut alice).unwrap();
+    let bogus_role = Id([0xAB; 16]);
+
+    // Missing entry -> Refused("no role change").
+    assert!(matches!(
+        alice.pending_role_raw(workspace, bogus_role),
+        Err(Error::Refused("no role change"))
+    ));
+
+    let hex = |id: Id| -> String { id.0.iter().map(|b| format!("{b:02x}")).collect() };
+    let key = format!("role.{}.{}", hex(workspace), hex(bogus_role));
+
+    // Truncated (< 3 bytes) -> Refused("no role change").
+    alice
+        .store()
+        .connection()
+        .execute(
+            "INSERT INTO settings (name, value) VALUES (?1, ?2)",
+            rusqlite::params![&key, &[0x00u8, 0x01u8][..]],
+        )
+        .unwrap();
+    assert!(matches!(
+        alice.pending_role_raw(workspace, bogus_role),
+        Err(Error::Refused("no role change"))
+    ));
+
+    // Reserved high bit (0x8000) -> Refused("invalid permissions").
+    alice
+        .store()
+        .connection()
+        .execute(
+            "UPDATE settings SET value = ?1 WHERE name = ?2",
+            rusqlite::params![&[0x80u8, 0x00u8, b'X'][..], &key],
+        )
+        .unwrap();
+    assert!(matches!(
+        alice.pending_role_raw(workspace, bogus_role),
+        Err(Error::Refused("invalid permissions"))
+    ));
+}
+
+#[test]
+fn reread_with_new_key_unlocks_resource_keys_snapshots_and_updates_in_one_pass() {
+    use refmd_protocol::sync::{AnyObject, ObjectBatch};
+
+    let mut server = LocalServer::default();
+    let (mut alice, a) = person(&mut server);
+    let (mut bob, b) = person(&mut server);
+    learn(&mut alice, &bob);
+    learn(&mut bob, &alice);
+
+    let workspace = alice.create_workspace("Delayed Keys", 2).unwrap();
+    server.sync(&mut alice).unwrap();
+    let editor = role(&alice, workspace, "Editor");
+    let bob_log = alice.account_log(&b).unwrap().clone();
+    alice.add_member(workspace, &bob_log, editor, 3).unwrap();
+    let doc = alice
+        .create_document(workspace, "Spec", KIND_MARKDOWN, None, 4)
+        .unwrap();
+    alice
+        .set_document_text(workspace, doc, "First version", 5)
+        .unwrap();
+    alice
+        .set_document_text(workspace, doc, "Second version", 7)
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+
+    // Split workspace objects into everything EXCEPT Bob's WorkspaceKeyDeliveryV2,
+    // and the delivery itself.
+    let full = server.scope_batch(Scope::Workspace(workspace), 0, true);
+    let (deliveries, without_deliveries): (Vec<_>, Vec<_>) =
+        full.objects.into_iter().partition(|s| {
+            matches!(
+                s.object.parse(),
+                Ok(AnyObject::WorkspaceKeyDeliveryV2(ref d))
+                    if d.tbs.context.recipient_account == b
+            )
+        });
+    assert!(!deliveries.is_empty());
+
+    // Bob ingests auth, resource keys, snapshot, and updates BEFORE his key delivery.
+    bob.ingest(
+        Scope::Workspace(workspace),
+        &ObjectBatch {
+            objects: without_deliveries,
+            caught_up: false,
+        },
+    )
+    .unwrap();
+    assert!(bob.document_text(workspace, doc).unwrap().is_empty());
+
+    // Now deliver Bob's WorkspaceKeyDeliveryV2: reread_with_new_key unlocks everything.
+    let changes = bob
+        .ingest(
+            Scope::Workspace(workspace),
+            &ObjectBatch {
+                objects: deliveries,
+                caught_up: true,
+            },
+        )
+        .unwrap();
+    assert!(changes.documents.contains(&(workspace, doc)));
+    assert_eq!(bob.document_text(workspace, doc).unwrap(), "Second version");
+    let _ = a;
+}
