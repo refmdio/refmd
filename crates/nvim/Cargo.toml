@@ -69,6 +69,7 @@ required-features = ["vfs"]
 [dev-dependencies]
 flate2.workspace = true
 proptest.workspace = true
+refmd-nvim = { path = ".", default-features = false, features = ["fuzzing", "vfs"] }
 refmd-perf-support = { path = "../../test/perf/support" }
 rstest.workspace = true
 tar.workspace = true

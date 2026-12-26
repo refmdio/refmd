@@ -41,6 +41,7 @@ sha2 = { workspace = true, optional = true }
 
 [dev-dependencies]
 proptest.workspace = true
+refmd-model = { path = ".", default-features = false, features = ["fuzzing", "zip"] }
 refmd-perf-support = { path = "../../test/perf/support" }
 rstest.workspace = true
 serde_json.workspace = true

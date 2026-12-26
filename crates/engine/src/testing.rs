@@ -87,40 +87,9 @@ pub fn enroll_device(
 
 /// Applies a deterministic byte-level mutation (bit flip, truncation, append,
 /// slice deletion, or overwrite) to `seed` for structure-aware fuzzing.
+#[cfg(test)]
 pub fn mutate_blob(seed: &[u8], op: u8, pos: usize, extra: &[u8]) -> Vec<u8> {
-    let mut out = seed.to_vec();
-    if out.is_empty() {
-        out.extend_from_slice(extra);
-        return out;
-    }
-    let idx = pos % out.len();
-    match op % 5 {
-        0 => {
-            out[idx] ^= 1u8 << ((op >> 3) & 7);
-        }
-        1 => {
-            out.truncate(idx);
-        }
-        2 => {
-            if extra.is_empty() {
-                out.push(0xa5);
-            } else {
-                out.extend_from_slice(extra);
-            }
-        }
-        3 => {
-            let end = (idx + 1 + (extra.len() % 16)).min(out.len());
-            out.drain(idx..end);
-        }
-        _ => {
-            for (offset, &b) in extra.iter().enumerate() {
-                if idx + offset < out.len() {
-                    out[idx + offset] = b;
-                }
-            }
-        }
-    }
-    out
+    refmd_perf_support::mutate_bytes(seed, op, pos, extra)
 }
 
 /// A server held in memory.

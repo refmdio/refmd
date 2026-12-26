@@ -157,31 +157,7 @@ fn encode_varint(mut value: usize, out: &mut Vec<u8>) {
     }
 }
 
-fn mutate_bytes(seed: &[u8], op: u8, pos: usize, extra: &[u8]) -> Vec<u8> {
-    let mut out = seed.to_vec();
-    if out.is_empty() {
-        out.extend_from_slice(extra);
-        return out;
-    }
-    let idx = pos % out.len();
-    match op % 5 {
-        0 => out[idx] ^= 1u8 << ((op >> 3) & 7),
-        1 => out.truncate(idx),
-        2 => out.extend_from_slice(if extra.is_empty() { &[0x42] } else { extra }),
-        3 => {
-            let end = (idx + 1 + (extra.len() % 12)).min(out.len());
-            out.drain(idx..end);
-        }
-        _ => {
-            for (i, &b) in extra.iter().enumerate() {
-                if idx + i < out.len() {
-                    out[idx + i] = b;
-                }
-            }
-        }
-    }
-    out
-}
+use refmd_perf_support::mutate_bytes;
 
 fn valid_sample_pack() -> Vec<u8> {
     let blob = Object::new(Kind::Blob, b"# Title\nLine 1\nLine 2\n".to_vec());

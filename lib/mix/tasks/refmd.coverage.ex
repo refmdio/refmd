@@ -21,7 +21,7 @@ defmodule Mix.Tasks.Refmd.Coverage do
     top: :integer
   ]
 
-  @rust_ignore_regex "(\\.cargo/|/rustc/|/target/|/tests/|/testing\\.rs$|/fuzz\\.rs$|tests\\.rs$|_tests\\.rs$|test/perf/)"
+  @rust_ignore_regex "(\\.cargo/|/rustc/|/target/|tmp/coverage/|/native/|/tests/|/testing\\.rs$|/fuzz\\.rs$|tests\\.rs$|_tests\\.rs$|test/perf/)"
 
   @impl true
   def run(args) do
@@ -141,6 +141,7 @@ defmodule Mix.Tasks.Refmd.Coverage do
 
       env = [
         {"CARGO_TARGET_DIR", cov_dir},
+        {"CARGO_PROFILE_TEST_OPT_LEVEL", "1"},
         {"RUSTFLAGS", "-C instrument-coverage"},
         {"LLVM_PROFILE_FILE", Path.join(cov_dir, "refmd-%p-%m.profraw")}
       ]
@@ -154,7 +155,11 @@ defmodule Mix.Tasks.Refmd.Coverage do
             "--exclude",
             "refmd-app",
             "--exclude",
-            "refmd-perf-support"
+            "refmd-perf-support",
+            "--exclude",
+            "refmd_nif",
+            "--exclude",
+            "refmd_renderer"
           ],
           env: env,
           into: IO.stream(:stdio, :line),
@@ -163,6 +168,19 @@ defmodule Mix.Tasks.Refmd.Coverage do
 
       if status != 0 do
         Mix.raise("Instrumented cargo test failed with exit status #{status}")
+      end
+
+      {_, git_status} =
+        System.cmd(
+          "cargo",
+          ["test", "-p", "refmd-git", "--features", "ssh,tls-http"],
+          env: env,
+          into: IO.stream(:stdio, :line),
+          stderr_to_stdout: true
+        )
+
+      if git_status != 0 do
+        Mix.raise("Instrumented refmd-git transport tests failed with exit status #{git_status}")
       end
 
       profraws = Path.wildcard(Path.join(cov_dir, "*.profraw"))
@@ -181,10 +199,10 @@ defmodule Mix.Tasks.Refmd.Coverage do
       end
     end
 
-    test_bins = discover_instrumented_rust_binaries(Path.join(cov_dir, "debug/deps"))
+    test_bins = discover_instrumented_rust_binaries(Path.join(cov_dir, "debug"))
 
     if test_bins == [] do
-      Mix.raise("No instrumented Rust test binaries found under #{cov_dir}/debug/deps")
+      Mix.raise("No instrumented Rust test binaries found under #{cov_dir}/debug")
     end
 
     [first_bin | rest_bins] = test_bins
@@ -212,15 +230,19 @@ defmodule Mix.Tasks.Refmd.Coverage do
     Mix.shell().info(report)
   end
 
-  defp discover_instrumented_rust_binaries(deps_dir) do
-    deps_dir
-    |> Path.join("*")
-    |> Path.wildcard()
+  defp discover_instrumented_rust_binaries(debug_dir) do
+    candidates =
+      Path.wildcard(Path.join(debug_dir, "deps/*")) ++
+        Path.wildcard(Path.join(debug_dir, "build/*/*/out/*"))
+
+    candidates
+    |> Enum.uniq()
     |> Enum.filter(fn path ->
       base = Path.basename(path)
 
       File.regular?(path) and
         not String.contains?(base, ".") and
+        not String.starts_with?(base, "build-script-") and
         match?({:ok, %{mode: mode}} when Bitwise.band(mode, 0o111) != 0, File.stat(path)) and
         has_llvm_cov_section?(path)
     end)

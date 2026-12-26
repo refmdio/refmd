@@ -104,6 +104,7 @@ required-features = ["ssh"]
 
 [dev-dependencies]
 proptest.workspace = true
+refmd-git = { path = ".", default-features = false, features = ["fuzzing"] }
 refmd-perf-support = { path = "../../test/perf/support" }
 rstest.workspace = true
 

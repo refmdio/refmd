@@ -19,6 +19,7 @@ html = ["dep:comrak", "dep:syntect"]
 
 [dev-dependencies]
 proptest.workspace = true
+refmd-markdown = { path = ".", default-features = false, features = ["fuzzing"] }
 refmd-perf-support = { path = "../../test/perf/support" }
 rstest.workspace = true
 

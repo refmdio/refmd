@@ -53,6 +53,7 @@ required-features = ["plugin-worker"]
 [dev-dependencies]
 proptest.workspace = true
 refmd-perf-support = { path = "../../test/perf/support" }
+refmd-plugins = { path = ".", default-features = false, features = ["fuzzing"] }
 rstest.workspace = true
 wat = "1.264.0"
 
