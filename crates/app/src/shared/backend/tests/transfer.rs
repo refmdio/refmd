@@ -3,74 +3,39 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use futures::stream::LocalBoxStream;
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{
-    AppContext as _, Bounds, SharedString, TestAppContext, WindowBounds, WindowOptions, px, size,
-};
+use gpui_kit::{AppContext as _, Bounds, TestAppContext, WindowBounds, WindowOptions, px, size};
 
 use super::{ExportReport, ImportReport, Transfer, export_message, import_message};
 use crate::shared::workbench::{Hooks, Workbench};
-use crate::shared::{
-    Backend, BackendEvent, DocumentItem, Features, ItemId, Reply, SearchItem, WorkspaceItem,
-};
+use crate::shared::{ItemId, Reply};
+use crate::testing::{TestBackend, delegate_backend, workspace_item};
 
 const WORKSPACE: ItemId = ItemId([1; 16]);
 
-#[derive(Default)]
 struct Fake {
+    inner: Rc<TestBackend>,
     imports: RefCell<Vec<(ItemId, Option<ItemId>)>>,
     exports: RefCell<Vec<(ItemId, Option<ItemId>, String)>>,
+}
+
+impl Default for Fake {
+    fn default() -> Self {
+        let inner = TestBackend::new();
+        inner.add_workspace(workspace_item(WORKSPACE, "Team"));
+        Self {
+            inner,
+            imports: RefCell::default(),
+            exports: RefCell::default(),
+        }
+    }
 }
 
 fn ready<T: 'static>(result: Result<T, String>) -> Reply<T> {
     Box::pin(futures::future::ready(result))
 }
 
-impl Backend for Fake {
-    fn label(&self) -> SharedString {
-        "refmd.example".into()
-    }
-    fn features(&self) -> Features {
-        Features::default()
-    }
-    fn workspaces(&self) -> Reply<Vec<WorkspaceItem>> {
-        ready(Ok(vec![WorkspaceItem {
-            workspace: WORKSPACE,
-            name: Some("Team".into()),
-            pending: false,
-            can_edit: true,
-            personal: true,
-            permissions: refmd_model::Permission::bits_of(&refmd_model::Permission::ALL),
-            owned_by_other: false,
-            owner_name: None,
-        }]))
-    }
-    fn documents(&self, _: ItemId) -> Reply<Vec<DocumentItem>> {
-        ready(Ok(Vec::new()))
-    }
-    fn document_text(&self, _: ItemId, _: ItemId) -> Reply<String> {
-        ready(Ok(String::new()))
-    }
-    fn search(&self, _: String) -> Reply<Vec<SearchItem>> {
-        ready(Ok(Vec::new()))
-    }
-    fn create_workspace(&self, _: String) -> Reply<ItemId> {
-        ready(Err("unused".into()))
-    }
-    fn create_document(&self, _: ItemId, _: String, _: String, _: Option<ItemId>) -> Reply<ItemId> {
-        ready(Err("unused".into()))
-    }
-    fn set_text(&self, _: ItemId, _: ItemId, _: String) -> Reply<()> {
-        ready(Ok(()))
-    }
-    fn rename(&self, _: ItemId, _: ItemId, _: String) -> Reply<()> {
-        ready(Ok(()))
-    }
-    fn take_events(&self) -> Option<LocalBoxStream<'static, BackendEvent>> {
-        None
-    }
-}
+delegate_backend!(Fake, inner);
 
 impl crate::shared::manage::Manage for Fake {}
 

@@ -14,51 +14,9 @@ use refmd_plugins::manifest::Manifest;
 use serde_json::{Value, json};
 
 use super::PluginView;
+use crate::shared::plugins::PluginInfo;
 use crate::shared::plugins::markup::element_by_id;
-use crate::shared::plugins::{PluginHost, PluginInfo, PluginReply};
-
-/// A plugin that records its requests and answers each with the answers
-/// it is given in turn.
-struct Recorder {
-    requests: RefCell<Vec<(String, Value)>>,
-    answers: RefCell<Vec<Value>>,
-    manifest: Manifest,
-}
-
-impl PluginHost for Recorder {
-    fn installed(&self) -> Vec<PluginInfo> {
-        vec![PluginInfo {
-            id: self.manifest.id.clone(),
-            manifest: self.manifest.clone(),
-            enabled: true,
-            personal_enabled: true,
-            workspace_scoped: false,
-            grants: Default::default(),
-        }]
-    }
-
-    fn request(
-        &self,
-        _: &str,
-        method: &str,
-        params: Value,
-        _: Vec<String>,
-        _: &gpui_kit::App,
-    ) -> PluginReply {
-        self.requests.borrow_mut().push((method.to_owned(), params));
-        let mut answers = self.answers.borrow_mut();
-        let answer = if answers.len() > 1 {
-            answers.remove(0)
-        } else {
-            answers.first().cloned().unwrap_or(Value::Null)
-        };
-        Box::pin(async move { Ok::<_, PluginError>(answer) })
-    }
-
-    fn take_wrote(&self) -> bool {
-        false
-    }
-}
+use crate::testing::TestPluginHost;
 
 const TEMPLATES: &[(&str, &str)] = &[
     (
@@ -112,11 +70,8 @@ fn template_views_send_events_and_keep_what_the_user_did(cx: &mut TestAppContext
         gpui_kit::init(cx);
         cx.set_reduce_motion(true);
     });
-    let recorder = Rc::new(Recorder {
-        requests: RefCell::default(),
-        answers: RefCell::new(vec![board("Plan")]),
-        manifest: manifest(),
-    });
+    let recorder = TestPluginHost::with_manifest(manifest());
+    recorder.push_answer(board("Plan"));
     let host: crate::shared::plugins::Host = recorder.clone();
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds {
@@ -165,8 +120,8 @@ fn template_views_send_events_and_keep_what_the_user_did(cx: &mut TestAppContext
         .requests
         .borrow()
         .iter()
-        .filter(|(method, _)| method == "view.event")
-        .map(|(_, params)| params["event"].clone())
+        .filter(|r| r.method == "view.event")
+        .map(|r| r.params["event"].clone())
         .collect();
     let click = events
         .iter()
@@ -209,8 +164,8 @@ fn template_views_send_events_and_keep_what_the_user_did(cx: &mut TestAppContext
         .borrow()
         .iter()
         .rev()
-        .find(|(method, params)| method == "view.event" && params["event"]["type"] == "drop")
-        .map(|(_, params)| params["event"].clone())
+        .find(|r| r.method == "view.event" && r.params["event"]["type"] == "drop")
+        .map(|r| r.params["event"].clone())
         .unwrap();
     assert_eq!(drop["value"], json!({ "drag": "card:plan", "index": 1 }));
 
@@ -276,47 +231,6 @@ fn controls_debounce_rollback_ime_and_style_memo(cx: &mut TestAppContext) {
         cx.set_reduce_motion(true);
     });
 
-    struct ScriptedHost {
-        requests: RefCell<Vec<(String, Value)>>,
-        outcomes: RefCell<Vec<Result<Value, PluginError>>>,
-        manifest: Manifest,
-    }
-
-    impl PluginHost for ScriptedHost {
-        fn installed(&self) -> Vec<PluginInfo> {
-            vec![PluginInfo {
-                id: self.manifest.id.clone(),
-                manifest: self.manifest.clone(),
-                enabled: true,
-                personal_enabled: true,
-                workspace_scoped: false,
-                grants: Default::default(),
-            }]
-        }
-
-        fn request(
-            &self,
-            _: &str,
-            method: &str,
-            params: Value,
-            _: Vec<String>,
-            _: &gpui_kit::App,
-        ) -> PluginReply {
-            self.requests.borrow_mut().push((method.to_owned(), params));
-            let mut outcomes = self.outcomes.borrow_mut();
-            let outcome = if outcomes.len() > 1 {
-                outcomes.remove(0)
-            } else {
-                outcomes.first().cloned().unwrap_or_else(|| Ok(Value::Null))
-            };
-            Box::pin(async move { outcome })
-        }
-
-        fn take_wrote(&self) -> bool {
-            false
-        }
-    }
-
     let mut manifest = Manifest::from_json(
         br#"{"id":"org.example.controls","name":"Controls","version":"1.0.0","publisher":"Example","format":1}"#,
     )
@@ -341,16 +255,12 @@ fn controls_debounce_rollback_ime_and_style_memo(cx: &mut TestAppContext) {
         .unwrap();
 
     let page = |query: &str, flag: bool| json!({ "template": "form", "data": { "query": query, "flag": flag } });
-    let host_impl = Rc::new(ScriptedHost {
-        requests: RefCell::default(),
-        outcomes: RefCell::new(vec![
-            Ok(page("typed", false)),                    // button click
-            Ok(page("abc", false)),                      // debounced input
-            Err(PluginError::failed("simulated error")), // failed click -> rollback
-            Ok(page("recovered", false)),                // retry click -> resends dirty field
-        ]),
-        manifest,
-    });
+    let host_impl = TestPluginHost::with_manifest(manifest);
+    host_impl
+        .push_answer(page("typed", false)) // button click
+        .push_answer(page("abc", false)) // debounced input
+        .push_error(PluginError::failed("simulated error")) // failed click -> rollback
+        .push_answer(page("recovered", false)); // retry click -> resends dirty field
     let host: crate::shared::plugins::Host = host_impl.clone();
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds {
@@ -432,7 +342,7 @@ fn controls_debounce_rollback_ime_and_style_memo(cx: &mut TestAppContext) {
     .unwrap();
     cx.executor().advance_clock(Duration::from_millis(150));
     cx.run_until_parked();
-    let reqs = host_impl.requests.borrow().clone();
+    let reqs = host_impl.method_params();
     assert_eq!(
         reqs.len(),
         1,
@@ -453,7 +363,7 @@ fn controls_debounce_rollback_ime_and_style_memo(cx: &mut TestAppContext) {
     .unwrap();
     cx.executor().advance_clock(Duration::from_millis(120));
     cx.run_until_parked();
-    let reqs = host_impl.requests.borrow().clone();
+    let reqs = host_impl.method_params();
     assert_eq!(reqs.len(), 2, "{reqs:?}");
     assert_eq!(reqs[1].1["event"]["type"], "input");
     assert_eq!(reqs[1].1["event"]["value"], "abc");
@@ -489,7 +399,7 @@ fn controls_debounce_rollback_ime_and_style_memo(cx: &mut TestAppContext) {
         view.update(cx, |v, cx| v.press("go", cx));
     });
     cx.run_until_parked();
-    let reqs = host_impl.requests.borrow().clone();
+    let reqs = host_impl.method_params();
     assert_eq!(reqs.last().unwrap().1["event"]["fields"]["query"], "unsent");
     frame(cx);
 
@@ -561,7 +471,7 @@ fn controls_debounce_rollback_ime_and_style_memo(cx: &mut TestAppContext) {
         });
     });
     cx.run_until_parked();
-    let reqs = host_impl.requests.borrow().clone();
+    let reqs = host_impl.method_params();
     assert_eq!(reqs.last().unwrap().1["event"]["fields"]["flag"], true);
 }
 
@@ -571,43 +481,6 @@ fn max_width_exact_breakpoint_and_pending_reopen_after_error(cx: &mut TestAppCon
         gpui_kit::init(cx);
         cx.set_reduce_motion(true);
     });
-    struct FailThenRecoverHost {
-        calls: RefCell<Vec<String>>,
-        manifest: Manifest,
-    }
-    impl PluginHost for FailThenRecoverHost {
-        fn installed(&self) -> Vec<PluginInfo> {
-            vec![PluginInfo {
-                id: self.manifest.id.clone(),
-                manifest: self.manifest.clone(),
-                enabled: true,
-                personal_enabled: true,
-                workspace_scoped: false,
-                grants: Default::default(),
-            }]
-        }
-        fn request(
-            &self,
-            _: &str,
-            method: &str,
-            _: Value,
-            _: Vec<String>,
-            _: &gpui_kit::App,
-        ) -> PluginReply {
-            self.calls.borrow_mut().push(method.to_owned());
-            let method = method.to_owned();
-            Box::pin(async move {
-                if method == "view.event" {
-                    Err(PluginError::failed("boom"))
-                } else {
-                    Ok(json!({ "template": "main", "data": { "text": "recovered" } }))
-                }
-            })
-        }
-        fn take_wrote(&self) -> bool {
-            false
-        }
-    }
     let mut manifest = Manifest::from_json(
         br#"{"id":"org.example.bp","name":"BP","version":"1.0.0","publisher":"Example","format":1}"#,
     )
@@ -622,9 +495,16 @@ fn max_width_exact_breakpoint_and_pending_reopen_after_error(cx: &mut TestAppCon
             Some(b".box { display: flex } @media (max-width: 600px) { .box { display: none } }"),
         )
         .unwrap();
-    let host_impl = Rc::new(FailThenRecoverHost {
-        calls: RefCell::default(),
-        manifest,
+    let host_impl = TestPluginHost::with_manifest(manifest);
+    host_impl.on_request(|_, method, _, _| {
+        let method = method.to_owned();
+        Box::pin(async move {
+            if method == "view.event" {
+                Err(PluginError::failed("boom"))
+            } else {
+                Ok(json!({ "template": "main", "data": { "text": "recovered" } }))
+            }
+        })
     });
     let host: crate::shared::plugins::Host = host_impl.clone();
     let (handle, view) = crate::shared::open_test_window(Default::default(), cx, |window, cx| {
@@ -683,10 +563,13 @@ fn max_width_exact_breakpoint_and_pending_reopen_after_error(cx: &mut TestAppCon
         );
         assert!(v.text().contains("recovered"), "{}", v.text());
     });
-    assert_eq!(
-        *host_impl.calls.borrow(),
-        vec!["view.event".to_owned(), "view.open".to_owned()]
-    );
+    let calls: Vec<String> = host_impl
+        .requests
+        .borrow()
+        .iter()
+        .map(|r| r.method.clone())
+        .collect();
+    assert_eq!(calls, vec!["view.event".to_owned(), "view.open".to_owned()]);
 }
 
 #[gpui_kit::test]
@@ -697,40 +580,6 @@ fn virtual_list_store_splices_inherits_parent_context_and_scrolls_to_item(
         gpui_kit::init(cx);
         cx.set_reduce_motion(true);
     });
-    use crate::shared::plugins::{PluginHost, PluginInfo, PluginReply};
-    use refmd_plugins::manifest::Manifest;
-    use std::collections::BTreeMap;
-    use std::rc::Rc;
-
-    struct ListHost {
-        manifest: Manifest,
-    }
-    impl PluginHost for ListHost {
-        fn installed(&self) -> Vec<PluginInfo> {
-            vec![PluginInfo {
-                id: "org.example.list".into(),
-                manifest: self.manifest.clone(),
-                enabled: true,
-                personal_enabled: true,
-                workspace_scoped: false,
-                grants: Default::default(),
-            }]
-        }
-        fn request(
-            &self,
-            _: &str,
-            _: &str,
-            _: Value,
-            _: Vec<String>,
-            _: &gpui_kit::App,
-        ) -> PluginReply {
-            Box::pin(async { Ok(json!({})) })
-        }
-        fn take_wrote(&self) -> bool {
-            false
-        }
-    }
-
     let mut manifest = Manifest::from_json(
         br#"{"id":"org.example.list","name":"List","version":"1.0.0","publisher":"Example","format":1}"#,
     )
@@ -753,7 +602,9 @@ fn virtual_list_store_splices_inherits_parent_context_and_scrolls_to_item(
             None,
         )
         .unwrap();
-    let host: crate::shared::plugins::Host = Rc::new(ListHost { manifest });
+    let host_impl = TestPluginHost::with_manifest(manifest);
+    host_impl.push_answer(json!({}));
+    let host: crate::shared::plugins::Host = host_impl;
     let (handle, view) = crate::shared::open_test_window(Default::default(), cx, |window, cx| {
         cx.new(|cx| {
             PluginView::new(
@@ -916,53 +767,7 @@ fn popover_modifiers_title_actions_and_report_store_work(cx: &mut gpui_kit::Test
         gpui_kit::init(cx);
         cx.set_reduce_motion(true);
     });
-    use crate::shared::plugins::{PluginHost, PluginInfo, PluginReply};
     use gpui_kit::Modifiers;
-    use refmd_plugins::manifest::Manifest;
-    use std::cell::RefCell;
-    use std::collections::BTreeMap;
-    use std::rc::Rc;
-
-    struct CaptureHost {
-        events: RefCell<Vec<Value>>,
-        manifest: Manifest,
-    }
-    impl PluginHost for CaptureHost {
-        fn installed(&self) -> Vec<PluginInfo> {
-            vec![PluginInfo {
-                id: "org.example.popovers".into(),
-                manifest: self.manifest.clone(),
-                enabled: true,
-                personal_enabled: true,
-                workspace_scoped: false,
-                grants: Default::default(),
-            }]
-        }
-        fn request(
-            &self,
-            _: &str,
-            method: &str,
-            params: Value,
-            _: Vec<String>,
-            _: &gpui_kit::App,
-        ) -> PluginReply {
-            if method == "view.event" {
-                self.events.borrow_mut().push(params["event"].clone());
-                return Box::pin(async {
-                    Ok(json!({
-                        "template": "main",
-                        "data": {},
-                        "title": "Updated\n\tTitle",
-                        "actions": []
-                    }))
-                });
-            }
-            Box::pin(async { Ok(json!({})) })
-        }
-        fn take_wrote(&self) -> bool {
-            false
-        }
-    }
 
     super::clear_plugin_report("org.example.popovers");
     let mut manifest = Manifest::from_json(
@@ -986,9 +791,19 @@ fn popover_modifiers_title_actions_and_report_store_work(cx: &mut gpui_kit::Test
             Some(b".x { bogus-prop: 1px }"),
         )
         .unwrap();
-    let host_impl = Rc::new(CaptureHost {
-        events: RefCell::default(),
-        manifest,
+    let host_impl = TestPluginHost::with_manifest(manifest);
+    host_impl.on_request(|_, method, _, _| {
+        if method == "view.event" {
+            return Box::pin(async {
+                Ok(json!({
+                    "template": "main",
+                    "data": {},
+                    "title": "Updated\n\tTitle",
+                    "actions": []
+                }))
+            });
+        }
+        Box::pin(async { Ok(json!({})) })
     });
     let host: crate::shared::plugins::Host = host_impl.clone();
     let (handle, view) = crate::shared::open_test_window(Default::default(), cx, |window, cx| {
@@ -1065,7 +880,13 @@ fn popover_modifiers_title_actions_and_report_store_work(cx: &mut gpui_kit::Test
         });
     });
     cx.run_until_parked();
-    let events = host_impl.events.borrow();
+    let events: Vec<Value> = host_impl
+        .requests
+        .borrow()
+        .iter()
+        .filter(|r| r.method == "view.event")
+        .map(|r| r.params["event"].clone())
+        .collect();
     assert_eq!(events.len(), 1);
     assert_eq!(
         events[0]["modifiers"],
@@ -1078,44 +899,35 @@ fn popover_modifiers_title_actions_and_report_store_work(cx: &mut gpui_kit::Test
     );
 }
 
-#[gpui_kit::test]
-fn slides_wikilink_attachment_and_attribution_policies(cx: &mut gpui_kit::TestAppContext) {
-    use crate::shared::plugins::{PluginHost, PluginInfo, PluginReply};
+struct PolicyHolder {
+    slides_preview: gpui_kit::Entity<PluginView>,
+    slides_fullscreen: gpui_kit::Entity<PluginView>,
+    tp_dialog: gpui_kit::Entity<PluginView>,
+    tp_doc: gpui_kit::Entity<PluginView>,
+    tp_fullscreen_doc: gpui_kit::Entity<PluginView>,
+    tp_reader: gpui_kit::Entity<PluginView>,
+    tp_header: gpui_kit::Entity<PluginView>,
+}
+
+impl gpui_kit::Render for PolicyHolder {
+    fn render(
+        &mut self,
+        _: &mut gpui_kit::Window,
+        _: &mut gpui_kit::Context<Self>,
+    ) -> impl gpui_kit::IntoElement {
+        gpui_kit::div()
+    }
+}
+
+fn open_policy_fixture(
+    cx: &mut gpui_kit::TestAppContext,
+) -> (Rc<TestPluginHost>, gpui_kit::Entity<PolicyHolder>) {
     use refmd_plugins::capability::{Capability, Grants};
-    use refmd_plugins::manifest::Manifest;
-    use std::collections::BTreeMap;
-    use std::rc::Rc;
 
     cx.update(|cx| {
         gpui_kit::init(cx);
         cx.set_reduce_motion(true);
     });
-
-    struct PolicyHost {
-        plugins: std::cell::RefCell<Vec<PluginInfo>>,
-        contexts: std::cell::RefCell<Vec<(String, Vec<String>)>>,
-    }
-    impl PluginHost for PolicyHost {
-        fn installed(&self) -> Vec<PluginInfo> {
-            self.plugins.borrow().clone()
-        }
-        fn request(
-            &self,
-            plugin: &str,
-            _: &str,
-            _: Value,
-            documents: Vec<String>,
-            _: &gpui_kit::App,
-        ) -> PluginReply {
-            self.contexts
-                .borrow_mut()
-                .push((plugin.to_owned(), documents));
-            Box::pin(async { Ok(json!({ "template": "main", "data": {} })) })
-        }
-        fn take_wrote(&self) -> bool {
-            false
-        }
-    }
 
     let make_manifest = |json_str: &str| {
         let mut m = Manifest::from_json(json_str.as_bytes()).unwrap();
@@ -1128,70 +940,47 @@ fn slides_wikilink_attachment_and_attribution_policies(cx: &mut gpui_kit::TestAp
         m
     };
 
-    // 1. Official bundled Slides preview plugin (contributes previews, NOT document_types).
     let slides_manifest = make_manifest(
         r#"{"id":"org.refmd.slides","name":"Slides","version":"0.1.0","publisher":"RefMD","format":1,"contributes":{"previews":[{"id":"slides","title":"Slides"}]}}"#,
     );
-    // 2. Third-party plugin WITHOUT `documents:read` and with control + bidi chars in name.
     let tp_no_read = make_manifest(
         "{\"id\":\"org.example.untrusted\",\"name\":\"Evil\\n\\t\u{202E}Spoof\u{2066}\",\"version\":\"1.0.0\",\"publisher\":\"Third\",\"format\":1}",
     );
-    // 3. Third-party plugin WITH `documents:read`.
     let tp_with_read = make_manifest(
         r#"{"id":"org.example.reader","name":"Reader","version":"1.0.0","publisher":"Third","format":1,"capabilities":["documents:read"]}"#,
     );
     let mut read_grants = Grants::default();
     read_grants.0.insert(Capability::ReadDocuments);
 
-    let policy_host = Rc::new(PolicyHost {
-        plugins: std::cell::RefCell::new(vec![
-            PluginInfo {
-                id: "org.refmd.slides".into(),
-                manifest: slides_manifest,
-                enabled: true,
-                personal_enabled: true,
-                workspace_scoped: false,
-                grants: Grants::default(),
-            },
-            PluginInfo {
-                id: "org.example.untrusted".into(),
-                manifest: tp_no_read,
-                enabled: true,
-                personal_enabled: true,
-                workspace_scoped: false,
-                grants: Grants::default(),
-            },
-            PluginInfo {
-                id: "org.example.reader".into(),
-                manifest: tp_with_read,
-                enabled: true,
-                personal_enabled: true,
-                workspace_scoped: false,
-                grants: read_grants,
-            },
-        ]),
-        contexts: std::cell::RefCell::default(),
-    });
+    let policy_host = TestPluginHost::custom();
+    *policy_host.installed.borrow_mut() = vec![
+        PluginInfo {
+            id: "org.refmd.slides".into(),
+            manifest: slides_manifest,
+            enabled: true,
+            personal_enabled: true,
+            workspace_scoped: false,
+            grants: Grants::default(),
+        },
+        PluginInfo {
+            id: "org.example.untrusted".into(),
+            manifest: tp_no_read,
+            enabled: true,
+            personal_enabled: true,
+            workspace_scoped: false,
+            grants: Grants::default(),
+        },
+        PluginInfo {
+            id: "org.example.reader".into(),
+            manifest: tp_with_read,
+            enabled: true,
+            personal_enabled: true,
+            workspace_scoped: false,
+            grants: read_grants,
+        },
+    ];
+    policy_host.push_answer(json!({ "template": "main", "data": {} }));
     let host: crate::shared::plugins::Host = policy_host.clone();
-
-    struct Holder {
-        slides_preview: gpui_kit::Entity<PluginView>,
-        slides_fullscreen: gpui_kit::Entity<PluginView>,
-        tp_dialog: gpui_kit::Entity<PluginView>,
-        tp_doc: gpui_kit::Entity<PluginView>,
-        tp_fullscreen_doc: gpui_kit::Entity<PluginView>,
-        tp_reader: gpui_kit::Entity<PluginView>,
-        tp_header: gpui_kit::Entity<PluginView>,
-    }
-    impl gpui_kit::Render for Holder {
-        fn render(
-            &mut self,
-            _: &mut gpui_kit::Window,
-            _: &mut gpui_kit::Context<Self>,
-        ) -> impl gpui_kit::IntoElement {
-            gpui_kit::div()
-        }
-    }
 
     let (_, views) = crate::shared::open_test_window(Default::default(), cx, |window, cx| {
         let slides_preview = cx.new(|cx| {
@@ -1270,7 +1059,7 @@ fn slides_wikilink_attachment_and_attribution_policies(cx: &mut gpui_kit::TestAp
                 cx,
             )
         });
-        cx.new(|_| Holder {
+        cx.new(|_| PolicyHolder {
             slides_preview,
             slides_fullscreen,
             tp_dialog,
@@ -1282,6 +1071,12 @@ fn slides_wikilink_attachment_and_attribution_policies(cx: &mut gpui_kit::TestAp
     })
     .unwrap();
     cx.run_until_parked();
+    (policy_host, views)
+}
+
+#[gpui_kit::test]
+fn slides_and_third_party_view_capability_policies(cx: &mut gpui_kit::TestAppContext) {
+    let (_policy_host, views) = open_policy_fixture(cx);
 
     cx.read(|cx| {
         let holder = views.read(cx);
@@ -1353,30 +1148,32 @@ fn slides_wikilink_attachment_and_attribution_policies(cx: &mut gpui_kit::TestAp
         assert!(!tp_header.can_open_markdown_external_links());
         assert!(!tp_header.can_render_document_attachments());
         assert!(!tp_header.can_use_document_pickers());
-
-        // C10: Passive `header` view must pass `DATA_ONLY` document context,
-        // never unprefixed `ws.secret`.
-        let header_contexts: Vec<Vec<String>> = policy_host
-            .contexts
-            .borrow()
-            .iter()
-            .filter(|(p, docs)| {
-                p == "org.example.untrusted" && docs.iter().any(|d| d.contains("ws.secret"))
-            })
-            .map(|(_, docs)| docs.clone())
-            .collect();
-        assert!(!header_contexts.is_empty());
-        assert!(
-            header_contexts
-                .iter()
-                .all(|docs| docs.iter().all(|d| d == "data:ws.secret")),
-            "passive header context must prefix document IDs with DATA_ONLY: {header_contexts:?}"
-        );
     });
+}
 
-    // Live grant revocation: revoking `documents:read` must immediately disable
-    // `can_resolve_wikilinks()` without reopening the view.
-    for info in policy_host.plugins.borrow_mut().iter_mut() {
+#[gpui_kit::test]
+fn passive_header_enforces_data_only_and_live_grant_revocation(cx: &mut gpui_kit::TestAppContext) {
+    let (policy_host, views) = open_policy_fixture(cx);
+
+    let header_contexts: Vec<Vec<String>> = policy_host
+        .requests
+        .borrow()
+        .iter()
+        .filter(|r| {
+            r.plugin == "org.example.untrusted"
+                && r.documents.iter().any(|d| d.contains("ws.secret"))
+        })
+        .map(|r| r.documents.clone())
+        .collect();
+    assert!(!header_contexts.is_empty());
+    assert!(
+        header_contexts
+            .iter()
+            .all(|docs| docs.iter().all(|d| d == "data:ws.secret")),
+        "passive header context must prefix document IDs with DATA_ONLY: {header_contexts:?}"
+    );
+
+    for info in policy_host.installed.borrow_mut().iter_mut() {
         if info.id == "org.example.reader" {
             info.grants.0.clear();
         }
@@ -1388,9 +1185,11 @@ fn slides_wikilink_attachment_and_attribution_policies(cx: &mut gpui_kit::TestAp
             "revoking documents:read must immediately disable wikilink resolution"
         );
     });
+}
 
-    // Switching a view's document must clear cached decrypted attachment images
-    // and bump `attachment_generation` so Doc A's images cannot leak into Doc B.
+#[gpui_kit::test]
+fn switching_document_clears_cached_attachment_images(cx: &mut gpui_kit::TestAppContext) {
+    let (_policy_host, views) = open_policy_fixture(cx);
     let tp_doc = cx.read(|cx| views.read(cx).tp_doc.clone());
     let dummy_image = std::sync::Arc::new(gpui_kit::Image::from_bytes(
         gpui_kit::ImageFormat::Png,
@@ -1423,54 +1222,12 @@ fn slides_wikilink_attachment_and_attribution_policies(cx: &mut gpui_kit::TestAp
 fn textarea_wikilink_picker_requests_and_inserts_without_documents_read(
     cx: &mut gpui_kit::TestAppContext,
 ) {
-    use gpui_kit::App;
     use gpui_kit::test::TestWindowExt;
-    use refmd_plugins::capability::Grants;
 
     cx.update(|cx| {
         gpui_kit::init(cx);
         cx.set_reduce_motion(true);
     });
-
-    struct PickerHost {
-        manifest: Manifest,
-        draft: std::cell::RefCell<String>,
-    }
-    impl PluginHost for PickerHost {
-        fn installed(&self) -> Vec<PluginInfo> {
-            vec![PluginInfo {
-                id: "org.example.journalish".into(),
-                manifest: self.manifest.clone(),
-                enabled: true,
-                personal_enabled: true,
-                workspace_scoped: true,
-                grants: Grants::default(),
-            }]
-        }
-        fn request(
-            &self,
-            _: &str,
-            method: &str,
-            params: Value,
-            _: Vec<String>,
-            _: &App,
-        ) -> crate::shared::plugins::PluginReply {
-            if method == "view.event"
-                && params["event"]["target"] == "draft"
-                && let Some(val) = params["event"]["value"].as_str()
-            {
-                *self.draft.borrow_mut() = val.to_owned();
-            }
-            let draft = self.draft.borrow().clone();
-            Box::pin(futures::future::ready(Ok(json!({
-                "template": "main",
-                "data": { "draft": draft }
-            }))))
-        }
-        fn take_wrote(&self) -> bool {
-            false
-        }
-    }
 
     let mut manifest = Manifest::from_json(
         br#"{"id":"org.example.journalish","name":"Journalish","version":"1.0.0","publisher":"Third","format":1}"#,
@@ -1480,9 +1237,21 @@ fn textarea_wikilink_picker_requests_and_inserts_without_documents_read(
         "main".into(),
         r#"<div><textarea id="draft" rows="3" data-suggest="wikilinks">{{ draft }}</textarea><button id="pick-link" data-action="wikilink" data-target="draft">Link</button></div>"#.into(),
     );
-    let picker_host = Rc::new(PickerHost {
-        manifest,
-        draft: std::cell::RefCell::default(),
+    let picker_host = TestPluginHost::with_manifest(manifest);
+    picker_host.installed.borrow_mut()[0].workspace_scoped = true;
+    let draft_state = Rc::new(RefCell::new(String::new()));
+    let draft_for_cb = draft_state.clone();
+    picker_host.on_request_value(move |method, params| {
+        if method == "view.event"
+            && params["event"]["target"] == "draft"
+            && let Some(val) = params["event"]["value"].as_str()
+        {
+            *draft_for_cb.borrow_mut() = val.to_owned();
+        }
+        json!({
+            "template": "main",
+            "data": { "draft": draft_for_cb.borrow().clone() }
+        })
     });
     let host: crate::shared::plugins::Host = picker_host.clone();
 

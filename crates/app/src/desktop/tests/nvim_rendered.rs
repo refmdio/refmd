@@ -12,209 +12,45 @@
 //!   `cw`, `s`), `<C-w>` / `<C-u>`, dot-repeat, Visual modes, Undo/Redo, and
 //!   multi-byte Japanese text.
 
-use std::cell::RefCell;
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
-use futures::stream::LocalBoxStream;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
     AnyWindowHandle, AppContext as _, Bounds, Context, Entity, Focusable as _, IntoElement,
-    Keystroke, ParentElement as _, Render, SharedString, Styled as _, TestAppContext, Window,
-    WindowBounds, WindowOptions, div, px, size,
+    Keystroke, ParentElement as _, Render, Styled as _, TestAppContext, Window, WindowBounds,
+    WindowOptions, div, px, size,
 };
 
 use super::{DesktopNvim, extract_runtime};
-use crate::shared::backend::{Backend, Features, Reply};
 use crate::shared::editor::DocumentEditor;
-use crate::shared::model::{BackendEvent, DocumentItem, ItemId, SearchItem, WorkspaceItem};
+use crate::shared::model::ItemId;
 use crate::shared::nvim::{NvimMode, NvimRuntime};
 use crate::shared::rendered::RenderedEditor;
-use crate::shared::workbench::{Hooks, Workbench};
+use crate::testing::{TestBackend, TestNvimRuntime, document_item, workspace_item};
 
 const WORKSPACE: ItemId = ItemId([20; 16]);
 const DOC_A: ItemId = ItemId([21; 16]);
 
-fn now<T: 'static>(value: T) -> Reply<T> {
-    Box::pin(futures::future::ready(Ok(value)))
-}
-
-struct RenderedTestBackend {
-    texts: RefCell<BTreeMap<ItemId, String>>,
-    titles: RefCell<BTreeMap<ItemId, String>>,
-}
-
-impl RenderedTestBackend {
-    fn new(initial_text: &str) -> Rc<Self> {
-        Rc::new(Self {
-            texts: RefCell::new(BTreeMap::from([(DOC_A, initial_text.to_owned())])),
-            titles: RefCell::new(BTreeMap::from([(DOC_A, "Dual Mode Note".to_owned())])),
-        })
-    }
-}
-
-impl Backend for RenderedTestBackend {
-    fn label(&self) -> SharedString {
-        "rendered-nvim-test".into()
-    }
-
-    fn features(&self) -> Features {
-        Features::default()
-    }
-
-    fn workspaces(&self) -> Reply<Vec<WorkspaceItem>> {
-        now(vec![WorkspaceItem {
-            workspace: WORKSPACE,
-            name: Some("Notes".into()),
-            pending: false,
-            can_edit: true,
-            personal: true,
-            permissions: refmd_model::Permission::bits_of(&refmd_model::Permission::ALL),
-            owned_by_other: false,
-            owner_name: None,
-        }])
-    }
-
-    fn documents(&self, _: ItemId) -> Reply<Vec<DocumentItem>> {
-        let title = self
-            .titles
-            .borrow()
-            .get(&DOC_A)
-            .cloned()
-            .unwrap_or_else(|| "Dual Mode Note".to_owned());
-        now(vec![DocumentItem {
-            resource: DOC_A,
-            title,
-            kind: refmd_model::KIND_MARKDOWN.into(),
-            parent: None,
-            trashed: None,
-        }])
-    }
-
-    fn document_text(&self, _: ItemId, resource: ItemId) -> Reply<String> {
-        now(self
-            .texts
-            .borrow()
-            .get(&resource)
-            .cloned()
-            .unwrap_or_default())
-    }
-
-    fn search(&self, _: String) -> Reply<Vec<SearchItem>> {
-        now(Vec::new())
-    }
-
-    fn create_workspace(&self, _: String) -> Reply<ItemId> {
-        now(WORKSPACE)
-    }
-
-    fn create_document(&self, _: ItemId, _: String, _: String, _: Option<ItemId>) -> Reply<ItemId> {
-        now(DOC_A)
-    }
-
-    fn set_text(&self, _: ItemId, resource: ItemId, text: String) -> Reply<()> {
-        self.texts.borrow_mut().insert(resource, text);
-        now(())
-    }
-
-    fn rename(&self, _: ItemId, resource: ItemId, title: String) -> Reply<()> {
-        self.titles.borrow_mut().insert(resource, title);
-        now(())
-    }
-
-    fn take_events(&self) -> Option<LocalBoxStream<'static, BackendEvent>> {
-        None
-    }
-}
-
-impl crate::shared::manage::Manage for RenderedTestBackend {}
-
-impl crate::shared::comments::Comments for RenderedTestBackend {}
-
-impl Hooks for RenderedTestBackend {
-    type Extra = ();
-
-    fn extra(_: &mut Window, _: &mut Context<Workbench<Self>>) {}
-}
-
-struct TestNvimRuntime {
-    inner: Rc<DesktopNvim>,
-    wakers: RefCell<Vec<UnboundedSender<()>>>,
-}
-
-impl TestNvimRuntime {
-    fn new(inner: Rc<DesktopNvim>) -> Rc<Self> {
-        Rc::new(Self {
-            inner,
-            wakers: RefCell::new(Vec::new()),
-        })
-    }
-
-    fn wake(&self) {
-        self.wakers
-            .borrow_mut()
-            .retain(|tx| tx.unbounded_send(()).is_ok());
-    }
-}
-
-impl NvimRuntime for TestNvimRuntime {
-    fn is_ready(&self) -> bool {
-        self.inner.is_ready()
-    }
-
-    fn send_input(&self, keys: &str) {
-        self.inner.send_input(keys);
-    }
-
-    fn sync_text(&self, text: &str, cursor: Option<(usize, usize)>) {
-        self.inner.sync_text(text, cursor);
-    }
-
-    fn switch_document(&self, doc_key: &str, text: &str, cursor: Option<(usize, usize)>) {
-        self.inner.switch_document(doc_key, text, cursor);
-    }
-
-    fn sync_text_and_input(&self, text: &str, cursor: Option<(usize, usize)>, keys: &str) {
-        <DesktopNvim as NvimRuntime>::sync_text_and_input(self.inner.as_ref(), text, cursor, keys);
-    }
-
-    fn set_cursor(&self, line: usize, col: usize) {
-        self.inner.set_cursor(line, col);
-    }
-
-    fn set_clipboard(&self, text: &str, keys: Option<&str>) {
-        self.inner.set_clipboard(text, keys);
-    }
-
-    fn respond_display_motion(&self, msgid: u64, target: Option<(usize, usize)>) {
-        self.inner.respond_display_motion(msgid, target);
-    }
-
-    fn set_viewport(&self, cols: u64, rows: u64, has_display_lines: bool) {
-        self.inner.set_viewport(cols, rows, has_display_lines);
-    }
-
-    fn drain_events(&self) -> Vec<crate::shared::nvim::NvimEvent> {
-        self.inner.drain_events()
-    }
-
-    fn subscribe_wake(&self) -> UnboundedReceiver<()> {
-        let (tx, rx) = unbounded();
-        let _ = tx.unbounded_send(());
-        self.wakers.borrow_mut().push(tx);
-        rx
-    }
+fn rendered_backend(initial_text: &str) -> Rc<TestBackend> {
+    let backend = TestBackend::new();
+    backend.set_label("rendered-nvim-test");
+    backend.add_workspace(workspace_item(WORKSPACE, "Notes"));
+    backend.add_document(
+        WORKSPACE,
+        document_item(DOC_A, "Dual Mode Note"),
+        initial_text,
+    );
+    backend
 }
 
 /// Root view that holds both `DocumentEditor` and `RenderedEditor` alive at
 /// the same time (exactly like `Workbench`'s `OpenTab`) and switches which one
 /// is rendered.
 struct DualModeView {
-    editor: Entity<DocumentEditor<RenderedTestBackend>>,
-    rendered: Entity<RenderedEditor<RenderedTestBackend>>,
+    editor: Entity<DocumentEditor<TestBackend>>,
+    rendered: Entity<RenderedEditor<TestBackend>>,
     show_source: bool,
 }
 
@@ -234,8 +70,8 @@ struct DualModeHarness {
     runtime: Rc<TestNvimRuntime>,
     window: AnyWindowHandle,
     root: Entity<DualModeView>,
-    editor: Entity<DocumentEditor<RenderedTestBackend>>,
-    rendered: Entity<RenderedEditor<RenderedTestBackend>>,
+    editor: Entity<DocumentEditor<TestBackend>>,
+    rendered: Entity<RenderedEditor<TestBackend>>,
 }
 
 impl DualModeHarness {
@@ -249,7 +85,7 @@ impl DualModeHarness {
         let runtime_dir = tempfile::tempdir().unwrap();
         extract_runtime(&runtime_tar, runtime_dir.path()).unwrap();
         let nvim = Rc::new(DesktopNvim::start(&wasm, runtime_dir.path()).unwrap());
-        let runtime = TestNvimRuntime::new(nvim);
+        let runtime = TestNvimRuntime::wrapping(nvim);
 
         cx.update(|cx| {
             gpui_kit::init(cx);
@@ -257,7 +93,7 @@ impl DualModeHarness {
             crate::bind_keys(cx);
         });
 
-        let backend = RenderedTestBackend::new(initial_text);
+        let backend = rendered_backend(initial_text);
         let backend_for_win = backend.clone();
         let nvim_for_win: Rc<dyn NvimRuntime> = runtime.clone();
         let mut editor_slot = None;
@@ -363,7 +199,7 @@ impl DualModeHarness {
 
     fn wait_until<F>(&self, cx: &mut TestAppContext, timeout: Duration, mut pred: F) -> bool
     where
-        F: FnMut(&DocumentEditor<RenderedTestBackend>, &gpui_kit::App) -> bool,
+        F: FnMut(&DocumentEditor<TestBackend>, &gpui_kit::App) -> bool,
     {
         let deadline = Instant::now() + timeout;
         while Instant::now() < deadline {

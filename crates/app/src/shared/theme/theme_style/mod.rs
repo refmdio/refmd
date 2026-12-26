@@ -48,5 +48,4 @@ use substitute::{Budget, substitute};
 use tokens::COLOR_TOKENS;
 
 #[cfg(test)]
-#[path = "../theme_style_tests.rs"]
 mod tests;

@@ -6,11 +6,11 @@ use super::*;
 #[gpui_kit::test]
 fn rendered_table_inline_cell_editing_and_navigation(cx: &mut TestAppContext) {
     init(cx);
-    let (backend, _) = Memory::new();
-    backend
-        .texts
-        .borrow_mut()
-        .insert(ALPHA, "| A | B |\n| --- | --- |\n| 1 | 2 |".into());
+    let (backend, _) = memory_backend();
+    backend.texts.borrow_mut().insert(
+        (WORKSPACE, ALPHA),
+        "| A | B |\n| --- | --- |\n| 1 | 2 |".into(),
+    );
     let (handle, workbench) = open(cx, &backend);
     act(cx, handle, &workbench, |wb, window, cx| {
         wb.set_open_mode(crate::shared::layout::OpenMode::Rendered, cx);
@@ -152,9 +152,9 @@ fn rendered_table_inline_cell_editing_and_navigation(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn rendered_callouts_math_blocks_and_footnotes(cx: &mut TestAppContext) {
     init(cx);
-    let (backend, _) = Memory::new();
+    let (backend, _) = memory_backend();
     backend.texts.borrow_mut().insert(
-        ALPHA,
+        (WORKSPACE, ALPHA),
         "> [!tip]- Hint\n> Hidden body\n\n$$\nE = mc^2\n$$\n\n[^1]: Note text".into(),
     );
     let (handle, workbench) = open(cx, &backend);
@@ -192,13 +192,13 @@ fn rendered_callouts_math_blocks_and_footnotes(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn rendered_embeds_and_external_images(cx: &mut TestAppContext) {
     init(cx);
-    let (backend, _) = Memory::new();
+    let (backend, _) = memory_backend();
     backend
         .texts
         .borrow_mut()
-        .insert(BETA, "# Beta\n\nEmbedded paragraph".into());
+        .insert((WORKSPACE, BETA), "# Beta\n\nEmbedded paragraph".into());
     backend.texts.borrow_mut().insert(
-        ALPHA,
+        (WORKSPACE, ALPHA),
         "![[Beta]]\n\n![sample|240](https://example.com/pic.png)".into(),
     );
     let (handle, workbench) = open(cx, &backend);
@@ -232,9 +232,9 @@ fn rendered_embeds_and_external_images(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn rendered_folds_headings_and_nested_lists(cx: &mut TestAppContext) {
     init(cx);
-    let (backend, _) = Memory::new();
+    let (backend, _) = memory_backend();
     backend.texts.borrow_mut().insert(
-        ALPHA,
+        (WORKSPACE, ALPHA),
         "# Section 1\nBody under 1\n# Section 2\n- parent\n  - child".into(),
     );
     let (handle, workbench) = open(cx, &backend);
@@ -291,9 +291,9 @@ fn rendered_folds_headings_and_nested_lists(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn inline_tag_pills_render_and_click_into_tag_search(cx: &mut TestAppContext) {
     init(cx);
-    let (backend, _) = Memory::new();
+    let (backend, _) = memory_backend();
     backend.texts.borrow_mut().insert(
-        ALPHA,
+        (WORKSPACE, ALPHA),
         "- タグ：#Tutorial #markdown/guide\n\n#aiueo".to_owned(),
     );
     let (handle, workbench) = open(cx, &backend);
@@ -354,9 +354,9 @@ fn inline_tag_pills_render_and_click_into_tag_search(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn in_document_find_and_replace_steps_replaces_and_undoes(cx: &mut TestAppContext) {
     init(cx);
-    let (backend, _) = Memory::new();
+    let (backend, _) = memory_backend();
     backend.texts.borrow_mut().insert(
-        ALPHA,
+        (WORKSPACE, ALPHA),
         "Alpha first\n\nbeta ALPHA second\n\nalpha third".to_owned(),
     );
     let (handle, workbench) = open(cx, &backend);
@@ -479,9 +479,9 @@ fn in_document_find_and_replace_steps_replaces_and_undoes(cx: &mut TestAppContex
 #[gpui_kit::test]
 fn undo_covers_cross_line_selection_replace_and_multiline_footnotes(cx: &mut TestAppContext) {
     init(cx);
-    let (backend, _) = Memory::new();
+    let (backend, _) = memory_backend();
     backend.texts.borrow_mut().insert(
-        ALPHA,
+        (WORKSPACE, ALPHA),
         "Body[^1]\n\n[^1]: First line\n  Second line".to_owned(),
     );
     let (handle, workbench) = open(cx, &backend);
@@ -559,9 +559,9 @@ fn inline_tag_and_plugin_completion_triggers_respect_boundaries() {
 #[gpui_kit::test]
 fn code_block_copy_button_copies_body_without_entering_edit_mode(cx: &mut TestAppContext) {
     init(cx);
-    let (backend, _) = Memory::new();
+    let (backend, _) = memory_backend();
     backend.texts.borrow_mut().insert(
-        ALPHA,
+        (WORKSPACE, ALPHA),
         "Intro\n\n```rust\nfn main() {\n    println!(\"hi\");\n}\n```".to_owned(),
     );
     let (handle, workbench) = open(cx, &backend);
@@ -616,9 +616,9 @@ fn shift_click_drag_and_preview_selection_work_accurately(cx: &mut TestAppContex
     };
 
     init(cx);
-    let (backend, _) = Memory::new();
+    let (backend, _) = memory_backend();
     backend.texts.borrow_mut().insert(
-        ALPHA,
+        (WORKSPACE, ALPHA),
         "First line here\nSecond line here\n```rust\nlet x = 1;\n```".to_owned(),
     );
     let (handle, workbench) = open(cx, &backend);

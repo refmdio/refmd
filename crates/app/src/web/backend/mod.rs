@@ -574,6 +574,7 @@ impl crate::shared::preview::AttachedImages for WebImages {
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
-mod fork_tests;
+#[path = "tests/forks.rs"]
+mod forks;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;

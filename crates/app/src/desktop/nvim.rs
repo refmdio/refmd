@@ -248,13 +248,13 @@ impl crate::shared::nvim::NvimRuntime for DesktopNvim {
 }
 
 #[cfg(test)]
-#[path = "tests/nvim_tests.rs"]
+#[path = "tests/nvim.rs"]
 mod tests;
 
 #[cfg(test)]
-#[path = "tests/nvim_editor_tests.rs"]
+#[path = "tests/nvim_editor.rs"]
 mod editor_tests;
 
 #[cfg(test)]
-#[path = "tests/nvim_rendered_tests.rs"]
+#[path = "tests/nvim_rendered.rs"]
 mod rendered_tests;

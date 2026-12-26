@@ -1089,34 +1089,12 @@ fn plugins_render_the_blocks_of_their_languages() {
     use crate::shared::Backend as _;
     use crate::shared::workbench::Hooks as _;
 
-    struct NoPlugins;
-    impl crate::shared::plugins::PluginHost for NoPlugins {
-        fn installed(&self) -> Vec<crate::shared::plugins::PluginInfo> {
-            Vec::new()
-        }
-        fn request(
-            &self,
-            _: &str,
-            _: &str,
-            _: serde_json::Value,
-            _: Vec<String>,
-            _: &gpui_kit::App,
-        ) -> crate::shared::plugins::PluginReply {
-            Box::pin(futures::future::ready(Err(
-                refmd_plugins::PluginError::failed("no plugins"),
-            )))
-        }
-        fn take_wrote(&self) -> bool {
-            false
-        }
-    }
-
     let worker = Rc::new(Memory(RefCell::default()));
     let backend = WebBackend::new(worker, "https://refmd.example", Status::Online);
     assert!(backend.plugin_host().is_none());
     assert!(!WebBackend::<Memory>::renders_block("```mermaid\ngraph TD"));
     backend.set_plugins(
-        Rc::new(NoPlugins),
+        crate::testing::TestPluginHost::empty(),
         std::sync::Arc::new(crate::shared::preview::NoRenderer),
         vec!["mermaid".to_owned()],
     );
@@ -1188,12 +1166,7 @@ fn the_plugins_sheet_and_renderers_follow_the_client() {
     use crate::shared::plugins::panel::PluginAdmin;
     use crate::shared::workbench::Hooks as _;
 
-    struct NoStore;
-    impl crate::shared::plugins::manager::PluginStore for NoStore {
-        fn write(&self, _: &str, _: Option<&[u8]>) {}
-        fn delete_secrets(&self, _: &str) {}
-        fn stop(&self, _: &str) {}
-    }
+    use crate::testing::NoopPluginStore as NoStore;
     struct Admin(Registry);
     impl PluginAdmin for Admin {
         fn registry(&self) -> &Registry {
@@ -2161,78 +2134,27 @@ fn account_messages_syncs_appearance_open_mode_keymap_language_and_nvim_live(
 
 #[gpui_kit::test]
 fn deferred_plugin_state_hides_grants_prompt_until_restored(cx: &mut gpui_kit::TestAppContext) {
-    use crate::shared::plugins::manager::{Official, PluginStore, Record, Registry};
-    use crate::shared::plugins::{PluginHost, PluginInfo, PluginReply};
-    use crate::shared::preview::{BlockRenderer, Rendered};
+    use crate::shared::plugins::manager::{Official, Record, Registry};
+    use crate::shared::preview::NoRenderer;
     use crate::shared::workbench::Workbench;
+    use crate::testing::{NoopPluginStore as NoStore, TestPluginHost};
     use refmd_plugins::capability::{Capability, Grants};
     use refmd_plugins::manifest::Manifest;
     use std::collections::HashMap;
     use std::sync::Arc;
 
-    struct NoStore;
-    impl PluginStore for NoStore {
-        fn write(&self, _: &str, _: Option<&[u8]>) {}
-        fn delete_secrets(&self, _: &str) {}
-        fn stop(&self, _: &str) {}
-    }
-
-    struct NoRenderer;
-    impl BlockRenderer for NoRenderer {
-        fn renders(&self, _: &str) -> bool {
-            false
-        }
-        fn get(&self, _: &str, _: &str, _: &str) -> Rendered {
-            Rendered::Failed("unused".into())
-        }
-        fn generation(&self) -> u64 {
-            0
-        }
-        fn busy(&self) -> bool {
-            false
-        }
-    }
-
-    struct DeferredHost(Registry);
-    impl PluginHost for DeferredHost {
-        fn installed(&self) -> Vec<PluginInfo> {
-            self.0.infos()
-        }
-        fn is_loaded(&self) -> bool {
-            self.0.is_loaded()
-        }
-        fn request(
-            &self,
-            _: &str,
-            _: &str,
-            _: serde_json::Value,
-            _: Vec<String>,
-            _: &gpui_kit::App,
-        ) -> PluginReply {
-            Box::pin(futures::future::ready(Err(
-                refmd_plugins::PluginError::failed("unused"),
-            )))
-        }
-        fn take_wrote(&self) -> bool {
-            false
-        }
-        fn set_active_workspace(
-            &self,
-            workspace: Option<String>,
-            plugins: std::collections::BTreeMap<String, bool>,
-            _: bool,
-        ) {
-            self.0.set_active_workspace(workspace, plugins);
-        }
-        fn grant_capabilities(
-            &self,
-            plugin: &str,
-            workspace: Option<&str>,
-            capabilities: &[Capability],
-        ) -> Result<(), String> {
-            self.0.grant_capabilities(plugin, workspace, capabilities)
-        }
-    }
+    let deferred_host = |registry: Rc<Registry>| -> Rc<TestPluginHost> {
+        let host = TestPluginHost::empty();
+        let r_installed = Rc::clone(&registry);
+        host.on_installed(move || r_installed.infos());
+        let r_loaded = Rc::clone(&registry);
+        host.on_is_loaded(move || r_loaded.is_loaded());
+        let r_ws = Rc::clone(&registry);
+        host.on_active_workspace(move |ws, plugins, _| r_ws.set_active_workspace(ws, plugins));
+        let r_grant = registry;
+        host.on_grant(move |plugin, ws, caps| r_grant.grant_capabilities(plugin, ws, caps));
+        host
+    };
 
     cx.update(|cx| {
         gpui_kit::init(cx);
@@ -2310,7 +2232,7 @@ fn deferred_plugin_state_hides_grants_prompt_until_restored(cx: &mut gpui_kit::T
         }"#,
     )
     .unwrap();
-    let host = Rc::new(DeferredHost(Registry::load_deferred(
+    let registry = Rc::new(Registry::load_deferred(
         Box::new(NoStore),
         vec![
             Official {
@@ -2338,7 +2260,8 @@ fn deferred_plugin_state_hides_grants_prompt_until_restored(cx: &mut gpui_kit::T
                 enabled: false,
             },
         ],
-    )));
+    ));
+    let host = deferred_host(Rc::clone(&registry));
     backend.set_plugins(host.clone(), Arc::new(NoRenderer), Vec::new());
 
     let (handle, workbench) = {
@@ -2371,7 +2294,7 @@ fn deferred_plugin_state_hides_grants_prompt_until_restored(cx: &mut gpui_kit::T
         ws_id,
         Grants([Capability::ReadDocuments, Capability::WriteDocuments].into()),
     );
-    host.0.restore(
+    registry.restore(
         HashMap::from([("org.refmd.bases".to_owned(), bases_record)]),
         |_| None,
     );

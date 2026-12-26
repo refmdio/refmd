@@ -1183,5 +1183,5 @@ fn text_preview(
 }
 
 #[cfg(test)]
-#[path = "attachments_tests.rs"]
+#[path = "tests/attachments.rs"]
 mod tests;

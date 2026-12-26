@@ -24,9 +24,7 @@ pub mod text;
 pub mod text_input;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
-mod editing_tests;
-#[cfg(all(test, not(target_arch = "wasm32")))]
-mod parser_fuzz_tests;
+mod tests;
 
 mod attachments;
 mod marks;

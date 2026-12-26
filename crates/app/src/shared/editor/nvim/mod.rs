@@ -1421,4 +1421,24 @@ mod tests {
             vec![0..3, 14..17, 22..25]
         );
     }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(64))]
+
+        #[test]
+        fn nvim_msgpack_decoders_never_panic(
+            bytes in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..512),
+        ) {
+            use super::msgpack::{decode_nvim_rpc_one, decode_one, skip_one};
+            if let Ok(Some((_, consumed))) = decode_one(&bytes) {
+                proptest::prop_assert!(consumed > 0 && consumed <= bytes.len());
+            }
+            if let Ok(Some(consumed)) = skip_one(&bytes) {
+                proptest::prop_assert!(consumed > 0 && consumed <= bytes.len());
+            }
+            if let Ok(Some((_, consumed))) = decode_nvim_rpc_one(&bytes) {
+                proptest::prop_assert!(consumed > 0 && consumed <= bytes.len());
+            }
+        }
+    }
 }

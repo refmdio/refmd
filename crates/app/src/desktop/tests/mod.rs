@@ -37,16 +37,16 @@ pub(super) fn window_options() -> WindowOptions {
     }
 }
 
-mod accessibility_tests;
+mod accessibility;
 mod attachments_and_preview;
 mod auth_and_enrollment;
 mod comments;
-mod conformance_tests;
+mod conformance;
 mod documents_and_tree;
-mod fork_tests;
-mod offline_tests;
+mod forks;
+mod offline;
 mod plugins;
-mod sharing_tests;
+mod sharing;
 mod ui_and_tabs;
 mod workspace_and_members;
 

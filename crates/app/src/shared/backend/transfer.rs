@@ -1298,5 +1298,5 @@ pub fn export_message(report: &ExportReport) -> String {
 }
 
 #[cfg(test)]
-#[path = "transfer_tests.rs"]
+#[path = "tests/transfer.rs"]
 mod tests;

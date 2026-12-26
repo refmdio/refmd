@@ -855,4 +855,113 @@ mod tests {
             .unwrap();
         assert_eq!(out, "row-val|3|ja|dark|from-parent");
     }
+
+    #[rstest::rstest]
+    #[case::below_cap(crate::shared::plugins::template::MAX_OUTPUT - 1, true)]
+    #[case::at_cap(crate::shared::plugins::template::MAX_OUTPUT, true)]
+    #[case::above_cap(crate::shared::plugins::template::MAX_OUTPUT + 1, false)]
+    fn bounded_writer_enforces_exact_output_cap(#[case] len: usize, #[case] should_succeed: bool) {
+        use std::io::Write as _;
+        let mut writer = super::BoundedWriter::new(super::MAX_OUTPUT);
+        let chunk = vec![b'a'; 64 * 1024];
+        let mut remaining = len;
+        let mut last = Ok(0usize);
+        while remaining > 0 {
+            let take = remaining.min(chunk.len());
+            last = writer.write(&chunk[..take]);
+            if last.is_err() {
+                break;
+            }
+            remaining -= take;
+        }
+        assert_eq!(last.is_ok(), should_succeed);
+        assert_eq!(writer.exceeded, !should_succeed);
+    }
+
+    #[test]
+    fn tight_for_loop_exhausts_fuel_and_recursion_hits_depth_cap() {
+        let sources: BTreeMap<String, String> = [
+            (
+                "fuel".to_owned(),
+                "{% for i in range(1000) %}{% for j in range(1000) %}.{% endfor %}{% endfor %}"
+                    .to_owned(),
+            ),
+            (
+                "recurse".to_owned(),
+                "{% macro r(n) %}{% if n > 0 %}{{ r(n - 1) }}{% else %}ok{% endif %}{% endmacro %}{{ r(depth) }}"
+                    .to_owned(),
+            ),
+            (
+                "self_include".to_owned(),
+                "{% include 'self_include' %}".to_owned(),
+            ),
+        ]
+        .into_iter()
+        .collect();
+        let templates = Templates::new(&sources, &Messages::new());
+        assert!(
+            templates
+                .fill("fuel", &json!({}), "en", &json!(null))
+                .is_err()
+        );
+        assert_eq!(
+            templates
+                .fill("recurse", &json!({ "depth": 2 }), "en", &json!(null))
+                .unwrap(),
+            "ok"
+        );
+        assert!(
+            templates
+                .fill(
+                    "recurse",
+                    &json!({ "depth": super::DEPTH + 4 }),
+                    "en",
+                    &json!(null)
+                )
+                .is_err()
+        );
+        assert!(
+            templates
+                .fill("self_include", &json!({}), "en", &json!(null))
+                .is_err()
+        );
+    }
+
+    #[rstest::rstest]
+    #[case::script_tag("<script>alert(1)</script>")]
+    #[case::attr_breakout("\" onclick=\"alert(1)")]
+    #[case::single_quote_event("' onerror='alert(1)")]
+    #[case::html_comment("<!-- <img src=x onerror=alert(1)> -->")]
+    fn untrusted_variables_are_html_auto_escaped(#[case] payload: &str) {
+        let sources: BTreeMap<String, String> = [(
+            "card".to_owned(),
+            r#"<div title="{{ v }}">{{ v }}</div>"#.to_owned(),
+        )]
+        .into_iter()
+        .collect();
+        let templates = Templates::new(&sources, &Messages::new());
+        let html = templates
+            .fill("card", &json!({ "v": payload }), "en", &json!(null))
+            .unwrap();
+        assert!(!html.contains("<script"), "raw script leaked: {html}");
+        assert!(!html.contains("\" onclick=\""), "raw attr leaked: {html}");
+        assert!(!html.contains("' onerror='"), "raw event leaked: {html}");
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(48))]
+
+        #[test]
+        fn arbitrary_multiline_values_are_escaped_without_panic(
+            val in "(?s).{0,256}",
+        ) {
+            let sources: BTreeMap<String, String> =
+                [("t".to_owned(), "<p>{{ v }}</p>".to_owned())].into_iter().collect();
+            let templates = Templates::new(&sources, &Messages::new());
+            let html = templates.fill("t", &json!({ "v": val }), "en", &json!(null)).unwrap();
+            let inner = &html[3..html.len() - 4];
+            proptest::prop_assert!(!inner.contains('<'));
+            proptest::prop_assert!(!inner.contains('>'));
+        }
+    }
 }

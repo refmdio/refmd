@@ -3,7 +3,7 @@ use super::*;
 #[gpui_kit::test]
 fn rendered_editing_edits_blocks_as_markdown(cx: &mut TestAppContext) {
     init(cx);
-    let (backend, senders) = Memory::new();
+    let (backend, senders) = memory_backend();
     let (handle, workbench) = open(cx, &backend);
     // A document opens in rendered editing, as the settings say.
     act(cx, handle, &workbench, |wb, window, cx| {
@@ -34,7 +34,7 @@ fn rendered_editing_edits_blocks_as_markdown(cx: &mut TestAppContext) {
     cx.executor().advance_clock(Duration::from_secs(1));
     cx.run_until_parked();
     assert_eq!(
-        backend.text(ALPHA),
+        backend.text_by_resource(ALPHA),
         "# Alpha\n\nFirst paragraph more\n\n- one\n- two"
     );
 
@@ -60,7 +60,7 @@ fn rendered_editing_edits_blocks_as_markdown(cx: &mut TestAppContext) {
     })
     .unwrap();
     backend.texts.borrow_mut().insert(
-        ALPHA,
+        (WORKSPACE, ALPHA),
         "# Alpha\n\nFirst paragraph more\n\n- one\n- two\n- three".into(),
     );
     senders
@@ -88,7 +88,7 @@ fn rendered_editing_edits_blocks_as_markdown(cx: &mut TestAppContext) {
     cx.executor().advance_clock(Duration::from_secs(1));
     cx.run_until_parked();
     assert_eq!(
-        backend.text(ALPHA),
+        backend.text_by_resource(ALPHA),
         "# Alphaか\n\nFirst paragraph more\n\n- one\n- two\n- three"
     );
     cx.read(|cx| assert_eq!(rendered.read(cx).units().len(), 7));
@@ -121,7 +121,7 @@ fn rendered_editing_edits_blocks_as_markdown(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn rendered_live_preview_splits_merges_navigates_and_formats(cx: &mut TestAppContext) {
     init(cx);
-    let (backend, _) = Memory::new();
+    let (backend, _) = memory_backend();
     let (handle, workbench) = open(cx, &backend);
     act(cx, handle, &workbench, |wb, window, cx| {
         wb.set_open_mode(crate::shared::layout::OpenMode::Rendered, cx);
@@ -241,55 +241,11 @@ fn rendered_live_preview_splits_merges_navigates_and_formats(cx: &mut TestAppCon
 #[gpui_kit::test]
 fn rendered_editing_works_with_neovim_modes_and_motions(cx: &mut TestAppContext) {
     use gpui_kit::Focusable as _;
-    use std::cell::RefCell;
-
-    struct MockNvim {
-        sent: RefCell<Vec<String>>,
-        events: RefCell<Vec<crate::shared::nvim::NvimEvent>>,
-        wakers: RefCell<Vec<futures::channel::mpsc::UnboundedSender<()>>>,
-    }
-    impl MockNvim {
-        fn new() -> Rc<Self> {
-            Rc::new(Self {
-                sent: RefCell::new(Vec::new()),
-                events: RefCell::new(vec![crate::shared::nvim::NvimEvent::Ready]),
-                wakers: RefCell::new(Vec::new()),
-            })
-        }
-        fn push(&self, ev: crate::shared::nvim::NvimEvent) {
-            self.events.borrow_mut().push(ev);
-            for w in self.wakers.borrow().iter() {
-                let _ = w.unbounded_send(());
-            }
-        }
-    }
-    impl crate::shared::nvim::NvimRuntime for MockNvim {
-        fn is_ready(&self) -> bool {
-            true
-        }
-        fn send_input(&self, keys: &str) {
-            self.sent.borrow_mut().push(keys.to_owned());
-        }
-        fn sync_text(&self, _text: &str, _cursor: Option<(usize, usize)>) {}
-        fn set_cursor(&self, _line: usize, _col: usize) {}
-        fn set_clipboard(&self, _text: &str, _keys: Option<&str>) {}
-        fn drain_events(&self) -> Vec<crate::shared::nvim::NvimEvent> {
-            self.events.borrow_mut().drain(..).collect()
-        }
-        fn subscribe_wake(&self) -> futures::channel::mpsc::UnboundedReceiver<()> {
-            let (tx, rx) = futures::channel::mpsc::unbounded();
-            if !self.events.borrow().is_empty() {
-                let _ = tx.unbounded_send(());
-            }
-            self.wakers.borrow_mut().push(tx);
-            rx
-        }
-    }
 
     init(cx);
-    let (backend, _) = Memory::new();
+    let (backend, _) = memory_backend();
     let (handle, workbench) = open(cx, &backend);
-    let mock = MockNvim::new();
+    let mock = crate::testing::TestNvimRuntime::mock();
     let mock_rt: Rc<dyn crate::shared::nvim::NvimRuntime> = mock.clone();
     act(cx, handle, &workbench, |wb, window, cx| {
         wb.set_open_mode(crate::shared::layout::OpenMode::Rendered, cx);
@@ -312,7 +268,7 @@ fn rendered_editing_works_with_neovim_modes_and_motions(cx: &mut TestAppContext)
 
     // Moving Neovim's cursor to line 2 (`First paragraph`) activates block 1
     // in Normal mode with focus staying on the rendered editor (not input).
-    mock.push(crate::shared::nvim::NvimEvent::StateChanged(
+    mock.push_event(crate::shared::nvim::NvimEvent::StateChanged(
         crate::shared::nvim::NvimState {
             mode: crate::shared::nvim::NvimMode::Normal,
             line: 2,
@@ -331,9 +287,9 @@ fn rendered_editing_works_with_neovim_modes_and_motions(cx: &mut TestAppContext)
     // Pressing `j` in Normal mode forwards to Neovim without typing into input.
     press(cx, handle, "j");
     assert!(
-        mock.sent.borrow().iter().any(|k| k == "j"),
+        mock.sent_inputs.borrow().iter().any(|k| k == "j"),
         "Normal mode key should be forwarded to Neovim: {:?}",
-        mock.sent.borrow()
+        mock.sent_inputs.borrow()
     );
     cx.read(|cx| {
         assert_eq!(
@@ -344,7 +300,7 @@ fn rendered_editing_works_with_neovim_modes_and_motions(cx: &mut TestAppContext)
 
     // Entering Insert mode focuses the active block's input; `<Esc>` flushes
     // and sends `<Esc>` to Neovim.
-    mock.push(crate::shared::nvim::NvimEvent::StateChanged(
+    mock.push_event(crate::shared::nvim::NvimEvent::StateChanged(
         crate::shared::nvim::NvimState {
             mode: crate::shared::nvim::NvimMode::Insert,
             line: 2,
@@ -365,9 +321,12 @@ fn rendered_editing_works_with_neovim_modes_and_motions(cx: &mut TestAppContext)
     .unwrap();
     press(cx, handle, "escape");
     assert!(
-        mock.sent.borrow().iter().any(|k| k.contains("<Esc>")),
+        mock.sent_inputs
+            .borrow()
+            .iter()
+            .any(|k| k.contains("<Esc>")),
         "Escape in Insert mode should be forwarded to Neovim: {:?}",
-        mock.sent.borrow()
+        mock.sent_inputs.borrow()
     );
 }
 
@@ -379,7 +338,7 @@ fn rendered_click_has_zero_vertical_jump_and_accurate_caret(cx: &mut TestAppCont
     use gpui_kit::test::TestEventExt as _;
     use gpui_kit::{MouseButton, point, px};
     init(cx);
-    let (backend, _) = Memory::new();
+    let (backend, _) = memory_backend();
     let (handle, workbench) = open(cx, &backend);
     act(cx, handle, &workbench, |wb, window, cx| {
         wb.set_open_mode(crate::shared::layout::OpenMode::Rendered, cx);
@@ -466,7 +425,7 @@ fn rendered_click_has_zero_vertical_jump_and_accurate_caret(cx: &mut TestAppCont
 #[gpui_kit::test]
 fn rendered_shift_arrows_and_select_all_select_across_lines(cx: &mut TestAppContext) {
     init(cx);
-    let (backend, _) = Memory::new();
+    let (backend, _) = memory_backend();
     let (handle, workbench) = open(cx, &backend);
     act(cx, handle, &workbench, |wb, window, cx| {
         wb.set_open_mode(crate::shared::layout::OpenMode::Rendered, cx);
@@ -519,11 +478,11 @@ fn rendered_shift_arrows_and_select_all_select_across_lines(cx: &mut TestAppCont
 #[gpui_kit::test]
 fn rendered_can_exit_fenced_code_block_with_enter_or_down(cx: &mut TestAppContext) {
     init(cx);
-    let (backend, _) = Memory::new();
+    let (backend, _) = memory_backend();
     backend
         .texts
         .borrow_mut()
-        .insert(ALPHA, "```rust\nfn main() {}\n```".into());
+        .insert((WORKSPACE, ALPHA), "```rust\nfn main() {}\n```".into());
     let (handle, workbench) = open(cx, &backend);
     act(cx, handle, &workbench, |wb, window, cx| {
         wb.set_open_mode(crate::shared::layout::OpenMode::Rendered, cx);
@@ -569,9 +528,9 @@ fn rendered_code_block_click_has_zero_text_shift(cx: &mut TestAppContext) {
     use gpui_kit::test::TestEventExt as _;
     use gpui_kit::{MouseButton, point, px};
     init(cx);
-    let (backend, _) = Memory::new();
+    let (backend, _) = memory_backend();
     backend.texts.borrow_mut().insert(
-        ALPHA,
+        (WORKSPACE, ALPHA),
         "```rust\nfn main() {}\nlet x = 1;\n```\nAfter code".into(),
     );
     let (handle, workbench) = open(cx, &backend);
@@ -733,12 +692,15 @@ fn rendered_code_block_click_has_zero_text_shift(cx: &mut TestAppContext) {
 fn rendered_editor_scrolls_long_documents(cx: &mut TestAppContext) {
     use gpui_kit::{ScrollDelta, point, px};
     init(cx);
-    let (backend, _) = Memory::new();
+    let (backend, _) = memory_backend();
     let long_doc = (0..80)
         .map(|i| format!("Paragraph line number {i}"))
         .collect::<Vec<_>>()
         .join("\n\n");
-    backend.texts.borrow_mut().insert(ALPHA, long_doc);
+    backend
+        .texts
+        .borrow_mut()
+        .insert((WORKSPACE, ALPHA), long_doc);
     let (handle, workbench) = open(cx, &backend);
     act(cx, handle, &workbench, |wb, window, cx| {
         wb.set_open_mode(crate::shared::layout::OpenMode::Rendered, cx);

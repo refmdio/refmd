@@ -675,4 +675,120 @@ mod tests {
         // Unchanged after rejection.
         assert_eq!(count(&nodes), 2);
     }
+
+    #[test]
+    fn deep_html_nesting_parses_without_stack_overflow() {
+        let depth = 128;
+        let html = format!("{}leaf{}", "<div>".repeat(depth), "</div>".repeat(depth));
+        let mut report = Vec::new();
+        let nodes = parse(&html, &mut report);
+        assert!(!nodes.is_empty());
+    }
+
+    #[rstest::rstest]
+    #[case::script("<script>alert(1)</script><div>ok</div>", "script")]
+    #[case::iframe(
+        "<iframe src=\"https://evil.example\"></iframe><div>ok</div>",
+        "iframe"
+    )]
+    #[case::style("<style>body { display: none }</style><div>ok</div>", "style")]
+    #[case::object("<object data=\"x\"></object><div>ok</div>", "object")]
+    fn disallowed_elements_are_stripped(#[case] html: &str, #[case] forbidden_tag: &str) {
+        let mut report = Vec::new();
+        let nodes = parse(html, &mut report);
+        fn has_tag(nodes: &[Node], tag: &str) -> bool {
+            nodes.iter().any(|n| match n {
+                Node::Element(el) => el.tag == tag || has_tag(&el.children, tag),
+                Node::Text(_) => false,
+            })
+        }
+        assert!(
+            !has_tag(&nodes, forbidden_tag),
+            "forbidden <{forbidden_tag}> survived"
+        );
+    }
+
+    #[rstest::rstest]
+    #[case::onclick("<button id=\"b\" onclick=\"alert(1)\">x</button>", "onclick")]
+    #[case::onerror("<img src=\"x\" onerror=\"alert(1)\">", "onerror")]
+    #[case::onload("<div id=\"d\" onload=\"alert(1)\">x</div>", "onload")]
+    #[case::srcdoc("<div id=\"d\" srcdoc=\"<script>1</script>\">x</div>", "srcdoc")]
+    #[case::invalid_id("<div id=\"bad id with spaces\">x</div>", "id")]
+    fn disallowed_attributes_and_invalid_ids_are_stripped(
+        #[case] html: &str,
+        #[case] stripped_attr: &str,
+    ) {
+        let mut report = Vec::new();
+        let nodes = parse(html, &mut report);
+        fn has_attr(nodes: &[Node], attr: &str) -> bool {
+            nodes.iter().any(|n| match n {
+                Node::Element(el) => el.attribute(attr).is_some() || has_attr(&el.children, attr),
+                Node::Text(_) => false,
+            })
+        }
+        assert!(
+            !has_attr(&nodes, stripped_attr),
+            "disallowed attr {stripped_attr} survived"
+        );
+    }
+
+    #[rstest::rstest]
+    #[case::svg_script(
+        "<svg><script>alert(1)</script><rect width=\"4\" height=\"4\"/></svg>",
+        "script"
+    )]
+    #[case::svg_js_href(
+        "<svg><a href=\"javascript:alert(1)\"><rect/></a></svg>",
+        "javascript:"
+    )]
+    #[case::svg_onload("<svg onload=\"alert(1)\"><rect/></svg>", "onload")]
+    fn inline_svg_attribute_update_strips_scripts_and_dangerous_uris(
+        #[case] svg_html: &str,
+        #[case] forbidden: &str,
+    ) {
+        let mut nodes = parse(
+            r#"<svg id="s1"><rect width="4" height="4"/></svg>"#,
+            &mut Vec::new(),
+        );
+        assert!(apply(
+            &mut nodes,
+            Update::Attributes("s1".into(), vec![("markup".into(), Some(svg_html.into()))])
+        ));
+        let sanitized = element_by_id(&nodes, "s1")
+            .and_then(|el| el.attribute("markup"))
+            .unwrap_or_default();
+        assert!(
+            !sanitized.to_lowercase().contains(forbidden),
+            "forbidden `{forbidden}` survived in svg markup: {sanitized}"
+        );
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(64))]
+
+        #[test]
+        fn plugin_markup_parse_and_apply_bounded_never_panic_multiline(
+            html in "(?s).{0,512}",
+            patch_html in "(?s).{0,256}",
+            target in "[a-z0-9_-]{1,16}",
+            op_kind in 0u8..8,
+        ) {
+            let mut report = Vec::new();
+            let mut nodes = parse(&html, &mut report);
+            let mut patch_report = Vec::new();
+            let patch_nodes = parse(&patch_html, &mut patch_report);
+
+            let update = match op_kind {
+                0 => Update::Replace(target, patch_nodes),
+                1 => Update::Content(target, patch_nodes),
+                2 => Update::Append(target, patch_nodes),
+                3 => Update::Prepend(target, patch_nodes),
+                4 => Update::Before(target, patch_nodes),
+                5 => Update::After(target, patch_nodes),
+                6 => Update::Remove(target),
+                _ => Update::Attributes(target, vec![("class".into(), Some("x".into()))]),
+            };
+            let _ = apply_bounded(&mut nodes, update, 1024);
+        }
+    }
 }

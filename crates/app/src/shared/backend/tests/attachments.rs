@@ -128,7 +128,6 @@ mod workbench {
     use std::rc::Rc;
     use std::sync::Arc;
 
-    use futures::stream::LocalBoxStream;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
         AnyView, AnyWindowHandle, AppContext as _, Bounds, Entity, SharedString, TestAppContext,
@@ -139,9 +138,7 @@ mod workbench {
     use crate::shared::layout::Mode;
     use crate::shared::preview::{NoRenderer, Preview};
     use crate::shared::workbench::{Hooks, Workbench};
-    use crate::shared::{
-        Backend, BackendEvent, DocumentItem, Features, ItemId, Reply, SearchItem, WorkspaceItem,
-    };
+    use crate::shared::{ItemId, Reply};
 
     const WORKSPACE: ItemId = ItemId([1; 16]);
     const DOCUMENT: ItemId = ItemId([2; 16]);
@@ -173,74 +170,29 @@ mod workbench {
         }
     }
 
-    struct Files;
+    struct Files {
+        inner: Rc<crate::testing::TestBackend>,
+    }
 
-    impl Backend for Files {
-        fn label(&self) -> SharedString {
-            "files.example".into()
-        }
-        fn features(&self) -> Features {
-            Features::default()
-        }
-        fn workspaces(&self) -> Reply<Vec<WorkspaceItem>> {
-            now(vec![WorkspaceItem {
-                workspace: WORKSPACE,
-                name: Some("Notes".into()),
-                pending: false,
-                can_edit: true,
-                personal: true,
-                permissions: refmd_model::Permission::bits_of(&refmd_model::Permission::ALL),
-                owned_by_other: false,
-                owner_name: None,
-            }])
-        }
-        fn documents(&self, _: ItemId) -> Reply<Vec<DocumentItem>> {
-            now(vec![DocumentItem {
-                resource: DOCUMENT,
-                title: "Plan".into(),
-                kind: refmd_model::KIND_MARKDOWN.into(),
-                parent: None,
-                trashed: None,
-            }])
-        }
-        fn document_text(&self, _: ItemId, _: ItemId) -> Reply<String> {
-            now("# Plan\n\n![notes.txt](./attachments/notes.txt)\n".to_owned())
-        }
-        fn document_attachments(
-            &self,
-            _: ItemId,
-            _: ItemId,
-        ) -> Reply<std::collections::BTreeMap<String, ItemId>> {
-            now(std::collections::BTreeMap::from([(
-                "attachments/notes.txt".to_owned(),
-                NOTES,
-            )]))
-        }
-        fn search(&self, _: String) -> Reply<Vec<SearchItem>> {
-            now(Vec::new())
-        }
-        fn create_workspace(&self, _: String) -> Reply<ItemId> {
-            now(WORKSPACE)
-        }
-        fn create_document(
-            &self,
-            _: ItemId,
-            _: String,
-            _: String,
-            _: Option<ItemId>,
-        ) -> Reply<ItemId> {
-            now(DOCUMENT)
-        }
-        fn set_text(&self, _: ItemId, _: ItemId, _: String) -> Reply<()> {
-            now(())
-        }
-        fn rename(&self, _: ItemId, _: ItemId, _: String) -> Reply<()> {
-            now(())
-        }
-        fn take_events(&self) -> Option<LocalBoxStream<'static, BackendEvent>> {
-            None
+    impl Files {
+        fn new() -> Rc<Self> {
+            let inner = crate::testing::TestBackend::new();
+            inner.set_label("files.example");
+            inner.add_workspace(crate::testing::workspace_item(WORKSPACE, "Notes"));
+            inner.add_document(
+                WORKSPACE,
+                crate::testing::document_item(DOCUMENT, "Plan"),
+                "# Plan\n\n![notes.txt](./attachments/notes.txt)\n",
+            );
+            inner.attachments.borrow_mut().insert(
+                (WORKSPACE, DOCUMENT),
+                std::collections::BTreeMap::from([("attachments/notes.txt".to_owned(), NOTES)]),
+            );
+            Rc::new(Self { inner })
         }
     }
+
+    crate::testing::delegate_backend!(Files, inner);
 
     impl crate::shared::manage::Manage for Files {}
 
@@ -327,7 +279,7 @@ mod workbench {
                     ..Default::default()
                 },
                 cx,
-                |window, cx| cx.new(|cx| Workbench::new(Rc::new(Files), window, cx)),
+                |window, cx| cx.new(|cx| Workbench::new(Files::new(), window, cx)),
             )
             .expect("open test window")
         };

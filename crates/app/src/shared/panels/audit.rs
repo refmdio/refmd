@@ -360,5 +360,5 @@ impl<B: Audit> Render for AuditPanel<B> {
 }
 
 #[cfg(test)]
-#[path = "audit_tests.rs"]
+#[path = "tests/audit.rs"]
 mod tests;

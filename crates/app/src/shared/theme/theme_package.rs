@@ -589,4 +589,90 @@ mod tests {
         }
         assert!(!valid_id(&format!("org.{}", "a".repeat(255))));
     }
+
+    #[rstest::rstest]
+    #[case::parent_traversal("../theme.json")]
+    #[case::nested_parent_traversal("fonts/../evil.ttf")]
+    #[case::absolute_path("/etc/passwd")]
+    #[case::backslash_path("fonts\\evil.ttf")]
+    fn path_traversal_entries_are_rejected(#[case] path: &str) {
+        let bytes = archive(&[
+            ("theme.json", manifest("org.example.nord").as_bytes(), false),
+            (path, b"payload", false),
+        ]);
+        assert!(matches!(parse(&bytes), Err(PackageError::Entry(_))));
+    }
+
+    #[test]
+    fn invalid_utf8_stylesheet_is_rejected() {
+        let bytes = archive(&[
+            ("theme.json", manifest("org.example.nord").as_bytes(), false),
+            ("style.css", &[0xff, 0xfe, 0x00, 0x80], false),
+        ]);
+        assert!(parse(&bytes).is_err());
+    }
+
+    #[rstest::rstest]
+    #[case::below_limit(refmd_model::THEME_MAX_TEXT - 1, true)]
+    #[case::at_limit(refmd_model::THEME_MAX_TEXT, true)]
+    #[case::above_limit(refmd_model::THEME_MAX_TEXT + 1, false)]
+    fn stylesheet_text_size_bva(#[case] css_len: usize, #[case] should_succeed: bool) {
+        // Fill with valid ASCII whitespace/comment-safe spaces so CSS is valid UTF-8.
+        let css = vec![b' '; css_len];
+        let bytes = archive(&[
+            ("theme.json", manifest("org.example.nord").as_bytes(), false),
+            ("style.css", &css, false),
+        ]);
+        let res = parse(&bytes);
+        if should_succeed {
+            assert!(res.is_ok(), "expected Ok at len {css_len}, got {res:?}");
+        } else {
+            assert_eq!(res.unwrap_err(), PackageError::TooLarge);
+        }
+    }
+
+    #[rstest::rstest]
+    #[case::below_package_limit(refmd_model::THEME_MAX_PACKAGE - 1, false)]
+    #[case::at_package_limit(refmd_model::THEME_MAX_PACKAGE, false)]
+    #[case::above_package_limit(refmd_model::THEME_MAX_PACKAGE + 1, true)]
+    fn package_size_bva(#[case] len: usize, #[case] is_too_large: bool) {
+        let bytes = vec![0u8; len];
+        let err = parse(&bytes).unwrap_err();
+        if is_too_large {
+            assert_eq!(err, PackageError::TooLarge);
+        } else {
+            assert_eq!(err, PackageError::Unreadable);
+        }
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(64))]
+
+        #[test]
+        fn theme_package_and_zip_parsers_never_panic(
+            bytes in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..512),
+        ) {
+            let _ = parse(&bytes);
+            if let Ok(entries) = refmd_model::zip::entries_up_to(&bytes, 64) {
+                for entry in entries.iter().take(4) {
+                    let _ = refmd_model::zip::read(&bytes, entry);
+                }
+            }
+        }
+
+        #[test]
+        fn mutated_valid_theme_package_never_panics(
+            flips in proptest::collection::vec((0usize..512, proptest::prelude::any::<u8>()), 1..12),
+        ) {
+            let mut bytes = archive(&[
+                ("theme.json", manifest("org.example.nord").as_bytes(), false),
+                ("style.css", b"window { padding: 4px }", false),
+            ]);
+            let len = bytes.len();
+            for (pos, xor) in flips {
+                bytes[pos % len] ^= xor;
+            }
+            let _ = parse(&bytes);
+        }
+    }
 }

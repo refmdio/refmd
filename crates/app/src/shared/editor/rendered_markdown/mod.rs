@@ -35,5 +35,4 @@ pub use units::{
 use gpui_kit::{FontStyle, FontWeight};
 
 #[cfg(test)]
-#[path = "../rendered_markdown_tests.rs"]
 mod tests;

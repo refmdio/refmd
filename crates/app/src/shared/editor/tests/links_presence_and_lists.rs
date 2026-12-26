@@ -3,7 +3,7 @@ use super::*;
 #[gpui_kit::test]
 fn others_carets_show_and_this_device_s_are_sent(cx: &mut TestAppContext) {
     init(cx);
-    let (backend, senders) = Memory::new();
+    let (backend, senders) = memory_backend();
     let (handle, workbench) = open(cx, &backend);
     act(cx, handle, &workbench, |wb, window, cx| {
         wb.open_document(BETA, window, cx);
@@ -11,13 +11,13 @@ fn others_carets_show_and_this_device_s_are_sent(cx: &mut TestAppContext) {
         let rendered = wb.active_tab().unwrap().rendered.clone().unwrap();
         rendered.update(cx, |rendered, cx| rendered.edit_unit(0, false, window, cx));
     });
-    assert_eq!(*backend.opened.borrow(), [BETA]);
+    assert_eq!(*backend.opened_presence.borrow(), [BETA]);
 
     // This device's caret is sent when it moves.
     press(cx, handle, "end");
     cx.executor().advance_clock(Duration::from_millis(200));
     cx.run_until_parked();
-    assert_eq!(backend.sent.borrow().last(), Some(&(BETA, 9, 9)));
+    assert_eq!(backend.sent_presence.borrow().last(), Some(&(BETA, 9, 9)));
 
     // Another person's selection is drawn with their name and color.
     senders
@@ -89,7 +89,7 @@ fn others_carets_show_and_this_device_s_are_sent(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn links_to_documents_go_in_at_the_caret(cx: &mut TestAppContext) {
     init(cx);
-    let (backend, _senders) = Memory::new();
+    let (backend, _senders) = memory_backend();
     let (handle, workbench) = open(cx, &backend);
     let link = format!(
         "[Beta]({})",
@@ -122,7 +122,7 @@ fn links_to_documents_go_in_at_the_caret(cx: &mut TestAppContext) {
     cx.executor().advance_clock(Duration::from_secs(1));
     cx.run_until_parked();
     assert_eq!(
-        backend.text(ALPHA),
+        backend.text_by_resource(ALPHA),
         format!("# Alpha\n\nFirst paragraph\n\n- one\n- two see {link}")
     );
 
@@ -145,7 +145,7 @@ fn links_to_documents_go_in_at_the_caret(cx: &mut TestAppContext) {
     cx.executor().advance_clock(Duration::from_secs(1));
     cx.run_until_parked();
     assert_eq!(
-        backend.text(ALPHA),
+        backend.text_by_resource(ALPHA),
         format!("# Alpha\n\nFirst paragraph{link}\n\n- one\n- two see {link}")
     );
 }
@@ -158,7 +158,7 @@ fn the_source_continues_lists_and_indents_items(cx: &mut TestAppContext) {
     use gpui_kit::EntityInputHandler as _;
 
     init(cx);
-    let (backend, _senders) = Memory::new();
+    let (backend, _senders) = memory_backend();
     let (handle, workbench) = open(cx, &backend);
     let body = |cx: &mut TestAppContext| {
         cx.read(|cx| {
@@ -203,7 +203,10 @@ fn the_source_continues_lists_and_indents_items(cx: &mut TestAppContext) {
     assert_eq!(text(cx), format!("{start}\n- three\n"));
     cx.executor().advance_clock(Duration::from_secs(1));
     cx.run_until_parked();
-    assert_eq!(backend.text(ALPHA), format!("{start}\n- three\n"));
+    assert_eq!(
+        backend.text_by_resource(ALPHA),
+        format!("{start}\n- three\n")
+    );
 
     // While text is composed, Enter is the input method's.
     act(cx, handle, &workbench, |wb, window, cx| {
@@ -254,7 +257,7 @@ fn the_source_continues_lists_and_indents_items(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn rendered_editing_continues_lists(cx: &mut TestAppContext) {
     init(cx);
-    let (backend, _senders) = Memory::new();
+    let (backend, _senders) = memory_backend();
     let (handle, workbench) = open(cx, &backend);
     act(cx, handle, &workbench, |wb, window, cx| {
         wb.open_document(ALPHA, window, cx);
@@ -294,7 +297,7 @@ fn rendered_editing_continues_lists(cx: &mut TestAppContext) {
     cx.executor().advance_clock(Duration::from_secs(1));
     cx.run_until_parked();
     assert_eq!(
-        backend.text(ALPHA),
+        backend.text_by_resource(ALPHA),
         "# Alpha\n\nFirst paragraph\n\n- one\n- two\n- "
     );
 }
@@ -304,7 +307,7 @@ fn rendered_editing_continues_lists(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn enter_in_the_title_goes_to_the_text_unchanged(cx: &mut TestAppContext) {
     init(cx);
-    let (backend, _senders) = Memory::new();
+    let (backend, _senders) = memory_backend();
     let (handle, workbench) = open(cx, &backend);
     act(cx, handle, &workbench, |wb, window, cx| {
         wb.open_document(ALPHA, window, cx)
@@ -381,10 +384,10 @@ fn resting_on_a_document_link_previews_the_document(cx: &mut TestAppContext) {
     use gpui_kit::test::TestEventExt as _;
     use gpui_kit::{point, px};
     init(cx);
-    let (backend, _senders) = Memory::new();
+    let (backend, _senders) = memory_backend();
     let link = crate::shared::links::document_link(WORKSPACE, BETA);
     backend.texts.borrow_mut().insert(
-        ALPHA,
+        (WORKSPACE, ALPHA),
         format!("[Beta link]({link}) and more words after it"),
     );
     let (handle, workbench) = open(cx, &backend);
@@ -486,9 +489,9 @@ fn resting_on_a_document_link_previews_the_document(cx: &mut TestAppContext) {
 fn front_matter_shows_as_properties(cx: &mut TestAppContext) {
     use gpui_kit::test::TestWindowExt as _;
     init(cx);
-    let (backend, _senders) = Memory::new();
+    let (backend, _senders) = memory_backend();
     backend.texts.borrow_mut().insert(
-        ALPHA,
+        (WORKSPACE, ALPHA),
         "---\ntags: [work, idea]\ndraft: true\n---\n# Alpha\n\nBody".to_owned(),
     );
     let (handle, workbench) = open(cx, &backend);
@@ -612,9 +615,9 @@ fn front_matter_shows_as_properties(cx: &mut TestAppContext) {
 fn cursor_navigation_moves_smoothly_between_body_properties_and_title(cx: &mut TestAppContext) {
     use gpui_kit::Focusable as _;
     init(cx);
-    let (backend, _) = Memory::new();
+    let (backend, _) = memory_backend();
     backend.texts.borrow_mut().insert(
-        ALPHA,
+        (WORKSPACE, ALPHA),
         "---\ntags: [work]\ndraft: true\nauthor: Alice\n---\n\n# Body Heading".to_owned(),
     );
     let (handle, workbench) = open(cx, &backend);

@@ -219,3 +219,23 @@ fn splits_callouts_math_blocks_and_footnote_defs() {
         }
     );
 }
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(64))]
+
+    #[test]
+    fn rendered_markdown_units_and_table_never_panic_multiline(
+        md in "(?s).{0,512}",
+    ) {
+        let units = split_live_units(&md);
+        for u in &units {
+            proptest::prop_assert!(u.range.start <= u.range.end && u.range.end <= md.len());
+            proptest::prop_assert!(md.is_char_boundary(u.range.start));
+            proptest::prop_assert!(md.is_char_boundary(u.range.end));
+        }
+        if let Some(table) = parse_gfm_table(&md) {
+            let rendered = table.to_markdown();
+            let _ = parse_gfm_table(&rendered);
+        }
+    }
+}

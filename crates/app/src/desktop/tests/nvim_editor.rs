@@ -12,205 +12,39 @@
 //!   state (`mode`, `line`, `col`).
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
-use futures::stream::LocalBoxStream;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
     AnyWindowHandle, AppContext as _, Bounds, Entity, EntityInputHandler as _, Focusable as _,
-    SharedString, TestAppContext, WindowBounds, WindowOptions, px, size,
+    TestAppContext, WindowBounds, WindowOptions, px, size,
 };
 
 use super::{DesktopNvim, extract_runtime};
-use crate::shared::backend::{Backend, Features, Reply};
 use crate::shared::editor::{DocumentEditor, SAVE_DELAY};
-use crate::shared::model::{BackendEvent, DocumentItem, ItemId, SearchItem, WorkspaceItem};
+use crate::shared::model::ItemId;
 use crate::shared::nvim::{NvimMode, NvimRuntime, byte_offset_to_nvim_pos};
+use crate::testing::{TestBackend, TestNvimRuntime, document_item, workspace_item};
 
 const WORKSPACE: ItemId = ItemId([10; 16]);
 const DOC_A: ItemId = ItemId([11; 16]);
 
-fn now<T: 'static>(value: T) -> Reply<T> {
-    Box::pin(futures::future::ready(Ok(value)))
-}
-
-struct EditorTestBackend {
-    texts: RefCell<BTreeMap<ItemId, String>>,
-    titles: RefCell<BTreeMap<ItemId, String>>,
-    save_count: RefCell<usize>,
-}
-
-impl EditorTestBackend {
-    fn new(initial_text: &str) -> Rc<Self> {
-        Rc::new(Self {
-            texts: RefCell::new(BTreeMap::from([(DOC_A, initial_text.to_owned())])),
-            titles: RefCell::new(BTreeMap::from([(DOC_A, "Test Note".to_owned())])),
-            save_count: RefCell::new(0),
-        })
-    }
-
-    fn set_external_text(&self, text: &str) {
-        self.texts.borrow_mut().insert(DOC_A, text.to_owned());
-    }
-}
-
-impl Backend for EditorTestBackend {
-    fn label(&self) -> SharedString {
-        "nvim-editor-test".into()
-    }
-
-    fn features(&self) -> Features {
-        Features::default()
-    }
-
-    fn workspaces(&self) -> Reply<Vec<WorkspaceItem>> {
-        now(vec![WorkspaceItem {
-            workspace: WORKSPACE,
-            name: Some("Notes".into()),
-            pending: false,
-            can_edit: true,
-            personal: true,
-            permissions: refmd_model::Permission::bits_of(&refmd_model::Permission::ALL),
-            owned_by_other: false,
-            owner_name: None,
-        }])
-    }
-
-    fn documents(&self, _: ItemId) -> Reply<Vec<DocumentItem>> {
-        let title = self
-            .titles
-            .borrow()
-            .get(&DOC_A)
-            .cloned()
-            .unwrap_or_else(|| "Test Note".to_owned());
-        now(vec![DocumentItem {
-            resource: DOC_A,
-            title,
-            kind: refmd_model::KIND_MARKDOWN.into(),
-            parent: None,
-            trashed: None,
-        }])
-    }
-
-    fn document_text(&self, _: ItemId, resource: ItemId) -> Reply<String> {
-        now(self
-            .texts
-            .borrow()
-            .get(&resource)
-            .cloned()
-            .unwrap_or_default())
-    }
-
-    fn search(&self, _: String) -> Reply<Vec<SearchItem>> {
-        now(Vec::new())
-    }
-
-    fn create_workspace(&self, _: String) -> Reply<ItemId> {
-        now(WORKSPACE)
-    }
-
-    fn create_document(&self, _: ItemId, _: String, _: String, _: Option<ItemId>) -> Reply<ItemId> {
-        now(DOC_A)
-    }
-
-    fn set_text(&self, _: ItemId, resource: ItemId, text: String) -> Reply<()> {
-        *self.save_count.borrow_mut() += 1;
-        self.texts.borrow_mut().insert(resource, text);
-        now(())
-    }
-
-    fn rename(&self, _: ItemId, resource: ItemId, title: String) -> Reply<()> {
-        self.titles.borrow_mut().insert(resource, title);
-        now(())
-    }
-
-    fn take_events(&self) -> Option<LocalBoxStream<'static, BackendEvent>> {
-        None
-    }
-}
-
-/// Adapts real `DesktopNvim` (`nvim-opt.wasm`) for `gpui_kit::test`'s
-/// single-threaded deterministic `TestScheduler`: delegates all Neovim I/O to
-/// `DesktopNvim` while firing `subscribe_wake` on the GPUI test thread.
-struct TestNvimRuntime {
-    inner: Rc<DesktopNvim>,
-    wakers: RefCell<Vec<UnboundedSender<()>>>,
-}
-
-impl TestNvimRuntime {
-    fn new(inner: Rc<DesktopNvim>) -> Rc<Self> {
-        Rc::new(Self {
-            inner,
-            wakers: RefCell::new(Vec::new()),
-        })
-    }
-
-    fn wake(&self) {
-        self.wakers
-            .borrow_mut()
-            .retain(|tx| tx.unbounded_send(()).is_ok());
-    }
-}
-
-impl NvimRuntime for TestNvimRuntime {
-    fn is_ready(&self) -> bool {
-        self.inner.is_ready()
-    }
-
-    fn send_input(&self, keys: &str) {
-        self.inner.send_input(keys);
-    }
-
-    fn sync_text(&self, text: &str, cursor: Option<(usize, usize)>) {
-        self.inner.sync_text(text, cursor);
-    }
-
-    fn switch_document(&self, doc_key: &str, text: &str, cursor: Option<(usize, usize)>) {
-        self.inner.switch_document(doc_key, text, cursor);
-    }
-
-    fn sync_text_and_input(&self, text: &str, cursor: Option<(usize, usize)>, keys: &str) {
-        <DesktopNvim as NvimRuntime>::sync_text_and_input(self.inner.as_ref(), text, cursor, keys);
-    }
-
-    fn set_cursor(&self, line: usize, col: usize) {
-        self.inner.set_cursor(line, col);
-    }
-
-    fn set_clipboard(&self, text: &str, keys: Option<&str>) {
-        self.inner.set_clipboard(text, keys);
-    }
-
-    fn respond_display_motion(&self, msgid: u64, target: Option<(usize, usize)>) {
-        self.inner.respond_display_motion(msgid, target);
-    }
-
-    fn set_viewport(&self, cols: u64, rows: u64, has_display_lines: bool) {
-        self.inner.set_viewport(cols, rows, has_display_lines);
-    }
-
-    fn drain_events(&self) -> Vec<crate::shared::nvim::NvimEvent> {
-        self.inner.drain_events()
-    }
-
-    fn subscribe_wake(&self) -> UnboundedReceiver<()> {
-        let (tx, rx) = unbounded();
-        let _ = tx.unbounded_send(());
-        self.wakers.borrow_mut().push(tx);
-        rx
-    }
+fn editor_backend(initial_text: &str) -> Rc<TestBackend> {
+    let backend = TestBackend::new();
+    backend.set_label("nvim-editor-test");
+    backend.add_workspace(workspace_item(WORKSPACE, "Notes"));
+    backend.add_document(WORKSPACE, document_item(DOC_A, "Test Note"), initial_text);
+    backend
 }
 
 struct NvimEditorHarness {
     _runtime_dir: tempfile::TempDir,
     runtime: Rc<TestNvimRuntime>,
-    backend: Rc<EditorTestBackend>,
+    backend: Rc<TestBackend>,
     window: AnyWindowHandle,
-    editor: Entity<DocumentEditor<EditorTestBackend>>,
+    editor: Entity<DocumentEditor<TestBackend>>,
 }
 
 impl NvimEditorHarness {
@@ -233,7 +67,7 @@ impl NvimEditorHarness {
         extract_runtime(&runtime_tar, runtime_dir.path()).unwrap();
         let nvim =
             Rc::new(DesktopNvim::start_with_config(&wasm, runtime_dir.path(), config).unwrap());
-        let runtime = TestNvimRuntime::new(nvim);
+        let runtime = TestNvimRuntime::wrapping(nvim);
 
         cx.update(|cx| {
             gpui_kit::init(cx);
@@ -241,7 +75,7 @@ impl NvimEditorHarness {
             crate::bind_keys(cx);
         });
 
-        let backend = EditorTestBackend::new(initial_text);
+        let backend = editor_backend(initial_text);
         let backend_for_view = backend.clone();
         let nvim_for_view: Rc<dyn NvimRuntime> = runtime.clone();
 
@@ -321,7 +155,7 @@ impl NvimEditorHarness {
 
     fn wait_until<F>(&self, cx: &mut TestAppContext, timeout: Duration, pred: F) -> bool
     where
-        F: Fn(&DocumentEditor<EditorTestBackend>, &gpui_kit::App) -> bool,
+        F: Fn(&DocumentEditor<TestBackend>, &gpui_kit::App) -> bool,
     {
         let deadline = Instant::now() + timeout;
         while Instant::now() < deadline {
@@ -724,7 +558,8 @@ fn editor_nvim_visual_mode_and_external_change_during_insert(cx: &mut TestAppCon
     cx.executor()
         .advance_clock(SAVE_DELAY + Duration::from_millis(50));
     cx.run_until_parked();
-    h.backend.set_external_text(" two three four\nremote line");
+    h.backend
+        .set_document_text(WORKSPACE, DOC_A, " two three four\nremote line");
     cx.update_window(h.window, |_, window, cx| {
         h.editor.update(cx, |ed, cx| ed.refresh(window, cx));
         window.render_frame(cx);
@@ -808,7 +643,7 @@ fn editor_nvim_large_insert_escape_has_zero_flash_and_zero_crdt_churn(cx: &mut T
     cx.executor()
         .advance_clock(SAVE_DELAY + Duration::from_millis(50));
     cx.run_until_parked();
-    let saves_before_esc = *h.backend.save_count.borrow();
+    let saves_before_esc = h.backend.save_count.get();
 
     // Press Escape and sample EVERY poll tick: text must NEVER flash shorter or empty,
     // and Escape must NOT trigger any extra CRDT save_count writes!
@@ -840,7 +675,7 @@ fn editor_nvim_large_insert_escape_has_zero_flash_and_zero_crdt_churn(cx: &mut T
         .advance_clock(SAVE_DELAY + Duration::from_millis(50));
     cx.run_until_parked();
     assert_eq!(
-        *h.backend.save_count.borrow(),
+        h.backend.save_count.get(),
         saves_before_esc,
         "<Esc> flush must not cause spurious CRDT delete/re-insert saves"
     );
@@ -870,7 +705,7 @@ fn editor_nvim_continuous_typing_syncs_live_to_crdt_before_pause(cx: &mut TestAp
     h.wait_mode(cx, NvimMode::Insert);
 
     // Leading edit from idle fires immediately at 0ms (no timer wait).
-    let saves_before = *h.backend.save_count.borrow();
+    let saves_before = h.backend.save_count.get();
     cx.update_window(h.window, |_, window, cx| {
         window.input("a", cx);
         window.render_frame(cx);
@@ -878,7 +713,7 @@ fn editor_nvim_continuous_typing_syncs_live_to_crdt_before_pause(cx: &mut TestAp
     .unwrap();
     cx.run_until_parked();
     assert_eq!(
-        *h.backend.save_count.borrow(),
+        h.backend.save_count.get(),
         saves_before + 1,
         "first keystroke from idle must sync immediately at 0ms"
     );
@@ -894,7 +729,7 @@ fn editor_nvim_continuous_typing_syncs_live_to_crdt_before_pause(cx: &mut TestAp
         .unwrap();
         cx.executor().advance_clock(Duration::from_millis(50));
         cx.run_until_parked();
-        mid_typing_saves = *h.backend.save_count.borrow() - saves_before;
+        mid_typing_saves = h.backend.save_count.get() - saves_before;
     }
     assert!(
         mid_typing_saves >= 4,
@@ -905,7 +740,11 @@ fn editor_nvim_continuous_typing_syncs_live_to_crdt_before_pause(cx: &mut TestAp
         .advance_clock(SAVE_DELAY + Duration::from_millis(50));
     cx.run_until_parked();
     assert_eq!(
-        h.backend.texts.borrow().get(&DOC_A).map(String::as_str),
+        h.backend
+            .texts
+            .borrow()
+            .get(&(WORKSPACE, DOC_A))
+            .map(String::as_str),
         Some("abcdefghij")
     );
 }
@@ -918,7 +757,8 @@ fn editor_nvim_external_change_during_normal_and_insert(cx: &mut TestAppContext)
     h.assert_state(cx, "one\ntwo", NvimMode::Normal, Some((0, 0)));
 
     // External change arrives while in Normal mode
-    h.backend.set_external_text("one\ntwo\nthree");
+    h.backend
+        .set_document_text(WORKSPACE, DOC_A, "one\ntwo\nthree");
     cx.update_window(h.window, |_, window, cx| {
         h.editor.update(cx, |ed, cx| ed.refresh(window, cx));
         window.render_frame(cx);

@@ -19,7 +19,6 @@ mod virtual_list;
 mod helpers;
 
 #[cfg(test)]
-#[path = "../view_tests.rs"]
 mod tests;
 
 use std::cell::{Cell, RefCell};

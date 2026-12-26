@@ -1109,3 +1109,83 @@ Hidden paragraph inside folded section.
         );
     });
 }
+
+#[rstest::rstest]
+#[case::empty("", 0, 1)]
+#[case::single_line_no_newline("hello", 0, 1)]
+#[case::single_line_no_newline_end("hello", 5, 1)]
+#[case::single_line_lf("hello\n", 6, 2)]
+#[case::single_line_crlf("hello\r\n", 7, 2)]
+#[case::multibyte_cjk_emoji("日本語\n🚀テスト", "日本語\n".len(), 2)]
+fn document_line_boundaries_bva(
+    #[case] doc: &str,
+    #[case] byte_offset: usize,
+    #[case] expected_line: usize,
+) {
+    assert_eq!(line_number_at(doc, byte_offset), expected_line);
+}
+
+#[rstest::rstest]
+#[case::empty_doc("", 0)]
+#[case::single_line("alpha", 1)]
+#[case::single_line_lf("alpha\n", 1)]
+#[case::single_line_crlf("alpha\r\n", 1)]
+#[case::cjk_and_emoji("こんにちは 🌍\n\n次の段落 🚀", 2)]
+fn live_units_and_start_lines_stay_on_char_boundaries(#[case] doc: &str, #[case] min_units: usize) {
+    use super::helpers::unit_start_lines;
+    use crate::shared::rendered_markdown::split_live_units;
+
+    let units = split_live_units(doc);
+    assert!(units.len() >= min_units, "doc={doc:?} units={units:?}");
+    let starts = unit_start_lines(doc, &units);
+    assert_eq!(starts.len(), units.len());
+    for (unit, start_line) in units.iter().zip(starts.iter()) {
+        assert!(doc.is_char_boundary(unit.range.start));
+        assert!(doc.is_char_boundary(unit.range.end));
+        assert_eq!(*start_line, line_number_at(doc, unit.range.start));
+    }
+}
+
+#[rstest::rstest]
+#[case::cjk_bold("前 **日本語** 後", "前 日本語 後")]
+#[case::emoji_italic("Hi *🚀✨*!", "Hi 🚀✨!")]
+fn multibyte_source_display_mapping_roundtrips_on_boundaries(
+    #[case] raw: &str,
+    #[case] display: &str,
+) {
+    use crate::shared::rendered_markdown::{
+        map_display_byte_to_source_byte, map_source_byte_to_display_byte,
+    };
+
+    for (idx, _) in raw.char_indices() {
+        let mapped = map_source_byte_to_display_byte(raw, display, idx);
+        assert!(mapped <= display.len());
+        assert!(display.is_char_boundary(mapped));
+    }
+    for (idx, _) in display.char_indices() {
+        let mapped = map_display_byte_to_source_byte(raw, display, idx);
+        assert!(mapped <= raw.len());
+        assert!(raw.is_char_boundary(mapped));
+    }
+}
+
+#[rstest::rstest]
+#[case::viewport_minus_one(20, 19)]
+#[case::viewport_exact(20, 20)]
+#[case::viewport_plus_one(20, 21)]
+fn viewport_line_count_bva(#[case] viewport_lines: usize, #[case] doc_lines: usize) {
+    use super::helpers::unit_start_lines;
+    use crate::shared::rendered_markdown::split_source_units;
+
+    let doc = (1..=doc_lines)
+        .map(|i| format!("Line {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let units = split_source_units(&doc);
+    assert_eq!(units.len(), doc_lines);
+    let starts = unit_start_lines(&doc, &units);
+    assert_eq!(starts.first().copied(), Some(1));
+    assert_eq!(starts.last().copied(), Some(doc_lines));
+    let visible = units.len().min(viewport_lines);
+    assert!(visible <= doc_lines);
+}

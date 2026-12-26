@@ -594,5 +594,5 @@ pub fn side_details<B: Hooks + References>(
 }
 
 #[cfg(test)]
-#[path = "tags_tests.rs"]
+#[path = "tests/tags.rs"]
 mod tests;

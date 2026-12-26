@@ -226,4 +226,48 @@ mod tests {
             assert!(!reserved(name), "{name}");
         }
     }
+
+    #[rstest::rstest]
+    #[case::empty(Vec::new())]
+    #[case::single_byte(vec![0x00])]
+    #[case::sfnt_magic_only(vec![0x00, 0x01, 0x00, 0x00])]
+    #[case::sfnt_header_only(vec![0x00, 0x01, 0x00, 0x00, 0x00, 0x04, 0x00, 0x40, 0x00, 0x02, 0x00, 0x00])]
+    #[case::oversized_garbage(vec![0xAB; 256 * 1024])]
+    fn malformed_or_boundary_font_bytes_return_unreadable(#[case] bytes: Vec<u8>) {
+        assert_eq!(check(&bytes), Err(FontError::Unreadable));
+    }
+
+    #[rstest::rstest]
+    #[case::header_cutoff(12)]
+    #[case::half_font(512)]
+    #[case::missing_last_byte(usize::MAX)]
+    fn truncated_valid_font_never_panics(#[case] cut: usize) {
+        let font = super::testing::font();
+        let len = if cut == usize::MAX {
+            font.len() - 1
+        } else {
+            cut.min(font.len())
+        };
+        assert!(check(&font[..len]).is_err());
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(32))]
+
+        #[test]
+        fn mutated_sfnt_directory_and_tables_never_panic(
+            mutations in proptest::collection::vec((0usize..4096, proptest::prelude::any::<u8>()), 1..16),
+            truncate_at in 0usize..4096,
+        ) {
+            let mut font = super::testing::font();
+            let len = font.len();
+            for (pos, xor) in mutations {
+                let idx = pos % len;
+                font[idx] ^= xor;
+            }
+            let cut = truncate_at.min(len);
+            let _ = check(&font[..cut]);
+            let _ = check(&font);
+        }
+    }
 }

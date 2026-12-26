@@ -404,140 +404,26 @@ fn workspace_plugins_round_trips_third_party_sources() {
     assert!(removed.source("org.example.kanban").is_none());
 }
 
-#[gpui_kit::test]
-fn editor_ext_wiring_and_payload_schemas(cx: &mut gpui_kit::TestAppContext) {
+#[cfg(not(target_arch = "wasm32"))]
+struct EditorExtFixture {
+    ws: ItemId,
+    doc: ItemId,
+    initial: &'static str,
+    requests: std::rc::Rc<std::cell::RefCell<Vec<(String, Value)>>>,
+    handle: gpui_kit::AnyWindowHandle,
+    workbench: gpui_kit::Entity<crate::shared::workbench::Workbench<crate::testing::TestBackend>>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn open_editor_ext_workbench(cx: &mut gpui_kit::TestAppContext) -> EditorExtFixture {
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{
-        AppContext as _, Bounds, ClipboardItem, Keystroke, WindowBounds, WindowOptions, px, size,
-    };
+    use gpui_kit::{AppContext as _, Bounds, WindowBounds, WindowOptions, px, size};
 
-    use crate::shared::{
-        Backend, BackendEvent, DocumentItem, Features, Reply, SearchItem, WorkspaceItem,
-        workbench::{Hooks, Workbench},
-    };
-
-    type Responder = Rc<dyn Fn(&str, &Value) -> Value>;
-
-    #[derive(Clone)]
-    struct MockHost {
-        manifest: Manifest,
-        requests: Rc<RefCell<Vec<(String, Value)>>>,
-        responder: Responder,
-    }
-
-    impl PluginHost for MockHost {
-        fn installed(&self) -> Vec<PluginInfo> {
-            vec![PluginInfo {
-                id: self.manifest.id.clone(),
-                manifest: self.manifest.clone(),
-                enabled: true,
-                personal_enabled: true,
-                workspace_scoped: false,
-                grants: Default::default(),
-            }]
-        }
-
-        fn request(
-            &self,
-            _: &str,
-            method: &str,
-            params: Value,
-            _: Vec<String>,
-            _: &gpui_kit::App,
-        ) -> PluginReply {
-            self.requests
-                .borrow_mut()
-                .push((method.to_owned(), params.clone()));
-            let answer = (self.responder)(method, &params);
-            Box::pin(async move { Ok(answer) })
-        }
-
-        fn take_wrote(&self) -> bool {
-            false
-        }
-    }
-
-    struct MockBackend {
-        workspace: ItemId,
-        doc: ItemId,
-        text: RefCell<String>,
-        host: Host,
-    }
-
-    fn ok<T: 'static>(v: T) -> Reply<T> {
-        Box::pin(futures::future::ready(Ok(v)))
-    }
-
-    impl Backend for MockBackend {
-        fn label(&self) -> gpui_kit::SharedString {
-            "mock".into()
-        }
-        fn features(&self) -> Features {
-            Features::default()
-        }
-        fn workspaces(&self) -> Reply<Vec<WorkspaceItem>> {
-            ok(vec![WorkspaceItem {
-                workspace: self.workspace,
-                name: Some("WS".into()),
-                pending: false,
-                can_edit: true,
-                personal: true,
-                permissions: refmd_model::Permission::bits_of(&refmd_model::Permission::ALL),
-                owned_by_other: false,
-                owner_name: None,
-            }])
-        }
-        fn documents(&self, _: ItemId) -> Reply<Vec<DocumentItem>> {
-            ok(vec![DocumentItem {
-                resource: self.doc,
-                title: "Doc".into(),
-                kind: "markdown".into(),
-                parent: None,
-                trashed: None,
-            }])
-        }
-        fn document_text(&self, _: ItemId, _: ItemId) -> Reply<String> {
-            ok(self.text.borrow().clone())
-        }
-        fn search(&self, _: String) -> Reply<Vec<SearchItem>> {
-            ok(Vec::new())
-        }
-        fn create_workspace(&self, _: String) -> Reply<ItemId> {
-            Box::pin(futures::future::ready(Err("unused".into())))
-        }
-        fn create_document(
-            &self,
-            _: ItemId,
-            _: String,
-            _: String,
-            _: Option<ItemId>,
-        ) -> Reply<ItemId> {
-            Box::pin(futures::future::ready(Err("unused".into())))
-        }
-        fn set_text(&self, _: ItemId, _: ItemId, text: String) -> Reply<()> {
-            *self.text.borrow_mut() = text;
-            ok(())
-        }
-        fn rename(&self, _: ItemId, _: ItemId, _: String) -> Reply<()> {
-            ok(())
-        }
-        fn take_events(&self) -> Option<futures::stream::LocalBoxStream<'static, BackendEvent>> {
-            None
-        }
-        fn plugin_host(&self) -> Option<Host> {
-            Some(self.host.clone())
-        }
-    }
-
-    impl crate::shared::manage::Manage for MockBackend {}
-    impl crate::shared::comments::Comments for MockBackend {}
-    impl Hooks for MockBackend {
-        type Extra = ();
-        fn extra(_: &mut gpui_kit::Window, _: &mut gpui_kit::Context<Workbench<Self>>) {}
-    }
+    use crate::shared::plugins::Host;
+    use crate::shared::workbench::Workbench;
+    use crate::testing::{TestBackend, TestPluginHost, document_item, workspace_item};
 
     cx.update(|cx| {
         gpui_kit::init(cx);
@@ -566,10 +452,13 @@ fn editor_ext_wiring_and_payload_schemas(cx: &mut gpui_kit::TestAppContext) {
     .unwrap();
 
     let requests = Rc::new(RefCell::new(Vec::<(String, Value)>::new()));
-    let host: Host = Rc::new(MockHost {
-        manifest,
-        requests: requests.clone(),
-        responder: Rc::new(|method, params| match method {
+    let test_host = TestPluginHost::with_manifest(manifest);
+    let recorded = requests.clone();
+    test_host.on_request_value(move |method, params| {
+        recorded
+            .borrow_mut()
+            .push((method.to_owned(), params.clone()));
+        match method {
             "editor.decorate" => json!({
                 "decorations": [{ "start": 0, "end": 5, "style": "warning", "id": "typo-1" }]
             }),
@@ -605,18 +494,18 @@ fn editor_ext_wiring_and_payload_schemas(cx: &mut gpui_kit::TestAppContext) {
                 })
             }
             _ => Value::Null,
-        }),
+        }
     });
+    let host: Host = test_host;
 
     let ws = ItemId([7; 16]);
     let doc = ItemId([8; 16]);
     let initial = "| a | b |\nRoll `dice: 2d6` here.";
-    let backend = Rc::new(MockBackend {
-        workspace: ws,
-        doc,
-        text: RefCell::new(initial.to_owned()),
-        host,
-    });
+    let backend = TestBackend::new();
+    backend.set_label("mock");
+    backend.add_workspace(workspace_item(ws, "WS"));
+    backend.add_document(ws, document_item(doc, "Doc"), initial);
+    backend.set_plugin_host(host);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::new(
             gpui_kit::point(px(0.), px(0.)),
@@ -630,7 +519,6 @@ fn editor_ext_wiring_and_payload_schemas(cx: &mut gpui_kit::TestAppContext) {
     .unwrap();
     cx.run_until_parked();
 
-    // Open document in Source mode.
     cx.update_window(handle, |_, window, cx| {
         workbench.update(cx, |wb, cx| {
             wb.open_document(doc, window, cx);
@@ -640,27 +528,58 @@ fn editor_ext_wiring_and_payload_schemas(cx: &mut gpui_kit::TestAppContext) {
     .unwrap();
     cx.run_until_parked();
 
-    // 1. Verify `inline.render` sent spec-compliant {"document", "matches": [{"pattern", "text", "start", "end"}]}.
+    EditorExtFixture {
+        ws,
+        doc,
+        initial,
+        requests,
+        handle,
+        workbench,
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[gpui_kit::test]
+fn editor_ext_inline_render_and_rendered_mode(cx: &mut gpui_kit::TestAppContext) {
+    use gpui_kit::AppContext as _;
+    use gpui_kit::test::TestWindowExt as _;
+
+    let f = open_editor_ext_workbench(cx);
     {
-        let reqs = requests.borrow();
+        let reqs = f.requests.borrow();
         let (_, inline_params) = reqs
             .iter()
             .find(|(m, _)| m == "inline.render")
             .expect("inline.render should be sent on document open");
-        assert_eq!(inline_params["document"], document_id(ws, doc));
+        assert_eq!(inline_params["document"], document_id(f.ws, f.doc));
         let matches = inline_params["matches"].as_array().unwrap();
         assert_eq!(matches.len(), 1);
         assert_eq!(matches[0]["pattern"], "dice");
         assert_eq!(matches[0]["text"], "`dice: 2d6`");
         assert_eq!(
             matches[0]["start"].as_u64().unwrap() as usize,
-            initial.find("`dice: 2d6`").unwrap()
+            f.initial.find("`dice: 2d6`").unwrap()
         );
     }
 
-    // 2. Verify `decoration.activate` sends {"document", "decoration"} via Command::ActivateDecoration.
-    cx.update_window(handle, |_, window, cx| {
-        workbench.update(cx, |wb, cx| {
+    cx.update_window(f.handle, |_, window, cx| {
+        f.workbench.update(cx, |wb, cx| {
+            wb.run_command(crate::shared::commands::Command::EditRendered, window, cx);
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[gpui_kit::test]
+fn editor_ext_decoration_activate_sends_schema(cx: &mut gpui_kit::TestAppContext) {
+    use gpui_kit::AppContext as _;
+
+    let f = open_editor_ext_workbench(cx);
+    cx.update_window(f.handle, |_, window, cx| {
+        f.workbench.update(cx, |wb, cx| {
             let body = wb.editor().unwrap().read(cx).body().clone();
             body.update(cx, |b, cx| b.set_selected_range(2..2, cx));
             if let Some(rendered) = wb.active_tab().and_then(|t| t.rendered.clone()) {
@@ -676,20 +595,25 @@ fn editor_ext_wiring_and_payload_schemas(cx: &mut gpui_kit::TestAppContext) {
     })
     .unwrap();
     cx.run_until_parked();
-    {
-        let reqs = requests.borrow();
-        let (_, act_params) = reqs
-            .iter()
-            .find(|(m, _)| m == "decoration.activate")
-            .expect("decoration.activate should be sent");
-        assert_eq!(act_params["document"], document_id(ws, doc));
-        assert_eq!(act_params["decoration"], "typo-1");
-        assert!(act_params.get("id").is_none());
-    }
 
-    // 3. Verify `editor.key` handled edit in table context.
-    cx.update_window(handle, |_, window, cx| {
-        workbench.update(cx, |wb, cx| {
+    let reqs = f.requests.borrow();
+    let (_, act_params) = reqs
+        .iter()
+        .find(|(m, _)| m == "decoration.activate")
+        .expect("decoration.activate should be sent");
+    assert_eq!(act_params["document"], document_id(f.ws, f.doc));
+    assert_eq!(act_params["decoration"], "typo-1");
+    assert!(act_params.get("id").is_none());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[gpui_kit::test]
+fn editor_ext_key_handler_applies_table_edit(cx: &mut gpui_kit::TestAppContext) {
+    use gpui_kit::{AppContext as _, Keystroke};
+
+    let f = open_editor_ext_workbench(cx);
+    cx.update_window(f.handle, |_, window, cx| {
+        f.workbench.update(cx, |wb, cx| {
             let body = wb.editor().unwrap().read(cx).body().clone();
             body.update(cx, |b, cx| b.set_selected_range(3..3, cx));
             let tab = Keystroke::parse("tab").unwrap();
@@ -698,8 +622,9 @@ fn editor_ext_wiring_and_payload_schemas(cx: &mut gpui_kit::TestAppContext) {
     })
     .unwrap();
     cx.run_until_parked();
+
     let after_key = cx.read(|cx| {
-        workbench
+        f.workbench
             .read(cx)
             .editor()
             .unwrap()
@@ -713,10 +638,16 @@ fn editor_ext_wiring_and_payload_schemas(cx: &mut gpui_kit::TestAppContext) {
         after_key.starts_with("| a | next"),
         "expected plugin editor.key edit, got: {after_key:?}"
     );
+}
 
-    // 4. Verify `editor.paste` schema (document, selection, items, drop) + handled insert AND unhandled fallback.
-    cx.update_window(handle, |_, window, cx| {
-        workbench.update(cx, |wb, cx| {
+#[cfg(not(target_arch = "wasm32"))]
+#[gpui_kit::test]
+fn editor_ext_paste_handled_and_unhandled_fallback(cx: &mut gpui_kit::TestAppContext) {
+    use gpui_kit::{AppContext as _, ClipboardItem};
+
+    let f = open_editor_ext_workbench(cx);
+    cx.update_window(f.handle, |_, window, cx| {
+        f.workbench.update(cx, |wb, cx| {
             let body = wb.editor().unwrap().read(cx).body().clone();
             body.update(cx, |b, cx| b.set_selected_range(0..0, cx));
             let handled_item = ClipboardItem::new_string("https://example.com/handle-me".into());
@@ -725,20 +656,21 @@ fn editor_ext_wiring_and_payload_schemas(cx: &mut gpui_kit::TestAppContext) {
     })
     .unwrap();
     cx.run_until_parked();
+
     {
-        let reqs = requests.borrow();
+        let reqs = f.requests.borrow();
         let (_, paste_params) = reqs
             .iter()
             .find(|(m, _)| m == "editor.paste")
             .expect("editor.paste should be sent");
-        assert_eq!(paste_params["document"], document_id(ws, doc));
+        assert_eq!(paste_params["document"], document_id(f.ws, f.doc));
         assert_eq!(paste_params["drop"], false);
         assert_eq!(paste_params["selection"]["start"], 0);
         assert_eq!(paste_params["selection"]["end"], 0);
         assert_eq!(paste_params["items"][0]["type"], "text/uri-list");
     }
     let after_paste = cx.read(|cx| {
-        workbench
+        f.workbench
             .read(cx)
             .editor()
             .unwrap()
@@ -753,9 +685,8 @@ fn editor_ext_wiring_and_payload_schemas(cx: &mut gpui_kit::TestAppContext) {
         "expected plugin paste insert, got: {after_paste:?}"
     );
 
-    // Unhandled paste must fall back to inserting the clipboard text.
-    cx.update_window(handle, |_, window, cx| {
-        workbench.update(cx, |wb, cx| {
+    cx.update_window(f.handle, |_, window, cx| {
+        f.workbench.update(cx, |wb, cx| {
             let body = wb.editor().unwrap().read(cx).body().clone();
             body.update(cx, |b, cx| b.set_selected_range(0..0, cx));
             let fallback_item = ClipboardItem::new_string("https://example.com/plain".into());
@@ -765,7 +696,7 @@ fn editor_ext_wiring_and_payload_schemas(cx: &mut gpui_kit::TestAppContext) {
     .unwrap();
     cx.run_until_parked();
     let after_fallback = cx.read(|cx| {
-        workbench
+        f.workbench
             .read(cx)
             .editor()
             .unwrap()
@@ -779,14 +710,4 @@ fn editor_ext_wiring_and_payload_schemas(cx: &mut gpui_kit::TestAppContext) {
         after_fallback.starts_with("https://example.com/plain"),
         "expected unhandled paste fallback, got: {after_fallback:?}"
     );
-
-    // 5. Switch to Rendered mode and verify inline part renders without panic.
-    cx.update_window(handle, |_, window, cx| {
-        workbench.update(cx, |wb, cx| {
-            wb.run_command(crate::shared::commands::Command::EditRendered, window, cx);
-        });
-        window.render_frame(cx);
-    })
-    .unwrap();
-    cx.run_until_parked();
 }

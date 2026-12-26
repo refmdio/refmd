@@ -438,16 +438,12 @@ mod tests {
     use std::rc::Rc;
 
     use futures::channel::oneshot;
-    use futures::stream::LocalBoxStream;
     use gpui_kit::{
-        AppContext as _, Bounds, SharedString, TestAppContext, WindowBounds, WindowOptions, px,
-        size,
+        AppContext as _, Bounds, TestAppContext, WindowBounds, WindowOptions, px, size,
     };
 
     use super::{Hooks, Workbench};
-    use crate::shared::{
-        Backend, BackendEvent, DocumentItem, Features, ItemId, Reply, SearchItem, WorkspaceItem,
-    };
+    use crate::shared::{DocumentItem, ItemId, SearchItem, WorkspaceItem};
 
     const WS_A: ItemId = ItemId([0xA1; 16]);
     const WS_B: ItemId = ItemId([0xB2; 16]);
@@ -475,93 +471,71 @@ mod tests {
         }
     }
 
+    type PendingDocs = Rc<RefCell<VecDeque<(ItemId, oneshot::Sender<Vec<DocumentItem>>)>>>;
+    type PendingSettings =
+        Rc<RefCell<std::collections::BTreeMap<String, VecDeque<oneshot::Sender<Option<String>>>>>>;
+
     struct ControlledBackend {
-        hold_requests: Cell<bool>,
+        inner: Rc<crate::testing::TestBackend>,
         workspaces_list: Vec<WorkspaceItem>,
-        doc_calls: RefCell<Vec<ItemId>>,
-        pending_workspaces: RefCell<VecDeque<oneshot::Sender<Vec<WorkspaceItem>>>>,
-        pending_docs: RefCell<VecDeque<(ItemId, oneshot::Sender<Vec<DocumentItem>>)>>,
+        hold_requests: Rc<Cell<bool>>,
+        doc_calls: Rc<RefCell<Vec<ItemId>>>,
+        pending_workspaces: Rc<RefCell<VecDeque<oneshot::Sender<Vec<WorkspaceItem>>>>>,
+        pending_docs: PendingDocs,
     }
 
     impl ControlledBackend {
         fn new() -> Rc<Self> {
+            let inner = crate::testing::TestBackend::new();
+            inner.set_label("controlled.example");
+            let hold_requests = Rc::new(Cell::new(false));
+            let workspaces_list = vec![ws_item(WS_A, "Alpha", true), ws_item(WS_B, "Beta", false)];
+            let doc_calls = Rc::new(RefCell::new(Vec::new()));
+            let pending_workspaces = Rc::new(RefCell::new(VecDeque::new()));
+            let pending_docs = Rc::new(RefCell::new(VecDeque::new()));
+
+            let hold_ws = hold_requests.clone();
+            let ws_list = workspaces_list.clone();
+            let pend_ws = pending_workspaces.clone();
+            inner.on_workspaces(move || {
+                if !hold_ws.get() {
+                    return Box::pin(futures::future::ready(Ok(ws_list.clone())));
+                }
+                let (tx, rx) = oneshot::channel();
+                pend_ws.borrow_mut().push_back(tx);
+                Box::pin(async move { rx.await.map_err(|_| "dropped".to_owned()) })
+            });
+
+            let hold_d = hold_requests.clone();
+            let calls_d = doc_calls.clone();
+            let pend_d = pending_docs.clone();
+            inner.on_documents(move |workspace| {
+                calls_d.borrow_mut().push(workspace);
+                if !hold_d.get() {
+                    let initial = if workspace == WS_A {
+                        vec![doc_item(1, "Boot Alpha")]
+                    } else {
+                        vec![doc_item(2, "Boot Beta")]
+                    };
+                    return Box::pin(futures::future::ready(Ok(initial)));
+                }
+                let (tx, rx) = oneshot::channel();
+                pend_d.borrow_mut().push_back((workspace, tx));
+                Box::pin(async move { rx.await.map_err(|_| "dropped".to_owned()) })
+            });
+
             Rc::new(Self {
-                hold_requests: Cell::new(false),
-                workspaces_list: vec![ws_item(WS_A, "Alpha", true), ws_item(WS_B, "Beta", false)],
-                doc_calls: RefCell::new(Vec::new()),
-                pending_workspaces: RefCell::new(VecDeque::new()),
-                pending_docs: RefCell::new(VecDeque::new()),
+                inner,
+                workspaces_list,
+                hold_requests,
+                doc_calls,
+                pending_workspaces,
+                pending_docs,
             })
         }
     }
 
-    impl Backend for ControlledBackend {
-        fn label(&self) -> SharedString {
-            "controlled.example".into()
-        }
-
-        fn features(&self) -> Features {
-            Features::default()
-        }
-
-        fn workspaces(&self) -> Reply<Vec<WorkspaceItem>> {
-            if !self.hold_requests.get() {
-                return Box::pin(futures::future::ready(Ok(self.workspaces_list.clone())));
-            }
-            let (tx, rx) = oneshot::channel();
-            self.pending_workspaces.borrow_mut().push_back(tx);
-            Box::pin(async move { rx.await.map_err(|_| "dropped".to_owned()) })
-        }
-
-        fn documents(&self, workspace: ItemId) -> Reply<Vec<DocumentItem>> {
-            self.doc_calls.borrow_mut().push(workspace);
-            if !self.hold_requests.get() {
-                let initial = if workspace == WS_A {
-                    vec![doc_item(1, "Boot Alpha")]
-                } else {
-                    vec![doc_item(2, "Boot Beta")]
-                };
-                return Box::pin(futures::future::ready(Ok(initial)));
-            }
-            let (tx, rx) = oneshot::channel();
-            self.pending_docs.borrow_mut().push_back((workspace, tx));
-            Box::pin(async move { rx.await.map_err(|_| "dropped".to_owned()) })
-        }
-
-        fn document_text(&self, _: ItemId, _: ItemId) -> Reply<String> {
-            Box::pin(futures::future::ready(Ok(String::new())))
-        }
-
-        fn search(&self, _: String) -> Reply<Vec<SearchItem>> {
-            Box::pin(futures::future::ready(Ok(Vec::new())))
-        }
-
-        fn create_workspace(&self, _: String) -> Reply<ItemId> {
-            Box::pin(futures::future::ready(Ok(WS_A)))
-        }
-
-        fn create_document(
-            &self,
-            _: ItemId,
-            _: String,
-            _: String,
-            _: Option<ItemId>,
-        ) -> Reply<ItemId> {
-            Box::pin(futures::future::ready(Ok(ItemId([9; 16]))))
-        }
-
-        fn set_text(&self, _: ItemId, _: ItemId, _: String) -> Reply<()> {
-            Box::pin(futures::future::ready(Ok(())))
-        }
-
-        fn rename(&self, _: ItemId, _: ItemId, _: String) -> Reply<()> {
-            Box::pin(futures::future::ready(Ok(())))
-        }
-
-        fn take_events(&self) -> Option<LocalBoxStream<'static, BackendEvent>> {
-            None
-        }
-    }
+    crate::testing::delegate_backend!(ControlledBackend, inner);
 
     impl crate::shared::manage::Manage for ControlledBackend {}
     impl crate::shared::comments::Comments for ControlledBackend {}
@@ -709,145 +683,112 @@ mod tests {
     }
 
     struct SidebarPerfBackend {
-        documents_list: RefCell<Vec<DocumentItem>>,
-        texts: RefCell<std::collections::BTreeMap<ItemId, String>>,
-        search_hits: RefCell<Vec<SearchItem>>,
-        search_calls: Cell<usize>,
-        unindexed: Cell<u64>,
-        settings: RefCell<std::collections::BTreeMap<String, String>>,
-        setting_writes: RefCell<Vec<(String, String)>>,
-        hold_layout_setting: Cell<bool>,
-        pending_layout_setting: RefCell<Option<oneshot::Sender<Option<String>>>>,
-        fail_set_setting: Cell<bool>,
+        inner: Rc<crate::testing::TestBackend>,
+        documents_list: Rc<RefCell<Vec<DocumentItem>>>,
+        texts: Rc<RefCell<std::collections::BTreeMap<ItemId, String>>>,
+        search_hits: Rc<RefCell<Vec<SearchItem>>>,
+        search_calls: Rc<Cell<usize>>,
+        settings: Rc<RefCell<std::collections::BTreeMap<String, String>>>,
+        setting_writes: Rc<RefCell<Vec<(String, String)>>>,
+        hold_layout_setting: Rc<Cell<bool>>,
+        pending_layout_setting: Rc<RefCell<Option<oneshot::Sender<Option<String>>>>>,
+        fail_set_setting: Rc<Cell<bool>>,
     }
 
     impl SidebarPerfBackend {
         fn new() -> Rc<Self> {
+            let inner = crate::testing::TestBackend::new();
+            inner.set_label("sidebar-perf.example");
+            inner.add_workspace(ws_item(WS_A, "Alpha", true));
+            let documents_list = Rc::new(RefCell::new(Vec::new()));
+            let texts = Rc::new(RefCell::new(std::collections::BTreeMap::new()));
+            let search_hits = Rc::new(RefCell::new(Vec::<SearchItem>::new()));
+            let search_calls = Rc::new(Cell::new(0));
+            let settings = Rc::new(RefCell::new(std::collections::BTreeMap::new()));
+            let setting_writes = Rc::new(RefCell::new(Vec::new()));
+            let hold_layout_setting = Rc::new(Cell::new(false));
+            let pending_layout_setting = Rc::new(RefCell::new(None));
+            let fail_set_setting = Rc::new(Cell::new(false));
+
+            let docs = documents_list.clone();
+            inner
+                .on_documents(move |_| Box::pin(futures::future::ready(Ok(docs.borrow().clone()))));
+
+            let t = texts.clone();
+            inner.on_document_text(move |_, resource| {
+                Box::pin(futures::future::ready(Ok(t
+                    .borrow()
+                    .get(&resource)
+                    .cloned()
+                    .unwrap_or_default())))
+            });
+
+            let calls = search_calls.clone();
+            let hits_ref = search_hits.clone();
+            inner.on_search(move |query| {
+                calls.set(calls.get() + 1);
+                let q = query.to_lowercase();
+                let hits: Vec<SearchItem> = hits_ref
+                    .borrow()
+                    .iter()
+                    .filter(|hit| {
+                        hit.title.to_lowercase().contains(&q)
+                            || hit
+                                .snippet
+                                .as_ref()
+                                .is_some_and(|s| s.to_lowercase().contains(&q))
+                    })
+                    .cloned()
+                    .collect();
+                Box::pin(futures::future::ready(Ok(hits)))
+            });
+
+            let hold = hold_layout_setting.clone();
+            let pend = pending_layout_setting.clone();
+            let s_get = settings.clone();
+            inner.on_setting(move |name| {
+                if name == crate::shared::layout::SETTING && hold.get() {
+                    let (tx, rx) = oneshot::channel();
+                    *pend.borrow_mut() = Some(tx);
+                    return Box::pin(async move { rx.await.map_err(|_| "dropped".to_owned()) });
+                }
+                Box::pin(futures::future::ready(Ok(s_get
+                    .borrow()
+                    .get(name)
+                    .cloned())))
+            });
+
+            let fail = fail_set_setting.clone();
+            let s_set = settings.clone();
+            let writes = setting_writes.clone();
+            inner.on_set_setting(move |name, value| {
+                if fail.get()
+                    && (name == crate::shared::layout::SETTING
+                        || name == crate::shared::layout::WORKSPACE_LAYOUTS_SETTING)
+                {
+                    return Box::pin(futures::future::ready(Err("disk write failed".to_owned())));
+                }
+                s_set.borrow_mut().insert(name.to_owned(), value.clone());
+                writes.borrow_mut().push((name.to_owned(), value));
+                Box::pin(futures::future::ready(Ok(())))
+            });
+
             Rc::new(Self {
-                documents_list: RefCell::new(Vec::new()),
-                texts: RefCell::new(std::collections::BTreeMap::new()),
-                search_hits: RefCell::new(Vec::new()),
-                search_calls: Cell::new(0),
-                unindexed: Cell::new(0),
-                settings: RefCell::new(std::collections::BTreeMap::new()),
-                setting_writes: RefCell::new(Vec::new()),
-                hold_layout_setting: Cell::new(false),
-                pending_layout_setting: RefCell::new(None),
-                fail_set_setting: Cell::new(false),
+                inner,
+                documents_list,
+                texts,
+                search_hits,
+                search_calls,
+                settings,
+                setting_writes,
+                hold_layout_setting,
+                pending_layout_setting,
+                fail_set_setting,
             })
         }
     }
 
-    impl Backend for SidebarPerfBackend {
-        fn label(&self) -> SharedString {
-            "sidebar-perf.example".into()
-        }
-
-        fn features(&self) -> Features {
-            Features::default()
-        }
-
-        fn workspaces(&self) -> Reply<Vec<WorkspaceItem>> {
-            Box::pin(futures::future::ready(Ok(vec![ws_item(
-                WS_A, "Alpha", true,
-            )])))
-        }
-
-        fn documents(&self, _: ItemId) -> Reply<Vec<DocumentItem>> {
-            Box::pin(futures::future::ready(Ok(self
-                .documents_list
-                .borrow()
-                .clone())))
-        }
-
-        fn document_text(&self, _: ItemId, resource: ItemId) -> Reply<String> {
-            Box::pin(futures::future::ready(Ok(self
-                .texts
-                .borrow()
-                .get(&resource)
-                .cloned()
-                .unwrap_or_default())))
-        }
-
-        fn search(&self, query: String) -> Reply<Vec<SearchItem>> {
-            self.search_calls.set(self.search_calls.get() + 1);
-            let q = query.to_lowercase();
-            let hits: Vec<SearchItem> = self
-                .search_hits
-                .borrow()
-                .iter()
-                .filter(|hit| {
-                    hit.title.to_lowercase().contains(&q)
-                        || hit
-                            .snippet
-                            .as_ref()
-                            .is_some_and(|s| s.to_lowercase().contains(&q))
-                })
-                .cloned()
-                .collect();
-            Box::pin(futures::future::ready(Ok(hits)))
-        }
-
-        fn unindexed_documents(&self) -> u64 {
-            self.unindexed.get()
-        }
-
-        fn setting(&self, name: &str) -> Reply<Option<String>> {
-            if name == crate::shared::layout::SETTING && self.hold_layout_setting.get() {
-                let (tx, rx) = oneshot::channel();
-                *self.pending_layout_setting.borrow_mut() = Some(tx);
-                return Box::pin(async move { rx.await.map_err(|_| "dropped".to_owned()) });
-            }
-            Box::pin(futures::future::ready(Ok(self
-                .settings
-                .borrow()
-                .get(name)
-                .cloned())))
-        }
-
-        fn set_setting(&self, name: &str, value: String) -> Reply<()> {
-            if self.fail_set_setting.get()
-                && (name == crate::shared::layout::SETTING
-                    || name == crate::shared::layout::WORKSPACE_LAYOUTS_SETTING)
-            {
-                return Box::pin(futures::future::ready(Err("disk write failed".to_owned())));
-            }
-            self.settings
-                .borrow_mut()
-                .insert(name.to_owned(), value.clone());
-            self.setting_writes
-                .borrow_mut()
-                .push((name.to_owned(), value));
-            Box::pin(futures::future::ready(Ok(())))
-        }
-
-        fn create_workspace(&self, _: String) -> Reply<ItemId> {
-            Box::pin(futures::future::ready(Ok(WS_A)))
-        }
-
-        fn create_document(
-            &self,
-            _: ItemId,
-            _: String,
-            _: String,
-            _: Option<ItemId>,
-        ) -> Reply<ItemId> {
-            Box::pin(futures::future::ready(Ok(ItemId([9; 16]))))
-        }
-
-        fn set_text(&self, _: ItemId, resource: ItemId, text: String) -> Reply<()> {
-            self.texts.borrow_mut().insert(resource, text);
-            Box::pin(futures::future::ready(Ok(())))
-        }
-
-        fn rename(&self, _: ItemId, _: ItemId, _: String) -> Reply<()> {
-            Box::pin(futures::future::ready(Ok(())))
-        }
-
-        fn take_events(&self) -> Option<LocalBoxStream<'static, BackendEvent>> {
-            None
-        }
-    }
+    crate::testing::delegate_backend!(SidebarPerfBackend, inner);
 
     impl crate::shared::manage::Manage for SidebarPerfBackend {}
     impl crate::shared::comments::Comments for SidebarPerfBackend {}
@@ -898,7 +839,7 @@ mod tests {
                 });
             }
         }
-        backend.unindexed.set(4);
+        backend.inner.unindexed.set(4);
 
         let (handle, workbench) = crate::shared::open_test_window(
             WindowOptions {
@@ -971,7 +912,7 @@ mod tests {
             50
         );
         let calls_before_poll = backend.search_calls.get();
-        backend.unindexed.set(2);
+        backend.inner.unindexed.set(2);
         cx.executor()
             .advance_clock(std::time::Duration::from_millis(1200));
         cx.run_until_parked();
@@ -1032,7 +973,7 @@ mod tests {
 
         // Search 200 hits again (with unindexed > 0) and click hit #2 to open its document;
         // `open_hit` must call `update_results` so `unindexed`, `research`, and `search_list` reset cleanly.
-        backend.unindexed.set(3);
+        backend.inner.unindexed.set(3);
         cx.update_window(handle, |_, window, cx| {
             workbench.update(cx, |wb, cx| {
                 wb.search
@@ -1417,95 +1358,72 @@ mod tests {
     }
 
     struct AsyncStartupBackend {
+        inner: Rc<crate::testing::TestBackend>,
         workspaces_list: Vec<WorkspaceItem>,
-        doc_calls: RefCell<Vec<ItemId>>,
-        pending_workspaces: RefCell<VecDeque<oneshot::Sender<Vec<WorkspaceItem>>>>,
-        pending_docs: RefCell<VecDeque<(ItemId, oneshot::Sender<Vec<DocumentItem>>)>>,
-        pending_settings:
-            RefCell<std::collections::BTreeMap<String, VecDeque<oneshot::Sender<Option<String>>>>>,
+        doc_calls: Rc<RefCell<Vec<ItemId>>>,
+        pending_workspaces: Rc<RefCell<VecDeque<oneshot::Sender<Vec<WorkspaceItem>>>>>,
+        pending_docs: PendingDocs,
+        pending_settings: PendingSettings,
     }
 
     impl AsyncStartupBackend {
         fn new() -> Rc<Self> {
+            let inner = crate::testing::TestBackend::new();
+            inner.set_label("async-startup.example");
+            let doc_calls = Rc::new(RefCell::new(Vec::new()));
+            let pending_workspaces = Rc::new(RefCell::new(VecDeque::new()));
+            let pending_docs = Rc::new(RefCell::new(VecDeque::new()));
+            let pending_settings = Rc::new(RefCell::new(std::collections::BTreeMap::<
+                String,
+                VecDeque<oneshot::Sender<Option<String>>>,
+            >::new()));
+
+            let pw = pending_workspaces.clone();
+            inner.on_workspaces(move || {
+                let (tx, rx) = oneshot::channel();
+                pw.borrow_mut().push_back(tx);
+                Box::pin(async move { rx.await.map_err(|_| "dropped".to_owned()) })
+            });
+
+            let calls = doc_calls.clone();
+            let pd = pending_docs.clone();
+            inner.on_documents(move |workspace| {
+                calls.borrow_mut().push(workspace);
+                let (tx, rx) = oneshot::channel();
+                pd.borrow_mut().push_back((workspace, tx));
+                Box::pin(async move { rx.await.map_err(|_| "dropped".to_owned()) })
+            });
+
+            inner.on_document_text(|_, resource| {
+                Box::pin(futures::future::ready(Ok(format!(
+                    "# Body of {}",
+                    resource.encode()
+                ))))
+            });
+
+            let ps = pending_settings.clone();
+            inner.on_setting(move |name| {
+                let (tx, rx) = oneshot::channel();
+                ps.borrow_mut()
+                    .entry(name.to_owned())
+                    .or_default()
+                    .push_back(tx);
+                Box::pin(async move { rx.await.map_err(|_| "dropped".to_owned()) })
+            });
+
+            let workspaces_list = vec![ws_item(WS_A, "Alpha", true), ws_item(WS_B, "Beta", false)];
             Rc::new(Self {
-                workspaces_list: vec![ws_item(WS_A, "Alpha", true), ws_item(WS_B, "Beta", false)],
-                doc_calls: RefCell::new(Vec::new()),
-                pending_workspaces: RefCell::new(VecDeque::new()),
-                pending_docs: RefCell::new(VecDeque::new()),
-                pending_settings: RefCell::new(std::collections::BTreeMap::new()),
+                inner,
+                workspaces_list,
+                doc_calls,
+                pending_workspaces,
+                pending_docs,
+                pending_settings,
             })
         }
     }
 
-    impl Backend for AsyncStartupBackend {
-        fn label(&self) -> SharedString {
-            "async-startup.example".into()
-        }
-
-        fn features(&self) -> Features {
-            Features::default()
-        }
-
-        fn workspaces(&self) -> Reply<Vec<WorkspaceItem>> {
-            let (tx, rx) = oneshot::channel();
-            self.pending_workspaces.borrow_mut().push_back(tx);
-            Box::pin(async move { rx.await.map_err(|_| "dropped".to_owned()) })
-        }
-
-        fn documents(&self, workspace: ItemId) -> Reply<Vec<DocumentItem>> {
-            self.doc_calls.borrow_mut().push(workspace);
-            let (tx, rx) = oneshot::channel();
-            self.pending_docs.borrow_mut().push_back((workspace, tx));
-            Box::pin(async move { rx.await.map_err(|_| "dropped".to_owned()) })
-        }
-
-        fn document_text(&self, _: ItemId, resource: ItemId) -> Reply<String> {
-            Box::pin(futures::future::ready(Ok(format!(
-                "# Body of {}",
-                resource.encode()
-            ))))
-        }
-
-        fn search(&self, _: String) -> Reply<Vec<SearchItem>> {
-            Box::pin(futures::future::ready(Ok(Vec::new())))
-        }
-
-        fn setting(&self, name: &str) -> Reply<Option<String>> {
-            let (tx, rx) = oneshot::channel();
-            self.pending_settings
-                .borrow_mut()
-                .entry(name.to_owned())
-                .or_default()
-                .push_back(tx);
-            Box::pin(async move { rx.await.map_err(|_| "dropped".to_owned()) })
-        }
-
-        fn create_workspace(&self, _: String) -> Reply<ItemId> {
-            Box::pin(futures::future::ready(Ok(WS_A)))
-        }
-
-        fn create_document(
-            &self,
-            _: ItemId,
-            _: String,
-            _: String,
-            _: Option<ItemId>,
-        ) -> Reply<ItemId> {
-            Box::pin(futures::future::ready(Ok(ItemId([9; 16]))))
-        }
-
-        fn set_text(&self, _: ItemId, _: ItemId, _: String) -> Reply<()> {
-            Box::pin(futures::future::ready(Ok(())))
-        }
-
-        fn rename(&self, _: ItemId, _: ItemId, _: String) -> Reply<()> {
-            Box::pin(futures::future::ready(Ok(())))
-        }
-
-        fn take_events(&self) -> Option<LocalBoxStream<'static, BackendEvent>> {
-            None
-        }
-    }
+    crate::testing::delegate_backend!(AsyncStartupBackend, inner);
 
     impl crate::shared::manage::Manage for AsyncStartupBackend {}
     impl crate::shared::comments::Comments for AsyncStartupBackend {}

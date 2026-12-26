@@ -3,7 +3,7 @@ use super::*;
 #[gpui_kit::test]
 fn tabs_split_move_close_and_return_after_a_restart(cx: &mut TestAppContext) {
     init(cx);
-    let (backend, _senders) = Memory::new();
+    let (backend, _senders) = memory_backend();
     let (handle, workbench) = open(cx, &backend);
     act(cx, handle, &workbench, |wb, window, cx| {
         wb.open_document(ALPHA, window, cx);
@@ -75,7 +75,7 @@ fn tabs_split_move_close_and_return_after_a_restart(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn the_palette_runs_commands_and_shortcuts_can_be_changed(cx: &mut TestAppContext) {
     init(cx);
-    let (backend, _senders) = Memory::new();
+    let (backend, _senders) = memory_backend();
     let (handle, workbench) = open(cx, &backend);
     act(cx, handle, &workbench, |wb, window, cx| {
         wb.open_document(ALPHA, window, cx);
@@ -133,10 +133,10 @@ fn the_palette_runs_commands_and_shortcuts_can_be_changed(cx: &mut TestAppContex
         window.close_dialog(cx);
         window.focus(&wb.focus, cx);
     });
-    let documents = backend.documents.borrow().len();
+    let documents = backend.documents.borrow()[&WORKSPACE].len();
     press(cx, handle, "ctrl-n");
     assert_eq!(panes(cx, &workbench).len(), 3);
-    assert_eq!(backend.documents.borrow().len(), documents);
+    assert_eq!(backend.documents.borrow()[&WORKSPACE].len(), documents);
 }
 
 /// The new tab button opens an empty tab that offers to create a document
@@ -144,7 +144,7 @@ fn the_palette_runs_commands_and_shortcuts_can_be_changed(cx: &mut TestAppContex
 #[gpui_kit::test]
 fn the_new_tab_button_opens_an_empty_tab(cx: &mut TestAppContext) {
     init(cx);
-    let (backend, _senders) = Memory::new();
+    let (backend, _senders) = memory_backend();
     let (handle, workbench) = open(cx, &backend);
     act(cx, handle, &workbench, |wb, window, cx| {
         wb.open_document(ALPHA, window, cx)
@@ -169,7 +169,7 @@ fn the_new_tab_button_opens_an_empty_tab(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn closing_the_last_tab_leaves_a_new_tab(cx: &mut TestAppContext) {
     init(cx);
-    let (backend, _senders) = Memory::new();
+    let (backend, _senders) = memory_backend();
     let (handle, workbench) = open(cx, &backend);
     act(cx, handle, &workbench, |wb, window, cx| {
         wb.open_document(ALPHA, window, cx)
@@ -193,7 +193,7 @@ fn closing_the_last_tab_leaves_a_new_tab(cx: &mut TestAppContext) {
 fn tabs_and_documents_go_where_they_are_dragged(cx: &mut TestAppContext) {
     use gpui_kit::{ElementId, point, px};
     init(cx);
-    let (backend, _senders) = Memory::new();
+    let (backend, _senders) = memory_backend();
     let (handle, workbench) = open(cx, &backend);
     act(cx, handle, &workbench, |wb, window, cx| {
         wb.open_document(ALPHA, window, cx);
@@ -265,7 +265,7 @@ fn a_tabs_menu_moves_it_without_dragging(cx: &mut TestAppContext) {
     use gpui_kit::test::{TestEventExt as _, TestQueryExt as _};
     use gpui_kit::{ElementId, MouseButton};
     init(cx);
-    let (backend, _senders) = Memory::new();
+    let (backend, _senders) = memory_backend();
     let (handle, workbench) = open(cx, &backend);
     act(cx, handle, &workbench, |wb, window, cx| {
         wb.open_document(ALPHA, window, cx);
@@ -311,7 +311,7 @@ fn a_tabs_menu_moves_it_without_dragging(cx: &mut TestAppContext) {
 fn a_document_dropped_in_the_text_is_linked_there(cx: &mut TestAppContext) {
     use gpui_kit::test::TestQueryExt as _;
     init(cx);
-    let (backend, _senders) = Memory::new();
+    let (backend, _senders) = memory_backend();
     let (handle, workbench) = open(cx, &backend);
     act(cx, handle, &workbench, |wb, window, cx| {
         wb.open_document(ALPHA, window, cx);
@@ -341,7 +341,7 @@ fn a_document_dropped_in_the_text_is_linked_there(cx: &mut TestAppContext) {
     })
     .unwrap();
     cx.run_until_parked();
-    let text = backend.text(ALPHA);
+    let text = backend.text_by_resource(ALPHA);
     assert!(text.starts_with("[Beta]("), "{text}");
     assert!(
         text.ends_with("# Alpha\n\nFirst paragraph\n\n- one\n- two"),
@@ -371,7 +371,7 @@ fn a_document_dropped_in_the_text_is_linked_there(cx: &mut TestAppContext) {
     cx.run_until_parked();
     cx.executor().advance_clock(Duration::from_secs(1));
     cx.run_until_parked();
-    let text = backend.text(ALPHA);
+    let text = backend.text_by_resource(ALPHA);
     assert!(text.contains("First paragraph[Beta]("), "{text}");
 }
 
@@ -384,7 +384,7 @@ fn a_document_dropped_in_the_text_is_linked_there(cx: &mut TestAppContext) {
 fn a_split_view_shows_plain_markdown_and_the_view_that_follows_it(cx: &mut TestAppContext) {
     use crate::shared::layout::OpenMode;
     init(cx);
-    let (backend, _senders) = Memory::new();
+    let (backend, _senders) = memory_backend();
     let (handle, workbench) = open(cx, &backend);
     act(cx, handle, &workbench, |wb, window, cx| {
         wb.set_open_mode(OpenMode::Split, cx);
@@ -476,7 +476,7 @@ fn split_view_toggles_unlinks_and_drops_independently(cx: &mut TestAppContext) {
     use crate::shared::dragging::{DraggedItem, DropTarget};
     use crate::shared::layout::OpenMode;
     init(cx);
-    let (backend, _senders) = Memory::new();
+    let (backend, _senders) = memory_backend();
     let (handle, workbench) = open(cx, &backend);
     act(cx, handle, &workbench, |wb, window, cx| {
         wb.set_open_mode(OpenMode::Split, cx);
@@ -561,7 +561,7 @@ fn split_view_toggles_unlinks_and_drops_independently(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn the_open_mode_is_chosen_in_the_settings(cx: &mut TestAppContext) {
     init(cx);
-    let (backend, _senders) = Memory::new();
+    let (backend, _senders) = memory_backend();
     let (handle, workbench) = open(cx, &backend);
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -609,7 +609,7 @@ fn plain_markdown_has_line_numbers(cx: &mut TestAppContext) {
             assert_eq!(gutter.map(|color| color.a), Some(0.));
         });
     }
-    let (backend, _senders) = Memory::new();
+    let (backend, _senders) = memory_backend();
     let (handle, workbench) = open(cx, &backend);
     act(cx, handle, &workbench, |wb, window, cx| {
         wb.open_document(ALPHA, window, cx);
@@ -650,7 +650,7 @@ fn plain_markdown_has_line_numbers(cx: &mut TestAppContext) {
 fn a_document_open_already_keeps_how_it_shows(cx: &mut TestAppContext) {
     use crate::shared::layout::OpenMode;
     init(cx);
-    let (backend, _senders) = Memory::new();
+    let (backend, _senders) = memory_backend();
     let (handle, workbench) = open(cx, &backend);
     act(cx, handle, &workbench, |wb, window, cx| {
         wb.set_open_mode(OpenMode::Plain, cx);

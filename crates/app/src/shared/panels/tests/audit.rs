@@ -3,60 +3,19 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use futures::stream::LocalBoxStream;
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{
-    AppContext as _, Bounds, SharedString, TestAppContext, WindowBounds, WindowOptions, px, size,
-};
+use gpui_kit::{AppContext as _, Bounds, TestAppContext, WindowBounds, WindowOptions, px, size};
 
 use super::{Audit, AuditKind, AuditLog, AuditPanel, AuditRow, actor, describe};
-use crate::shared::{
-    Backend, BackendEvent, DocumentItem, Features, ItemId, Reply, SearchItem, WorkspaceItem,
-};
+use crate::shared::{ItemId, Reply};
+use crate::testing::{TestBackend, delegate_backend};
 
 struct Fake {
+    inner: Rc<TestBackend>,
     log: RefCell<Result<AuditLog, String>>,
 }
 
-fn ready<T: 'static>(result: Result<T, String>) -> Reply<T> {
-    Box::pin(futures::future::ready(result))
-}
-
-impl Backend for Fake {
-    fn label(&self) -> SharedString {
-        "refmd.example".into()
-    }
-    fn features(&self) -> Features {
-        Features::default()
-    }
-    fn workspaces(&self) -> Reply<Vec<WorkspaceItem>> {
-        ready(Ok(Vec::new()))
-    }
-    fn documents(&self, _: ItemId) -> Reply<Vec<DocumentItem>> {
-        ready(Ok(Vec::new()))
-    }
-    fn document_text(&self, _: ItemId, _: ItemId) -> Reply<String> {
-        ready(Ok(String::new()))
-    }
-    fn search(&self, _: String) -> Reply<Vec<SearchItem>> {
-        ready(Ok(Vec::new()))
-    }
-    fn create_workspace(&self, _: String) -> Reply<ItemId> {
-        ready(Err("unused".into()))
-    }
-    fn create_document(&self, _: ItemId, _: String, _: String, _: Option<ItemId>) -> Reply<ItemId> {
-        ready(Err("unused".into()))
-    }
-    fn set_text(&self, _: ItemId, _: ItemId, _: String) -> Reply<()> {
-        ready(Ok(()))
-    }
-    fn rename(&self, _: ItemId, _: ItemId, _: String) -> Reply<()> {
-        ready(Ok(()))
-    }
-    fn take_events(&self) -> Option<LocalBoxStream<'static, BackendEvent>> {
-        None
-    }
-}
+delegate_backend!(Fake, inner);
 
 impl Audit for Fake {
     fn audit_log(&self, _: ItemId) -> Reply<AuditLog> {
@@ -127,6 +86,7 @@ fn filters_by_document_and_shows_failures(cx: &mut TestAppContext) {
     let mut purge = row(5, AuditKind::Purged, Some(plan), Some("Plan"));
     purge.permitted = false;
     let backend = Rc::new(Fake {
+        inner: TestBackend::new(),
         log: RefCell::new(Ok(AuditLog {
             permitted: true,
             rows: vec![

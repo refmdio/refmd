@@ -2,218 +2,43 @@
 //! later, as the web client's engine worker does.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
-use std::future::Future;
-use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::task::{Context as TaskContext, Poll};
 use std::time::Duration;
 
-use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
-use futures::stream::{LocalBoxStream, StreamExt as _};
+use futures::channel::mpsc::UnboundedSender;
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{
-    AppContext as _, Bounds, SharedString, TestAppContext, WindowBounds, WindowOptions, px, size,
-};
+use gpui_kit::{AppContext as _, Bounds, TestAppContext, WindowBounds, WindowOptions, px, size};
 
 use crate::shared::workbench::{Hooks, Workbench};
-use crate::shared::{
-    Backend, BackendEvent, DocumentItem, Features, ItemId, Reply, SearchItem, Status, WorkspaceItem,
-};
-
-/// A future that is pending once before it is ready, like a message to a
-/// worker and its answer.
-struct Later(bool);
-
-impl Future for Later {
-    type Output = ();
-
-    fn poll(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<()> {
-        if self.0 {
-            Poll::Ready(())
-        } else {
-            self.0 = true;
-            cx.waker().wake_by_ref();
-            Poll::Pending
-        }
-    }
-}
-
-fn later<T: 'static>(result: Result<T, String>) -> Reply<T> {
-    Box::pin(async move {
-        Later(false).await;
-        result
-    })
-}
+use crate::shared::{BackendEvent, DocumentItem, ItemId, Reply, Status, WorkspaceItem};
+use crate::testing::{TestBackend, delegate_backend, later};
 
 #[derive(Default)]
-struct State {
-    workspaces: Vec<WorkspaceItem>,
-    documents: BTreeMap<ItemId, Vec<DocumentItem>>,
-    texts: BTreeMap<(ItemId, ItemId), String>,
-    /// Documents being fetched, as for a device that does not hold them yet.
-    pending: std::collections::BTreeSet<(ItemId, ItemId)>,
-    /// Changed documents that wait to be indexed for search.
-    unindexed: u64,
+struct ExtraState {
     /// The publication the server reports for any document.
     publication: Option<crate::shared::manage::PublicationState>,
     links: crate::shared::manage::Links,
-    next: u8,
 }
 
 struct Fake {
-    state: RefCell<State>,
-    events: RefCell<Option<UnboundedReceiver<BackendEvent>>>,
+    inner: Rc<TestBackend>,
+    extra: RefCell<ExtraState>,
 }
 
 impl Fake {
     fn new() -> (Rc<Self>, UnboundedSender<BackendEvent>) {
-        let (sender, receiver) = unbounded();
+        let (inner, senders) = TestBackend::with_streams();
+        inner.set_async_replies(true);
         let fake = Self {
-            state: RefCell::default(),
-            events: RefCell::new(Some(receiver)),
+            inner,
+            extra: RefCell::default(),
         };
-        (Rc::new(fake), sender)
-    }
-
-    fn id(&self) -> ItemId {
-        let mut state = self.state.borrow_mut();
-        state.next += 1;
-        ItemId([state.next; 16])
+        (Rc::new(fake), senders.events)
     }
 }
 
-impl Backend for Fake {
-    fn label(&self) -> SharedString {
-        "refmd.example".into()
-    }
-
-    fn features(&self) -> Features {
-        Features::default()
-    }
-
-    fn workspaces(&self) -> Reply<Vec<WorkspaceItem>> {
-        later(Ok(self.state.borrow().workspaces.clone()))
-    }
-
-    fn documents(&self, workspace: ItemId) -> Reply<Vec<DocumentItem>> {
-        let documents = self.state.borrow().documents.get(&workspace).cloned();
-        later(Ok(documents.unwrap_or_default()))
-    }
-
-    fn document_text(&self, workspace: ItemId, resource: ItemId) -> Reply<String> {
-        let text = self
-            .state
-            .borrow()
-            .texts
-            .get(&(workspace, resource))
-            .cloned();
-        later(Ok(text.unwrap_or_default()))
-    }
-
-    fn unindexed_documents(&self) -> u64 {
-        self.state.borrow().unindexed
-    }
-
-    fn document_pending(&self, workspace: ItemId, resource: ItemId) -> bool {
-        self.state.borrow().pending.contains(&(workspace, resource))
-    }
-
-    fn search(&self, query: String) -> Reply<Vec<SearchItem>> {
-        let state = self.state.borrow();
-        let hits = state
-            .texts
-            .iter()
-            .filter(|(_, text)| text.contains(&query))
-            .filter_map(|((workspace, resource), _)| {
-                let title = state
-                    .documents
-                    .get(workspace)?
-                    .iter()
-                    .find(|d| d.resource == *resource)?
-                    .title
-                    .clone();
-                Some(SearchItem {
-                    workspace: *workspace,
-                    resource: *resource,
-                    title,
-                    snippet: None,
-                    line: None,
-                })
-            })
-            .collect();
-        later(Ok(hits))
-    }
-
-    fn create_workspace(&self, name: String) -> Reply<ItemId> {
-        let id = self.id();
-        self.state.borrow_mut().workspaces.push(WorkspaceItem {
-            workspace: id,
-            name: Some(name),
-            pending: false,
-            can_edit: true,
-            personal: true,
-            permissions: refmd_model::Permission::bits_of(&refmd_model::Permission::ALL),
-            owned_by_other: false,
-            owner_name: None,
-        });
-        later(Ok(id))
-    }
-
-    fn create_document(
-        &self,
-        workspace: ItemId,
-        title: String,
-        kind: String,
-        parent: Option<ItemId>,
-    ) -> Reply<ItemId> {
-        let id = self.id();
-        self.state
-            .borrow_mut()
-            .documents
-            .entry(workspace)
-            .or_default()
-            .push(DocumentItem {
-                resource: id,
-                title,
-                kind,
-                parent,
-                trashed: None,
-            });
-        later(Ok(id))
-    }
-
-    fn set_text(&self, workspace: ItemId, resource: ItemId, text: String) -> Reply<()> {
-        self.state
-            .borrow_mut()
-            .texts
-            .insert((workspace, resource), text);
-        later(Ok(()))
-    }
-
-    fn rename(&self, workspace: ItemId, resource: ItemId, title: String) -> Reply<()> {
-        let mut state = self.state.borrow_mut();
-        let document = state
-            .documents
-            .get_mut(&workspace)
-            .and_then(|documents| documents.iter_mut().find(|d| d.resource == resource));
-        match document {
-            Some(document) => {
-                document.title = title;
-                later(Ok(()))
-            }
-            None => later(Err("No such document.".to_owned())),
-        }
-    }
-
-    fn take_events(&self) -> Option<LocalBoxStream<'static, BackendEvent>> {
-        self.events
-            .borrow_mut()
-            .take()
-            .map(|events| events.boxed_local())
-    }
-}
+delegate_backend!(Fake, inner);
 
 impl crate::shared::comments::Comments for Fake {}
 
@@ -298,17 +123,22 @@ fn works_with_a_backend_that_answers_later(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let document = cx.read(|cx| workbench.read(cx).editor().unwrap().read(cx).resource());
     {
-        let state = backend.state.borrow();
-        assert_eq!(state.texts[&(workspace, document)], "Hello");
-        assert_eq!(state.documents[&workspace][0].title, "Plan");
+        assert_eq!(
+            backend.inner.texts.borrow()[&(workspace, document)],
+            "Hello"
+        );
+        assert_eq!(
+            backend.inner.documents.borrow()[&workspace][0].title,
+            "Plan"
+        );
     }
 
     // Changes from others reach the open editor, and the connection's state
     // is shown.
     backend
-        .state
-        .borrow_mut()
+        .inner
         .texts
+        .borrow_mut()
         .insert((workspace, document), "Remote: Hello".to_owned());
     events
         .unbounded_send(BackendEvent::Changed {
@@ -364,9 +194,9 @@ fn a_document_being_fetched_shows_that_it_loads(cx: &mut TestAppContext) {
     let (backend, _events) = Fake::new();
     let (workspace, document) = (ItemId([1; 16]), ItemId([2; 16]));
     backend
-        .state
-        .borrow_mut()
+        .inner
         .pending
+        .borrow_mut()
         .insert((workspace, document));
     let (handle, editor) = {
         let backend = backend.clone();
@@ -389,10 +219,11 @@ fn a_document_being_fetched_shows_that_it_loads(cx: &mut TestAppContext) {
 
     // It arrives and is reported as changed.
     {
-        let mut state = backend.state.borrow_mut();
-        state.pending.clear();
-        state
+        backend.inner.pending.borrow_mut().clear();
+        backend
+            .inner
             .texts
+            .borrow_mut()
             .insert((workspace, document), "Fetched text".to_owned());
     }
     cx.update_window(handle, |_, window, cx| {
@@ -419,8 +250,7 @@ fn search_says_while_documents_wait_to_be_indexed(cx: &mut TestAppContext) {
     let (backend, _events) = Fake::new();
     let (workspace, document) = (ItemId([1; 16]), ItemId([2; 16]));
     {
-        let mut state = backend.state.borrow_mut();
-        state.workspaces.push(WorkspaceItem {
+        backend.inner.workspaces.borrow_mut().push(WorkspaceItem {
             workspace,
             name: Some("Team".into()),
             pending: false,
@@ -430,7 +260,7 @@ fn search_says_while_documents_wait_to_be_indexed(cx: &mut TestAppContext) {
             owned_by_other: false,
             owner_name: None,
         });
-        state.documents.insert(
+        backend.inner.documents.borrow_mut().insert(
             workspace,
             vec![DocumentItem {
                 resource: document,
@@ -440,10 +270,12 @@ fn search_says_while_documents_wait_to_be_indexed(cx: &mut TestAppContext) {
                 trashed: None,
             }],
         );
-        state
+        backend
+            .inner
             .texts
+            .borrow_mut()
             .insert((workspace, document), "Goals for the quarter".into());
-        state.unindexed = 5;
+        backend.inner.unindexed.set(5);
     }
     let (handle, workbench) = {
         let backend = backend.clone();
@@ -478,7 +310,7 @@ fn search_says_while_documents_wait_to_be_indexed(cx: &mut TestAppContext) {
 
     // The search runs again while indexing goes on, and the line goes once
     // nothing waits.
-    backend.state.borrow_mut().unindexed = 0;
+    backend.inner.unindexed.set(0);
     cx.executor().advance_clock(Duration::from_secs(2));
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
@@ -496,7 +328,7 @@ thread_local! {
 
 impl crate::shared::manage::Manage for Fake {
     fn share_links(&self, _: ItemId) -> Reply<crate::shared::manage::Links> {
-        later(Ok(self.state.borrow().links.clone()))
+        later(Ok(self.extra.borrow().links.clone()))
     }
 
     fn can_publish(&self, _: ItemId, _: ItemId) -> Reply<bool> {
@@ -529,7 +361,7 @@ impl crate::shared::manage::Manage for Fake {
         _: ItemId,
         _: ItemId,
     ) -> Reply<Option<crate::shared::manage::PublicationState>> {
-        later(Ok(self.state.borrow().publication.clone()))
+        later(Ok(self.extra.borrow().publication.clone()))
     }
 }
 
@@ -662,7 +494,7 @@ fn a_document_is_published_only_after_confirmation(cx: &mut TestAppContext) {
 
     // Reopened, the panel shows the publication as the server reports it;
     // the choice about search engines is what the next publication sends.
-    backend.state.borrow_mut().publication = Some(crate::shared::manage::PublicationState {
+    backend.extra.borrow_mut().publication = Some(crate::shared::manage::PublicationState {
         url: "https://refmd.test/p/plan".to_owned(),
         listed: true,
     });
@@ -700,8 +532,7 @@ fn documents_this_device_may_not_change_are_read_only(cx: &mut TestAppContext) {
     let (backend, _events) = Fake::new();
     let (workspace, document) = (ItemId([1; 16]), ItemId([2; 16]));
     {
-        let mut state = backend.state.borrow_mut();
-        state.workspaces.push(WorkspaceItem {
+        backend.inner.workspaces.borrow_mut().push(WorkspaceItem {
             workspace,
             name: Some("Team".into()),
             pending: false,
@@ -711,7 +542,7 @@ fn documents_this_device_may_not_change_are_read_only(cx: &mut TestAppContext) {
             owned_by_other: false,
             owner_name: None,
         });
-        state.documents.insert(
+        backend.inner.documents.borrow_mut().insert(
             workspace,
             vec![DocumentItem {
                 resource: document,
@@ -721,7 +552,11 @@ fn documents_this_device_may_not_change_are_read_only(cx: &mut TestAppContext) {
                 trashed: None,
             }],
         );
-        state.texts.insert((workspace, document), "Hello".into());
+        backend
+            .inner
+            .texts
+            .borrow_mut()
+            .insert((workspace, document), "Hello".into());
     }
     let (handle, workbench) = {
         let backend = backend.clone();
@@ -772,9 +607,9 @@ fn documents_this_device_may_not_change_are_read_only(cx: &mut TestAppContext) {
     });
     assert_eq!(
         backend
-            .state
-            .borrow()
+            .inner
             .texts
+            .borrow()
             .get(&(workspace, document))
             .map(String::as_str),
         Some("Hello"),
@@ -801,7 +636,7 @@ fn documents_this_device_may_not_change_are_read_only(cx: &mut TestAppContext) {
     cx.run_until_parked();
 
     // Given the right to edit, the document can be changed again.
-    backend.state.borrow_mut().workspaces[0].can_edit = true;
+    backend.inner.workspaces.borrow_mut()[0].can_edit = true;
     cx.update(|cx| workbench.update(cx, |workbench, cx| workbench.refresh_lists(cx)));
     cx.run_until_parked();
     assert!(cx.read(|cx| editor.read(cx).editable()));
@@ -825,9 +660,9 @@ fn rendered_editing_shows_text_that_arrives_after_it_opens(cx: &mut TestAppConte
     let (backend, _events) = Fake::new();
     let (workspace, document) = (ItemId([1; 16]), ItemId([2; 16]));
     backend
-        .state
-        .borrow_mut()
+        .inner
         .pending
+        .borrow_mut()
         .insert((workspace, document));
     let (handle, (editor, rendered)) = {
         let backend = backend.clone();
@@ -855,10 +690,11 @@ fn rendered_editing_shows_text_that_arrives_after_it_opens(cx: &mut TestAppConte
     cx.run_until_parked();
     cx.read(|cx| assert_eq!(rendered.read(cx).active_range(), Some(0..0)));
     {
-        let mut state = backend.state.borrow_mut();
-        state.pending.clear();
-        state
+        backend.inner.pending.borrow_mut().clear();
+        backend
+            .inner
             .texts
+            .borrow_mut()
             .insert((workspace, document), "# Plan\n\nGoals".to_owned());
     }
     cx.update_window(handle, |_, window, cx| {
@@ -886,8 +722,7 @@ fn quick_open_supports_fzf_syntax_ctrl_navigation_and_live_preview(cx: &mut Test
     let doc_protocol = ItemId([3; 16]);
     let doc_retro = ItemId([4; 16]);
     {
-        let mut state = backend.state.borrow_mut();
-        state.workspaces.push(WorkspaceItem {
+        backend.inner.workspaces.borrow_mut().push(WorkspaceItem {
             workspace,
             name: Some("Engineering".into()),
             pending: false,
@@ -897,7 +732,7 @@ fn quick_open_supports_fzf_syntax_ctrl_navigation_and_live_preview(cx: &mut Test
             owned_by_other: false,
             owner_name: None,
         });
-        state.documents.insert(
+        backend.inner.documents.borrow_mut().insert(
             workspace,
             vec![
                 DocumentItem {
@@ -923,15 +758,19 @@ fn quick_open_supports_fzf_syntax_ctrl_navigation_and_live_preview(cx: &mut Test
                 },
             ],
         );
-        state
+        backend
+            .inner
             .texts
+            .borrow_mut()
             .insert((workspace, doc_draft), "Scratch draft text".into());
-        state.texts.insert(
+        backend.inner.texts.borrow_mut().insert(
             (workspace, doc_protocol),
             "# Sync Protocol\n\nEnd-to-end encrypted state sync.".into(),
         );
-        state
+        backend
+            .inner
             .texts
+            .borrow_mut()
             .insert((workspace, doc_retro), "Quarterly milestones".into());
     }
     let (handle, workbench) = {
@@ -1012,7 +851,7 @@ fn share_tabs_and_link_rows_stay_readable_and_switch_pages(cx: &mut TestAppConte
     });
     let (backend, _events) = Fake::new();
     let (workspace, document) = (ItemId([1; 16]), ItemId([2; 16]));
-    backend.state.borrow_mut().links = crate::shared::manage::Links {
+    backend.extra.borrow_mut().links = crate::shared::manage::Links {
         links: vec![crate::shared::manage::LinkItem {
             link: ItemId([9; 16]),
             resource: document,
