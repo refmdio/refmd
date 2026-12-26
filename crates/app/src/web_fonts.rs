@@ -23,6 +23,8 @@ pub struct Fonts {
     subsets: Vec<Subset>,
     /// Code point ranges and the subset covering each, sorted by start.
     index: Vec<(u32, u32, usize)>,
+    /// Number of subsets currently in [`State::Absent`].
+    absent: usize,
 }
 
 impl Fonts {
@@ -55,6 +57,7 @@ impl Fonts {
                 language: entry["language"].as_str().map(str::to_owned),
                 state: State::Absent,
             });
+            fonts.absent += 1;
         }
         fonts.index.sort_unstable();
         fonts
@@ -72,6 +75,11 @@ impl Fonts {
         self.subsets.is_empty()
     }
 
+    /// Whether any manifest subset has not been loaded or started loading yet.
+    pub fn has_absent(&self) -> bool {
+        self.absent > 0
+    }
+
     /// The file and SHA-384 hash of a subset.
     pub fn source(&self, subset: usize) -> (&str, &str) {
         let subset = &self.subsets[subset];
@@ -85,6 +93,7 @@ impl Fonts {
         for (index, subset) in self.subsets.iter_mut().enumerate() {
             if subset.state == State::Absent && subset.language.as_deref() == Some(language) {
                 subset.state = State::Loading;
+                self.absent = self.absent.saturating_sub(1);
                 wanted.push(index);
             }
         }
@@ -94,7 +103,14 @@ impl Fonts {
     /// Records whether a subset was added to the text system; one that was
     /// not is fetched again when its characters are reported again.
     pub fn finished(&mut self, subset: usize, added: bool) {
-        self.subsets[subset].state = if added { State::Loaded } else { State::Absent };
+        let prev = self.subsets[subset].state;
+        let next = if added { State::Loaded } else { State::Absent };
+        self.subsets[subset].state = next;
+        if prev != State::Absent && next == State::Absent {
+            self.absent += 1;
+        } else if prev == State::Absent && next != State::Absent {
+            self.absent = self.absent.saturating_sub(1);
+        }
     }
 
     /// Whether a subset is being fetched.
@@ -124,6 +140,7 @@ impl Fonts {
                 && self.subsets[subset].state == State::Absent
             {
                 self.subsets[subset].state = State::Loading;
+                self.absent = self.absent.saturating_sub(1);
                 wanted.push(subset);
             }
         }
@@ -147,16 +164,21 @@ mod tests {
         assert_eq!(fonts.subset_of(0x4e06), None);
         assert_eq!(fonts.subset_of(0x4e07), Some(1));
         assert_eq!(fonts.subset_of(0x41), None);
+        assert!(fonts.has_absent());
         assert_eq!(fonts.wanted([0x3042, 0x3043, 0x4e00]), vec![0, 1]);
+        assert!(!fonts.has_absent());
         assert!(fonts.wanted([0x3042]).is_empty(), "already loading");
         assert_eq!(fonts.loading([0x3042, 0x3043, 0x4e00, 0x41]), vec![0, 1]);
         assert!(fonts.is_loading(0) && fonts.is_loading(1));
         assert!(!fonts.is_loading(7), "no such subset");
         fonts.finished(0, true);
         assert!(!fonts.is_loading(0), "added");
+        assert!(!fonts.has_absent());
         fonts.finished(1, false);
+        assert!(fonts.has_absent());
         assert!(fonts.wanted([0x3042]).is_empty(), "loaded");
         assert_eq!(fonts.wanted([0x4e00]), vec![1], "fetched again");
+        assert!(!fonts.has_absent());
 
         let mut fresh = Fonts::parse(
             r#"{"subsets":[{"file":"a.otf","sha384":"aa","ranges":"3042","language":"ja"},

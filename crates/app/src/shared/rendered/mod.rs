@@ -381,9 +381,11 @@ pub struct RenderedEditor<B: Hooks> {
     drag_block: Option<usize>,
     /// Theme-scoped per-block syntax highlight cache (`(language, body) -> spans`).
     per_block_highlights: PerBlockHighlightCache,
-    /// Document-level code block highlight map keyed by `(text_version, dark, theme)`.
+    /// Document-level lazy code block highlight cache keyed by
+    /// `(text_version, dark, theme)`, populated on demand only for visible
+    /// `CodeLine` units.
     #[allow(clippy::type_complexity)]
-    code_highlights_cache: Option<(u64, bool, SharedString, Rc<CodeBlockHighlights>)>,
+    code_highlights_cache: Option<(u64, bool, SharedString, CodeBlockHighlights)>,
     /// The ranges comments are on, in characters of the document, and
     /// plugins' decorations of the block being edited.
     marks: Vec<super::comments::Mark>,
@@ -432,9 +434,10 @@ pub struct RenderedEditor<B: Hooks> {
     _subscriptions: Vec<Subscription>,
 }
 
-/// Block-level syntax highlight cache entry keyed by opening-fence byte offset:
-/// `(body_start_byte, block_relative_spans)`.
-type CodeBlockHighlights = HashMap<usize, (usize, CodeSpans)>;
+/// Lazy block-level syntax highlight cache entry keyed by opening-fence byte
+/// offset: `Some((body_start_byte, block_relative_spans))` for highlighted
+/// blocks, or `None` for blocks with no highlightable language/body.
+type CodeBlockHighlights = HashMap<usize, Option<(usize, CodeSpans)>>;
 
 /// A rendered block's text, as its Markdown view holds it.
 struct BlockText {
@@ -537,7 +540,7 @@ impl<B: Hooks> RenderedEditor<B> {
             cx.observe(&input, |_, _, cx| cx.notify()),
         ];
         let list_state =
-            ListState::new(0, ListAlignment::Top, px(400.)).with_uniform_item_height(px(28.));
+            ListState::new(0, ListAlignment::Top, px(160.)).with_uniform_item_height(px(28.));
         let weak_for_scroll = cx.weak_entity();
         let pending_frac_for_wheel = Rc::new(Cell::new(None));
         let pending_frac_clear = pending_frac_for_wheel.clone();
@@ -631,6 +634,12 @@ impl<B: Hooks> RenderedEditor<B> {
             _subscriptions: subscriptions,
         };
         editor_view.refresh_attachments(window, cx);
+        if !editor_view.text.is_empty() {
+            editor_view
+                .backend
+                .prepare_document_fonts(&editor_view.text, cx);
+        }
+        editor_view.schedule_syntax_warmup(cx);
         if let Some(docs) = known_docs {
             editor_view.set_workspace_docs(docs);
         } else {
@@ -779,6 +788,69 @@ impl<B: Hooks> RenderedEditor<B> {
                 }
             })
             .ok();
+        })
+        .detach();
+    }
+
+    fn schedule_syntax_warmup(&self, cx: &mut Context<Self>) {
+        let mut langs: Vec<(String, String)> = Vec::new();
+        for u in &self.units {
+            if let LiveUnitKind::CodeFenceOpen {
+                block_start,
+                language,
+                ..
+            } = &u.kind
+                && !language.is_empty()
+                && !langs.iter().any(|(l, _)| l.eq_ignore_ascii_case(language))
+            {
+                let mut sample = self.code_block_body(*block_start);
+                if sample.len() > 1024 {
+                    let mut end = 1024;
+                    while end > 0 && !sample.is_char_boundary(end) {
+                        end -= 1;
+                    }
+                    sample.truncate(end);
+                }
+                langs.push((language.clone(), sample));
+                if langs.len() >= 4 {
+                    break;
+                }
+            }
+        }
+        if langs.is_empty() {
+            return;
+        }
+        // Warm `syntect` syntax grammars once during post-load idle (outside
+        // initial boot/open critical path) using the document's first block
+        // per language so scrolling onto a code block never blocks a 60fps
+        // frame compiling lazy regexes.
+        cx.spawn(async move |this, cx| {
+            let bg = cx.background_executor().clone();
+            bg.timer(std::time::Duration::from_millis(250)).await;
+            if this.upgrade().is_none() {
+                return;
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                for (idx, (lang, sample)) in langs.into_iter().enumerate() {
+                    if idx > 0 {
+                        bg.timer(std::time::Duration::from_millis(16)).await;
+                        if this.upgrade().is_none() {
+                            return;
+                        }
+                    }
+                    crate::shared::code_colors::warm_syntax_for_language(&lang, &sample);
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                bg.spawn(async move {
+                    for (lang, sample) in langs {
+                        crate::shared::code_colors::warm_syntax_for_language(&lang, &sample);
+                    }
+                })
+                .await;
+            }
         })
         .detach();
     }

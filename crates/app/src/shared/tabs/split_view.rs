@@ -229,6 +229,16 @@ impl<B: Hooks> Workbench<B> {
     /// Shows the text of a document's editor, as it is typed, in the views
     /// of the document in other panes.
     pub(super) fn share_text(&mut self, from: TabKey, cx: &mut Context<Self>) {
+        let views: Vec<Entity<RenderedEditor<B>>> = self
+            .editing
+            .open
+            .iter()
+            .filter(|(key, _)| (key.1, key.2) == (from.1, from.2) && **key != from)
+            .filter_map(|(_, open)| open.rendered.clone())
+            .collect();
+        if views.is_empty() {
+            return;
+        }
         let Some(text) = self
             .editing
             .open
@@ -237,13 +247,6 @@ impl<B: Hooks> Workbench<B> {
         else {
             return;
         };
-        let views: Vec<Entity<RenderedEditor<B>>> = self
-            .editing
-            .open
-            .iter()
-            .filter(|(key, _)| (key.1, key.2) == (from.1, from.2) && **key != from)
-            .filter_map(|(_, open)| open.rendered.clone())
-            .collect();
         for view in views {
             let next = text.to_string();
             view.update(cx, |rendered, cx| rendered.preview_text(next, cx));

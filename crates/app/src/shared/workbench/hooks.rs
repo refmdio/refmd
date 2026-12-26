@@ -147,6 +147,11 @@ pub trait Hooks:
         None
     }
 
+    /// Prefetches any on-demand font subsets required by `text` (no-op on
+    /// native Desktop; prefetches CJK/non-Latin web font subsets on Web so
+    /// scrolling onto off-screen blocks never stalls a 60fps frame).
+    fn prepare_document_fonts(&self, _text: &str, _cx: &mut App) {}
+
     /// Applies a language choice synchronized from another device (`None`
     /// meaning follow the system/browser) without re-triggering outbound sync.
     fn apply_synced_language(&self, choice: Option<crate::i18n::Language>, _cx: &mut App) {

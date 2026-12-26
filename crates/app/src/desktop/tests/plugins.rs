@@ -263,7 +263,7 @@ fn pending_workspace_plugin_grants_prompt_in_banner_and_document(cx: &mut TestAp
         let cand = backend.plugins().inspect(raw).unwrap();
         backend.plugins().install_for(cand, false).unwrap();
     }
-    let _ = futures::executor::block_on(backend.set_workspace_plugins(
+    futures::executor::block_on(backend.set_workspace_plugins(
         workspace.into(),
         r#"{"plugins":{"org.example.bases":true,"org.example.canvas":true}}"#.to_owned(),
     ))
@@ -520,7 +520,7 @@ fn workspace_plugin_settings_passes_workspace_id_to_plugin_view(cx: &mut TestApp
     );
     let candidate = backend.plugins().inspect(outline).unwrap();
     backend.plugins().install_for(candidate, false).unwrap();
-    let _ = futures::executor::block_on(backend.set_workspace_plugins(
+    futures::executor::block_on(backend.set_workspace_plugins(
         workspace.into(),
         r#"{"plugins":{"org.example.ws-outline":true}}"#.to_owned(),
     ))

@@ -163,14 +163,14 @@ impl Engine {
         edit: impl FnOnce(&crate::document::Document) -> Result<(), Error>,
     ) -> Result<(), Error> {
         let (_, own_cert, _, _) = self.identity()?;
-        let mut document =
-            crate::document::load(self.store.connection(), workspace, resource, &own_cert)?;
+        let mut document = self.take_hot_document(workspace, resource, &own_cert)?;
         edit(&document)?;
         let Some(update) = document.take_update()? else {
+            self.put_hot_document(workspace, resource, own_cert, document);
             return Ok(());
         };
-        if let Some((rk_id, rk)) = self.reusable_resource_key(workspace, resource)? {
-            return self.commit_document_with_key(
+        let result = if let Some((rk_id, rk)) = self.reusable_resource_key(workspace, resource)? {
+            self.commit_document_with_key(
                 workspace,
                 resource,
                 rk_id,
@@ -178,20 +178,25 @@ impl Engine {
                 created,
                 &mut document,
                 &update,
-            );
+            )
+        } else {
+            let (wk_id, wk) = self
+                .active_workspace_key(workspace)?
+                .ok_or(Error::Refused("workspace migration required"))?;
+            self.commit_document_updates(
+                workspace,
+                resource,
+                wk_id,
+                &wk,
+                created,
+                &mut document,
+                &update,
+            )
+        };
+        if result.is_ok() {
+            self.put_hot_document(workspace, resource, own_cert, document);
         }
-        let (wk_id, wk) = self
-            .active_workspace_key(workspace)?
-            .ok_or(Error::Refused("workspace migration required"))?;
-        self.commit_document_updates(
-            workspace,
-            resource,
-            wk_id,
-            &wk,
-            created,
-            &mut document,
-            &update,
-        )
+        result
     }
 
     /// Replaces the body of a document with `text`, queuing only the span
@@ -234,11 +239,9 @@ impl Engine {
     /// The body of a document as stored on this device.
     pub fn document_text(&self, workspace: Id, resource: Id) -> Result<String, Error> {
         let (_, certificate, _, _) = self.identity()?;
-        Ok(
-            crate::document::load(self.store.connection(), workspace, resource, &certificate)?
-                .body()
-                .to_string(),
-        )
+        self.with_hot_document(workspace, resource, &certificate, |doc| {
+            Ok(doc.body().to_string())
+        })
     }
 
     /// Unwraps the resource keys of an admitted batch with the workspace keys
@@ -328,6 +331,7 @@ impl Engine {
         resource: Id,
         own_certificate: &Hash,
     ) -> Result<crate::document::Document, Error> {
+        self.invalidate_hot_document(workspace, resource);
         match self
             .batch_documents
             .as_mut()
@@ -352,6 +356,7 @@ impl Engine {
         mut document: crate::document::Document,
         changed: bool,
     ) -> Result<(), Error> {
+        self.invalidate_hot_document(workspace, resource);
         if document.needs_healing_snapshot {
             document.needs_healing_snapshot = false;
             self.healing_snapshots.insert((workspace, resource));

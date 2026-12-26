@@ -343,6 +343,39 @@ pub fn input_highlighter_factory() -> InputHighlighterFactory {
 
 /// Highlights `code` in `language` using the active theme's highlight tokens.
 /// Returns ordered, non-overlapping `(byte_range, HighlightStyle)` runs.
+static WARMED_SYNTAXES: LazyLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+    LazyLock::new(|| std::sync::Mutex::new(std::collections::HashSet::new()));
+
+/// Eagerly initializes the bundled `syntect` syntax set and compiles the
+/// grammar's lazy regexes for `language` once per process using `sample` (from
+/// the document's first fenced block of that language, capped to 1 KiB) so
+/// scrolling onto the first fenced code block never stalls a 60fps frame.
+pub fn warm_syntax_for_language(language: &str, sample: &str) {
+    if language.trim().is_empty() {
+        return;
+    }
+    let Some(syntax) = find_syntax(language) else {
+        return;
+    };
+    if let Ok(mut warmed) = WARMED_SYNTAXES.lock()
+        && !warmed.insert(syntax.name.clone())
+    {
+        return;
+    }
+    let input = if sample.is_empty() {
+        "fn _w() { let a = 1; \"s\"; }\n"
+    } else if sample.len() > 1024 {
+        let mut end = 1024;
+        while end > 0 && !sample.is_char_boundary(end) {
+            end -= 1;
+        }
+        &sample[..end]
+    } else {
+        sample
+    };
+    let _ = parse(syntax, input);
+}
+
 pub fn highlight_code_block(
     language: &str,
     code: &str,
@@ -379,45 +412,51 @@ fn highlight_code_with_resolver(
     resolve_styles(&parse(syntax, code), &(0..code.len()), resolver)
 }
 
+thread_local! {
+    static SCOPE_NAMES: RefCell<HashMap<Scope, Option<&'static str>>> =
+        RefCell::new(HashMap::new());
+}
+
 fn parse(syntax: &SyntaxReference, code: &str) -> Highlights {
     let syntaxes = &*SYNTAXES;
     let mut parser = ParseState::new(syntax);
     let mut scopes = ScopeStack::new();
-    let mut names = HashMap::<Scope, Option<&'static str>>::new();
     let mut spans: Highlights = Vec::new();
     let mut offset = 0;
 
-    let mut push = |range: Range<usize>, scopes: &ScopeStack, spans: &mut Highlights| {
-        if range.is_empty() {
-            return;
-        }
-        let name = scopes
-            .scopes
-            .iter()
-            .rev()
-            .find_map(|scope| *names.entry(*scope).or_insert_with(|| semantic_name(*scope)));
-        if let Some(name) = name {
-            match spans.last_mut() {
-                Some((last, last_name)) if last.end == range.start && *last_name == name => {
-                    last.end = range.end;
+    SCOPE_NAMES.with(|cache| {
+        let mut names = cache.borrow_mut();
+        let mut push = |range: Range<usize>, scopes: &ScopeStack, spans: &mut Highlights| {
+            if range.is_empty() {
+                return;
+            }
+            let name =
+                scopes.scopes.iter().rev().find_map(|scope| {
+                    *names.entry(*scope).or_insert_with(|| semantic_name(*scope))
+                });
+            if let Some(name) = name {
+                match spans.last_mut() {
+                    Some((last, last_name)) if last.end == range.start && *last_name == name => {
+                        last.end = range.end;
+                    }
+                    _ => spans.push((range, name)),
                 }
-                _ => spans.push((range, name)),
             }
-        }
-    };
+        };
 
-    for line in LinesWithEndings::from(code) {
-        if let Ok(operations) = parser.parse_line(line, syntaxes) {
-            let mut cursor = 0;
-            for (index, operation) in operations {
-                push(offset + cursor..offset + index, &scopes, &mut spans);
-                let _ = scopes.apply(&operation);
-                cursor = index;
+        for line in LinesWithEndings::from(code) {
+            if let Ok(operations) = parser.parse_line(line, syntaxes) {
+                let mut cursor = 0;
+                for (index, operation) in operations {
+                    push(offset + cursor..offset + index, &scopes, &mut spans);
+                    let _ = scopes.apply(&operation);
+                    cursor = index;
+                }
+                push(offset + cursor..offset + line.len(), &scopes, &mut spans);
             }
-            push(offset + cursor..offset + line.len(), &scopes, &mut spans);
+            offset += line.len();
         }
-        offset += line.len();
-    }
+    });
 
     spans
 }

@@ -79,9 +79,7 @@ pub fn install(cx: &mut App) {
             .flat_map(|glyph| glyph.grapheme().chars())
             .map(u32::from);
         let wanted = reported.fonts.borrow_mut().wanted(points);
-        for subset in wanted {
-            load(reported.clone(), subset, cx);
-        }
+        load_batch(reported.clone(), wanted, cx);
     });
     cx.set_global(WebFonts {
         state: state.clone(),
@@ -90,9 +88,7 @@ pub fn install(cx: &mut App) {
     let language = crate::i18n::current();
     let wanted = state.fonts.borrow_mut().wanted_for_language(language.tag());
     state.at_start.borrow_mut().extend(&wanted);
-    for subset in wanted {
-        load(state.clone(), subset, cx);
-    }
+    load_batch(state.clone(), wanted, cx);
     // The language switch shows every language's own name; fetch those subsets
     // asynchronously without blocking first paint for locales whose interface
     // messages need no extra subset (e.g. English).
@@ -104,9 +100,7 @@ pub fn install(cx: &mut App) {
         .fonts
         .borrow_mut()
         .wanted(names.chars().map(u32::from));
-    for subset in wanted {
-        load(state.clone(), subset, cx);
-    }
+    load_batch(state.clone(), wanted, cx);
 }
 
 /// Resolves once the subsets loaded at start are added or failed, or after
@@ -154,9 +148,28 @@ pub fn interface_language_changed(language: Language, cx: &mut App) {
         return;
     };
     let wanted = state.fonts.borrow_mut().wanted_for_language(language.tag());
-    for subset in wanted {
-        load(state.clone(), subset, cx);
+    load_batch(state, wanted, cx);
+}
+
+/// Non-blockingly prefetches any missing web font subsets covering non-ASCII
+/// characters in `text`, batching all fetches into a single font-database
+/// update so scrolling onto CJK or other non-Latin blocks never stalls a 60fps
+/// frame.
+pub fn prefetch(text: &str, cx: &mut App) {
+    let Some(state) = cx
+        .try_global::<WebFonts>()
+        .map(|global| global.state.clone())
+    else {
+        return;
+    };
+    if !state.fonts.borrow().has_absent() || text.is_ascii() {
+        return;
     }
+    let wanted = state
+        .fonts
+        .borrow_mut()
+        .wanted(text.chars().filter(|&c| c > '\x7f').map(u32::from));
+    load_batch(state, wanted, cx);
 }
 
 /// Ensures the web font subsets covering `text` are loaded, then returns the
@@ -205,9 +218,7 @@ pub fn ensure(text: &str, cx: &mut App) -> LocalBoxFuture<'static, ()> {
     };
     let points: Vec<u32> = text.chars().map(u32::from).collect();
     let wanted = state.fonts.borrow_mut().wanted(points.iter().copied());
-    for subset in wanted {
-        load(state.clone(), subset, cx);
-    }
+    load_batch(state.clone(), wanted, cx);
     let waits: Vec<oneshot::Receiver<()>> = state
         .fonts
         .borrow()
@@ -269,50 +280,106 @@ pub fn outline_text(svg: &str, cx: &App) -> String {
     }
 }
 
-/// Fetches a subset, checks it, and adds it to the text system.
-fn load(state: Rc<State>, subset: usize, cx: &mut App) {
-    let (file, sha384) = {
+/// Fetches a batch of subsets concurrently, verifies each SHA-384 hash, and
+/// registers all fetched subsets in a single `late_fonts::add` +
+/// `cx.refresh_windows()` pass to avoid repeated font-database rebuilds.
+fn load_batch(state: Rc<State>, subsets: Vec<usize>, cx: &mut App) {
+    if subsets.is_empty() {
+        return;
+    }
+    let specs: Vec<(usize, String, String)> = {
         let fonts = state.fonts.borrow();
-        let (file, sha384) = fonts.source(subset);
-        (file.to_owned(), sha384.to_owned())
+        subsets
+            .into_iter()
+            .map(|subset| {
+                let (file, sha384) = fonts.source(subset);
+                (subset, file.to_owned(), sha384.to_owned())
+            })
+            .collect()
     };
     cx.spawn(async move |cx| {
-        let result = fetch_verified(&format!("{PATH}{file}"), &sha384).await;
+        let fetched =
+            futures::future::join_all(specs.into_iter().map(|(subset, file, sha384)| async move {
+                let result = fetch_verified(&format!("{PATH}{file}"), &sha384).await;
+                (subset, file, result)
+            }))
+            .await;
         cx.update(|cx| {
-            let added = result.and_then(|bytes| {
-                crate::shared::late_fonts::add(vec![Cow::Owned(bytes.clone())], cx)
-                    .map(|()| bytes)
-                    .map_err(|error| error.to_string())
-            });
-            let finished = added.is_ok();
-            state.fonts.borrow_mut().finished(subset, finished);
-            for waiter in state
-                .waiters
-                .borrow_mut()
-                .remove(&subset)
-                .unwrap_or_default()
-            {
-                let _ = waiter.send(());
+            let mut ready: Vec<(usize, String, Vec<u8>)> = Vec::new();
+            for (subset, file, result) in fetched {
+                match result {
+                    Ok(bytes) => ready.push((subset, file, bytes)),
+                    Err(error) => {
+                        mark_subset_finished(&state, subset, false);
+                        web_sys::console::warn_1(
+                            &format!("couldn't load the font subset {file}: {error}").into(),
+                        );
+                    }
+                }
             }
-            match added {
-                Ok(bytes) => {
-                    let shared = Arc::new(bytes);
-                    state
-                        .loaded_bytes
-                        .borrow_mut()
-                        .insert(subset, (file.clone(), shared.clone()));
-                    state.faces.borrow_mut().push(shared);
-                    cx.refresh_windows();
+            if ready.is_empty() {
+                return;
+            }
+            let batch_cows: Vec<Cow<'static, [u8]>> = ready
+                .iter()
+                .map(|(_, _, bytes)| Cow::Owned(bytes.clone()))
+                .collect();
+            let mut any_added = false;
+            match crate::shared::late_fonts::add(batch_cows, cx) {
+                Ok(()) => {
+                    any_added = true;
+                    for (subset, file, bytes) in ready {
+                        record_subset_loaded(&state, subset, file, bytes);
+                    }
                 }
-                Err(error) => {
-                    web_sys::console::warn_1(
-                        &format!("couldn't load the font subset {file}: {error}").into(),
-                    );
+                Err(_) => {
+                    // Fall back to registering subsets individually so a single
+                    // invalid file does not prevent valid subsets from loading.
+                    for (subset, file, bytes) in ready {
+                        match crate::shared::late_fonts::add(vec![Cow::Owned(bytes.clone())], cx) {
+                            Ok(()) => {
+                                any_added = true;
+                                record_subset_loaded(&state, subset, file, bytes);
+                            }
+                            Err(error) => {
+                                mark_subset_finished(&state, subset, false);
+                                web_sys::console::warn_1(
+                                    &format!("couldn't load the font subset {file}: {error}")
+                                        .into(),
+                                );
+                            }
+                        }
+                    }
                 }
+            }
+            if any_added {
+                cx.refresh_windows();
             }
         });
     })
     .detach();
+}
+
+fn mark_subset_finished(state: &State, subset: usize, added: bool) {
+    state.fonts.borrow_mut().finished(subset, added);
+    for waiter in state
+        .waiters
+        .borrow_mut()
+        .remove(&subset)
+        .unwrap_or_default()
+    {
+        let _ = waiter.send(());
+    }
+}
+
+fn record_subset_loaded(state: &State, subset: usize, file: String, bytes: Vec<u8>) {
+    let shared = Arc::new(bytes);
+    state
+        .loaded_bytes
+        .borrow_mut()
+        .insert(subset, (file, shared.clone()));
+    state.faces.borrow_mut().push(shared);
+    mark_subset_finished(state, subset, true);
 }
 
 /// Fetches a file from this origin and checks it against its SHA-384 hash,

@@ -164,7 +164,20 @@ defmodule Refmd.Perf.Drivers.Desktop do
   @impl true
   def measure_typing(state, iterations) do
     {resp, state} = rpc!(state, "measure_typing", %{"iterations" => iterations})
-    {:ok, state, resp["samples_ms"], %{}}
+
+    {:ok, state, resp["samples_ms"],
+     %{
+       save_p50_ms: resp["save_p50_ms"],
+       save_p95_ms: resp["save_p95_ms"],
+       mutate_p50_ms: resp["mutate_p50_ms"],
+       draw_p50_ms: resp["draw_p50_ms"],
+       draw_p95_ms: resp["draw_p95_ms"],
+       work_p50_ms: resp["work_p50_ms"],
+       work_p95_ms: resp["work_p95_ms"],
+       vsync_p50_ms: resp["vsync_p50_ms"],
+       vsync_p95_ms: resp["vsync_p95_ms"],
+       dropped_vsyncs: resp["dropped_vsyncs"]
+     }}
   end
 
   @impl true
@@ -172,7 +185,15 @@ defmodule Refmd.Perf.Drivers.Desktop do
     {resp, state} = rpc!(state, "measure_burst_typing", %{"keys" => iterations})
 
     {:ok, state, resp["samples_ms"],
-     %{burst_keys: resp["burst_keys"], dropped_frames_16ms: resp["dropped_frames_16ms"]}}
+     %{
+       burst_keys: resp["burst_keys"],
+       dropped_frames_16ms: resp["dropped_frames_16ms"],
+       work_p50_ms: resp["work_p50_ms"],
+       work_p95_ms: resp["work_p95_ms"],
+       vsync_p50_ms: resp["vsync_p50_ms"],
+       vsync_p95_ms: resp["vsync_p95_ms"],
+       dropped_vsyncs: resp["dropped_vsyncs"]
+     }}
   end
 
   @impl true
@@ -180,7 +201,15 @@ defmodule Refmd.Perf.Drivers.Desktop do
     {resp, state} =
       rpc!(state, "measure_scroll", %{"iterations" => iterations, "step_px" => 240.0})
 
-    {:ok, state, resp["samples_ms"], %{}}
+    {:ok, state, resp["samples_ms"],
+     %{
+       work_p50_ms: resp["work_p50_ms"],
+       work_p95_ms: resp["work_p95_ms"],
+       vsync_p50_ms: resp["vsync_p50_ms"],
+       vsync_p95_ms: resp["vsync_p95_ms"],
+       dropped_vsyncs: resp["dropped_vsyncs"],
+       worst_step: resp["worst_step"]
+     }}
   end
 
   @impl true

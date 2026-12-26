@@ -6,8 +6,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::UnitRenderCtx;
+use crate::shared::rendered::RenderedEditor;
 use crate::shared::rendered::helpers::slice_code_highlights;
-use crate::shared::rendered::{CodeBlockHighlights, RenderedEditor};
 use crate::shared::rendered_markdown::{ActiveBlockStyle, math_block_body, unit_typography};
 use crate::shared::theme_parts::{self, Themed as _, block_part, content_chain, within};
 use crate::shared::workbench::Hooks;
@@ -99,21 +99,25 @@ impl<B: Hooks> RenderedEditor<B> {
     }
 
     pub(super) fn render_code_line(
-        &self,
+        &mut self,
         block_start: usize,
         is_last_unclosed: bool,
         ctx: &UnitRenderCtx<'_>,
-        code_highlights: &CodeBlockHighlights,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (fs, lh, fw) = unit_typography(ActiveBlockStyle::Code);
         let mono = cx.theme().mono_font_family.clone();
         let code_bg = cx.theme().muted.opacity(0.45);
         let code_border = cx.theme().border;
-        let line_highlights = code_highlights
-            .get(&block_start)
-            .map(|(body_start, spans)| slice_code_highlights(spans, *body_start, &ctx.unit.range))
-            .unwrap_or_default();
+        let line_highlights = if ctx.source.is_empty() {
+            Vec::new()
+        } else {
+            self.code_block_highlights_for(block_start, cx)
+                .map(|(body_start, spans)| {
+                    slice_code_highlights(&spans, body_start, &ctx.unit.range)
+                })
+                .unwrap_or_default()
+        };
         let card = div()
             .relative()
             .flex_1()

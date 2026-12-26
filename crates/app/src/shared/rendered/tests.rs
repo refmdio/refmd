@@ -356,8 +356,8 @@ fn virtualized_large_doc_culls_offscreen_rows_caches_highlights_and_scrolls(
     .unwrap();
     let cached_blocks_before = cx.read(|cx| rendered.read(cx).per_block_highlights.entries.len());
     assert!(
-        cached_blocks_before >= 10,
-        "expected per-block syntect cache populated"
+        (1..30).contains(&cached_blocks_before),
+        "expected lazy per-block syntect cache to highlight only visible code blocks (got {cached_blocks_before})"
     );
 
     let prev_len = cx.read(|cx| rendered.read(cx).text().len());
@@ -416,7 +416,8 @@ fn virtualized_large_doc_culls_offscreen_rows_caches_highlights_and_scrolls(
         );
     });
 
-    // 3. scroll_by_pixels moves scroll_offset_y cleanly on each step.
+    // 3. scroll_by_pixels moves scroll_offset_y cleanly on each step and lazily
+    //    highlights newly revealed code blocks.
     for _ in 0..5 {
         let prev_y = cx.read(|cx| rendered.read(cx).scroll_offset_y());
         let moved = cx
@@ -429,6 +430,12 @@ fn virtualized_large_doc_culls_offscreen_rows_caches_highlights_and_scrolls(
         let next_y = cx.read(|cx| rendered.read(cx).scroll_offset_y());
         assert!(moved && (next_y - prev_y).abs() > 1.0);
     }
+    let cached_blocks_after_scroll =
+        cx.read(|cx| rendered.read(cx).per_block_highlights.entries.len());
+    assert!(
+        cached_blocks_after_scroll > cached_blocks_before,
+        "scrolling down must lazily highlight newly visible code blocks ({cached_blocks_after_scroll} <= {cached_blocks_before})"
+    );
 
     // 4. Find jumps to an off-screen match at the bottom of the virtualized list and mounts it.
     cx.update_window(handle, |_, window, cx| {

@@ -12,6 +12,11 @@ use crate::shared::{Backend, BackendEvent, ItemId};
 use super::{RENDERED, Transport, WebBackend, attachments, palette, panels, transfer};
 
 impl<T: Transport> Hooks for WebBackend<T> {
+    fn prepare_document_fonts(&self, _text: &str, _cx: &mut gpui_kit::App) {
+        #[cfg(target_arch = "wasm32")]
+        crate::web::fonts::prefetch(_text, _cx);
+    }
+
     fn apply_synced_language(&self, choice: Option<crate::i18n::Language>, cx: &mut gpui_kit::App) {
         if let Some(store) = self.language.get() {
             (store.apply_synced)(choice, cx);

@@ -7,8 +7,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::UnitRenderCtx;
+use crate::shared::rendered::RenderedEditor;
 use crate::shared::rendered::helpers::slice_code_highlights;
-use crate::shared::rendered::{CodeBlockHighlights, RenderedEditor};
 use crate::shared::rendered_markdown::{
     ActiveBlockStyle, LiveUnitKind, decorations_to_highlights, source_line_decorations,
     unit_typography,
@@ -66,9 +66,8 @@ impl<B: Hooks> RenderedEditor<B> {
     /// H1–H6 heading typography, monospace frontmatter & code blocks, inline
     /// bold/italic/code/link/tag styling, and zero layout jump on click.
     pub(super) fn render_source_unit(
-        &self,
+        &mut self,
         ctx: &UnitRenderCtx<'_>,
-        code_highlights: &CodeBlockHighlights,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         match &ctx.unit.kind {
@@ -90,13 +89,7 @@ impl<B: Hooks> RenderedEditor<B> {
                 block_start,
                 is_last_unclosed,
             } => {
-                return self.render_source_code_line(
-                    *block_start,
-                    *is_last_unclosed,
-                    ctx,
-                    code_highlights,
-                    cx,
-                );
+                return self.render_source_code_line(*block_start, *is_last_unclosed, ctx, cx);
             }
             LiveUnitKind::CodeFenceClose { .. } => {
                 return self.render_source_code_fence_close(ctx, cx);
@@ -244,21 +237,25 @@ impl<B: Hooks> RenderedEditor<B> {
     }
 
     fn render_source_code_line(
-        &self,
+        &mut self,
         block_start: usize,
         is_last_unclosed: bool,
         ctx: &UnitRenderCtx<'_>,
-        code_highlights: &CodeBlockHighlights,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (fs, lh, fw) = unit_typography(ActiveBlockStyle::Code);
         let mono = cx.theme().mono_font_family.clone();
         let code_bg = cx.theme().muted.opacity(0.45);
         let code_border = cx.theme().border;
-        let line_highlights = code_highlights
-            .get(&block_start)
-            .map(|(body_start, spans)| slice_code_highlights(spans, *body_start, &ctx.unit.range))
-            .unwrap_or_default();
+        let line_highlights = if ctx.source.is_empty() {
+            Vec::new()
+        } else {
+            self.code_block_highlights_for(block_start, cx)
+                .map(|(body_start, spans)| {
+                    slice_code_highlights(&spans, body_start, &ctx.unit.range)
+                })
+                .unwrap_or_default()
+        };
         let card = div()
             .relative()
             .flex_1()

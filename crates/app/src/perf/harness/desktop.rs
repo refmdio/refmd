@@ -182,6 +182,10 @@ pub(crate) fn open(mut options: WindowOptions, cx: &mut App) {
     )));
     options.window_min_size = Some(size(px(1200.), px(800.)));
     options.is_resizable = false;
+    // The perf window is intentionally unfocused (`Layer::Bottom`,
+    // `KeyboardInteractivity::None`), so disable gpui-fast's default 30fps
+    // inactive-window throttle (`33_333 us`) to match full-rate 60Hz Web parity.
+    options.inactive_frame_interval = None;
     #[cfg(target_os = "linux")]
     let layer_options = WindowOptions {
         kind: WindowKind::LayerShell(layer_shell::LayerShellOptions {
@@ -200,6 +204,7 @@ pub(crate) fn open(mut options: WindowOptions, cx: &mut App) {
         ))),
         window_min_size: Some(size(px(1200.), px(800.))),
         is_resizable: false,
+        inactive_frame_interval: None,
         ..gpui_kit::component::TitleBar::window_options()
     };
     let data_dir = std::env::var("REFMD_PERF_DATA_DIR")

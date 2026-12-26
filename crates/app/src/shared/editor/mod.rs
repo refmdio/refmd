@@ -138,6 +138,12 @@ pub struct DocumentEditor<B: Backend> {
     /// source view).
     show_line_numbers: bool,
     applied_line_numbers: bool,
+    /// Lazily set on the first `DocumentEditor::render` so the backing `body`
+    /// `EditorState` does not run whole-document `syntect` Markdown parses on
+    /// every edit while `RenderedEditor` owns the visible view (which on Web
+    /// `wasm32` blocked the single-threaded main loop for ~300 ms 150 ms after
+    /// typing pauses).
+    highlighter_attached: bool,
     /// The plugins' commands of the editor's menu.
     menu_commands: Option<MenuCommands>,
     /// Plugin `editor.paste` interceptor for the plain Markdown editor.
@@ -282,20 +288,16 @@ impl<B: Backend> DocumentEditor<B> {
         });
         let body_value = text.clone();
         let body = cx.new(|cx| {
-            // Plain Markdown, with line numbers, highlighted as Markdown;
-            // typed brackets stay as typed, as in prose.
-            let mut state = EditorState::new(window, cx)
+            // Plain Markdown, with line numbers, highlighted as Markdown once
+            // `DocumentEditor` is actually rendered; typed brackets stay as
+            // typed, as in prose.
+            EditorState::new(window, cx)
                 .language("markdown")
                 .line_number(false)
                 .folding(false)
                 .auto_close(false)
                 .soft_wrap(true)
-                .default_value(body_value);
-            state.set_highlighter_factory(
-                crate::shared::code_colors::input_highlighter_factory(),
-                cx,
-            );
-            state
+                .default_value(body_value)
         });
         let subscriptions = vec![
             cx.subscribe_in(&body, window, |this, _, event, window, cx| match event {
@@ -381,6 +383,7 @@ impl<B: Backend> DocumentEditor<B> {
             scratch,
             show_line_numbers: false,
             applied_line_numbers: false,
+            highlighter_attached: false,
             menu_commands: None,
             paste_handler: None,
             nvim: nvim::NvimEditorState::default(),
@@ -628,7 +631,12 @@ impl<B: Backend> DocumentEditor<B> {
 
     #[cfg(feature = "perf-harness")]
     pub fn is_save_in_flight(&self) -> bool {
-        self.save_in_flight_count > 0 || self.save_dirty || self.save.is_some()
+        self.save_in_flight_count > 0 || self.save_dirty
+    }
+
+    #[cfg(feature = "perf-harness")]
+    pub fn is_save_cooldown_active(&self) -> bool {
+        self.save.is_some()
     }
 
     #[cfg(any(test, feature = "perf-harness"))]

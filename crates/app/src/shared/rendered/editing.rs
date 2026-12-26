@@ -203,7 +203,13 @@ impl<B: Hooks> RenderedEditor<B> {
                 }
             }
         }
+        let prev_version = self.text_version;
         self.text_version = self.text_version.wrapping_add(1);
+        if self.last_views_pruned_version == Some(prev_version) {
+            // Fast-path edits never touch `B::renders_block` units, so existing
+            // custom block views remain valid without rescanning all units.
+            self.last_views_pruned_version = Some(self.text_version);
+        }
         self.active = Some(range.start..new_end);
         self.refresh_find_matches();
         let meta_matches_active = self.last_display_meta.as_ref().is_some_and(|m| {
@@ -331,7 +337,12 @@ impl<B: Hooks> RenderedEditor<B> {
             )
         });
         self.doc_selection = None;
+        let was_empty = self.text.is_empty();
         self.set_text_local(current);
+        if was_empty && !self.text.is_empty() {
+            self.backend.prepare_document_fonts(&self.text, cx);
+            self.schedule_syntax_warmup(cx);
+        }
         self.last_source_text.clear();
         self.last_source_matches_text = true;
         if let Some(mapped_table_start) = prev_table_start {

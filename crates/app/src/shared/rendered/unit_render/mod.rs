@@ -10,8 +10,8 @@ use gpui_kit::component::{ActiveTheme as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use super::RenderedEditor;
 use super::helpers::*;
-use super::{CodeBlockHighlights, RenderedEditor};
 use crate::shared::model::ItemId;
 use crate::shared::presence::Caret;
 use crate::shared::rendered_markdown::{LiveUnit, LiveUnitKind};
@@ -47,7 +47,6 @@ impl<B: Hooks> RenderedEditor<B> {
         index: usize,
         unit: &LiveUnit,
         char_range: (usize, usize),
-        code_highlights: &CodeBlockHighlights,
         active_code_block: Option<usize>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -97,7 +96,7 @@ impl<B: Hooks> RenderedEditor<B> {
         };
 
         if self.display_mode.is_source() {
-            return self.render_source_unit(&ctx, code_highlights, cx);
+            return self.render_source_unit(&ctx, cx);
         }
 
         let layout = match &unit.kind {
@@ -144,7 +143,6 @@ impl<B: Hooks> RenderedEditor<B> {
                 *block_start,
                 *is_last_unclosed,
                 &ctx,
-                code_highlights,
                 cx,
             )),
             LiveUnitKind::CodeFenceClose { block_start } => {

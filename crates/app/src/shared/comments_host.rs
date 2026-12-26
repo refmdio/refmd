@@ -135,7 +135,7 @@ impl<B: Hooks> Workbench<B> {
     }
 
     /// Whether the comments view shows the comments of `document`.
-    fn comments_of(&self, (workspace, resource): (ItemId, ItemId), cx: &App) -> bool {
+    pub(crate) fn comments_of(&self, (workspace, resource): (ItemId, ItemId), cx: &App) -> bool {
         self.comments_view().is_some_and(|view| {
             *view.read(cx).key() == format!("{}/{}", workspace.encode(), resource.encode())
         })

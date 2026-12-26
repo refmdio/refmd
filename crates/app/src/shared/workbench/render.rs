@@ -20,6 +20,7 @@ impl<B: Hooks> Render for Workbench<B> {
         // are told when the workspace's documents change.
         self.sync_own_views(cx);
         self.sync_status_items(cx);
+        self.sync_counts_view(cx);
         self.sync_document_headers(cx);
         self.sync_plugin_previews(cx);
         self.sync_tree_decorations(cx);

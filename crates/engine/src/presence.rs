@@ -157,18 +157,48 @@ impl Engine {
         let rk = self
             .load_resource_key(workspace, resource, rk_id)?
             .ok_or(Error::Refused("no key for the document"))?;
-        let text = document::load(connection, workspace, resource, &certificate)?;
+        let (anchor_cursor, head_cursor) =
+            self.with_hot_document(workspace, resource, &certificate, |text| {
+                Ok((
+                    text.cursor_at(anchor).unwrap_or_default(),
+                    text.cursor_at(head).unwrap_or_default(),
+                ))
+            })?;
         let state = PresenceState {
             sent,
-            anchor: text.cursor_at(anchor).unwrap_or_default(),
-            head: text.cursor_at(head).unwrap_or_default(),
+            anchor: anchor_cursor,
+            head: head_cursor,
             name,
         };
+        const PRESENCE_COUNTER_BATCH: u32 = 64;
+        const PRESENCE_LEASE_CAP: usize = 256;
         let mut base = b"presence-v2:".to_vec();
         base.extend_from_slice(&workspace.0);
         base.extend_from_slice(&resource.0);
         base.extend_from_slice(&rk_id.0);
-        let generation = counters::reserve(connection, &base, aead::PRESENCE_V2.as_str(), 1)?;
+        let generation = if connection.is_autocommit() {
+            let mut leases = self.presence_leases.borrow_mut();
+            if let Some((generation, remaining)) = leases.get_mut(&base)
+                && *remaining > 0
+            {
+                *remaining -= 1;
+                *generation
+            } else {
+                let generation = counters::reserve(
+                    connection,
+                    &base,
+                    aead::PRESENCE_V2.as_str(),
+                    PRESENCE_COUNTER_BATCH,
+                )?;
+                if leases.len() >= PRESENCE_LEASE_CAP && !leases.contains_key(&base) {
+                    leases.clear();
+                }
+                leases.insert(base.clone(), (generation, PRESENCE_COUNTER_BATCH - 1));
+                generation
+            }
+        } else {
+            counters::reserve(connection, &base, aead::PRESENCE_V2.as_str(), 1)?
+        };
         let msg = seal_presence_v2(
             PresenceContextV2 {
                 workspace,
@@ -206,13 +236,15 @@ impl Engine {
                 return Err(Error::Refused("own presence"));
             }
             let state: PresenceState = decode(&plaintext)?;
-            let text = document::load(self.store().connection(), workspace, resource, &own)?;
-            let length = text.body().len_unicode();
-            let anchor = text.cursor_offset(&state.anchor).unwrap_or(0).min(length);
-            let head = text
-                .cursor_offset(&state.head)
-                .unwrap_or(anchor)
-                .min(length);
+            let (anchor, head) = self.with_hot_document(workspace, resource, &own, |text| {
+                let length = text.body().len_unicode();
+                let anchor = text.cursor_offset(&state.anchor).unwrap_or(0).min(length);
+                let head = text
+                    .cursor_offset(&state.head)
+                    .unwrap_or(anchor)
+                    .min(length);
+                Ok((anchor, head))
+            })?;
             (device, state, anchor, head)
         } else {
             let legacy = view.frozen_legacy_v1().ok_or(Error::Refused("presence"))?;

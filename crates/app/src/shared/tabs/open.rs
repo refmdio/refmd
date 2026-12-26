@@ -253,8 +253,8 @@ impl<B: Hooks> Workbench<B> {
                 cx.subscribe_in(&editor, window, move |this, editor, event, window, cx| {
                     match event {
                         EditorEvent::Saved { title_changed } => {
-                            let text = editor.read(cx).body().read(cx).value();
                             if scratch {
+                                let text = editor.read(cx).body().read(cx).value();
                                 let title = editor.read(cx).title_input().read(cx).value();
                                 let title_str = title.trim().to_owned();
                                 let now = crate::shared::text::now_millis();
@@ -289,8 +289,19 @@ impl<B: Hooks> Workbench<B> {
                             if *title_changed {
                                 this.refresh_lists(cx);
                             }
-                            this.refresh_others(editor, &text, *title_changed, window, cx);
-                            this.comments_saved(document, text, cx);
+                            let has_other_pane = this.editing.open.iter().any(|(other, open)| {
+                                (other.1, other.2) == document && open.editor != *editor
+                            });
+                            let has_comments = this.comments_of(document, cx);
+                            if has_other_pane || has_comments {
+                                let text = editor.read(cx).body().read(cx).value();
+                                if has_other_pane {
+                                    this.refresh_others(editor, &text, *title_changed, window, cx);
+                                }
+                                if has_comments {
+                                    this.comments_saved(document, text, cx);
+                                }
+                            }
                             if this.editor.as_ref() == Some(editor) {
                                 this.plugins_follow_document(true, window, cx);
                                 if *title_changed {
@@ -443,16 +454,13 @@ impl<B: Hooks> Workbench<B> {
         let Some(open) = self.editing.open.get(&key) else {
             return;
         };
-        let (text, selection) = {
-            let body = open.editor.read(cx).body().read(cx);
-            let range = body.selected_range();
-            (body.value(), (range.start, range.end))
-        };
-        if let Some((_, _, plugin_preview)) = open.plugin_preview.clone()
-            && !open.use_builtin_preview
-        {
-            plugin_preview.update(cx, |view, cx| view.send_text(&text, selection, cx));
-        }
+        let plugin_preview = (!open.use_builtin_preview)
+            .then(|| {
+                open.plugin_preview
+                    .as_ref()
+                    .map(|(_, _, view)| view.clone())
+            })
+            .flatten();
         // Keep read-only preview panes of the same document (e.g. split view)
         // in sync as the user types in the source pane.
         let peers: Vec<_> = self
@@ -462,6 +470,17 @@ impl<B: Hooks> Workbench<B> {
             .filter(|(other, _)| *other != &key && other.1 == key.1 && other.2 == key.2)
             .filter_map(|(_, open)| open.rendered.clone())
             .collect();
+        if plugin_preview.is_none() && peers.is_empty() {
+            return;
+        }
+        let (text, selection) = {
+            let body = open.editor.read(cx).body().read(cx);
+            let range = body.selected_range();
+            (body.value(), (range.start, range.end))
+        };
+        if let Some(plugin_preview) = plugin_preview {
+            plugin_preview.update(cx, |view, cx| view.send_text(&text, selection, cx));
+        }
         for rendered in peers {
             let text_str = text.to_string();
             rendered.update(cx, |view, cx| view.preview_text(text_str, cx));
@@ -479,6 +498,12 @@ impl<B: Hooks> Workbench<B> {
         };
         let offered =
             crate::shared::plugins::previews(&crate::shared::plugins::enabled(host.as_ref()));
+        if offered.is_empty() {
+            for open in self.editing.open.values_mut() {
+                open.plugin_preview = None;
+            }
+            return;
+        }
         let keys: Vec<TabKey> = self.editing.open.keys().copied().collect();
         let mut created = Vec::new();
         for key in keys {

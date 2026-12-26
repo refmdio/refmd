@@ -11,7 +11,7 @@ use refmd_protocol::account::{AccountLog, AccountRecord};
 use refmd_protocol::federation::FederatedWorkspaceView;
 use refmd_protocol::sync::ObjectBatch;
 use refmd_protocol::wire::{Hash, Id, Timestamp, encode};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension as _, params};
 
 use crate::secrets::{self, name};
 use crate::store::Store;
@@ -135,6 +135,24 @@ impl Changes {
     }
 }
 
+const HOT_DOC_CACHE_CAP: usize = 4;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct DocStoreFingerprint {
+    state_rowid: Option<i64>,
+    state_len: i64,
+    update_count: i64,
+    max_update_seq: i64,
+}
+
+struct CachedDocument {
+    workspace: Id,
+    resource: Id,
+    certificate: Hash,
+    fingerprint: DocStoreFingerprint,
+    document: crate::document::Document,
+}
+
 /// The engine of one account on one server.
 pub struct Engine {
     store: Store,
@@ -147,6 +165,17 @@ pub struct Engine {
     /// While a batch of objects is taken in, the documents its update batches
     /// changed, stored once at its end.
     batch_documents: Option<BTreeMap<(Id, Id), crate::document::Document>>,
+    /// Bounded cache of recently accessed Loro documents verified against
+    /// SQLite `(state_rowid, state_len, update_count, max_update_seq)` so
+    /// keystrokes, presence updates, and reads avoid re-parsing 80–100 KiB
+    /// Loro snapshots on every operation.
+    hot_docs: std::cell::RefCell<Vec<CachedDocument>>,
+    /// Pre-reserved sender-counter leases `(generation, remaining)` for
+    /// ephemeral `PRESENCE_V2` packets, persisted upfront in SQLite via
+    /// `counters::reserve(..., PRESENCE_COUNTER_BATCH)` so rapid cursor moves
+    /// never issue a separate synchronous DB transaction per keystroke while
+    /// remaining strictly crash-safe against counter reuse.
+    pub(crate) presence_leases: std::cell::RefCell<BTreeMap<Vec<u8>, (u32, u32)>>,
     /// Update batches set aside for a snapshot later in the batch.
     pub(crate) deferred: crate::snapshots::Deferred,
     /// Documents that received update batches, which may be due for a
@@ -188,6 +217,8 @@ impl Engine {
             workspaces: BTreeMap::new(),
             restoring: BTreeMap::new(),
             batch_documents: None,
+            hot_docs: std::cell::RefCell::new(Vec::new()),
+            presence_leases: std::cell::RefCell::new(BTreeMap::new()),
             deferred: Default::default(),
             snapshot_candidates: BTreeSet::new(),
             healing_snapshots: BTreeSet::new(),
@@ -222,6 +253,8 @@ impl Engine {
         &mut self,
         mut on_progress: impl FnMut(u8),
     ) -> Result<(), Error> {
+        self.clear_hot_documents();
+        self.presence_leases.borrow_mut().clear();
         let mut last_percent: Option<u8> = None;
         let mut emit = |pct: u8| {
             let clamped = pct.min(100);
@@ -296,6 +329,8 @@ impl Engine {
             .retain(|(in_workspace, _)| *in_workspace != workspace);
         self.healing_snapshots
             .retain(|(in_workspace, _)| *in_workspace != workspace);
+        self.invalidate_hot_workspace(workspace);
+        self.presence_leases.borrow_mut().clear();
         self.bump_name_generation();
     }
 
@@ -307,6 +342,113 @@ impl Engine {
         }
         self.snapshot_candidates.remove(&(workspace, resource));
         self.healing_snapshots.remove(&(workspace, resource));
+        self.invalidate_hot_document(workspace, resource);
+    }
+
+    fn doc_store_fingerprint(
+        conn: &Connection,
+        workspace: Id,
+        resource: Id,
+    ) -> Result<DocStoreFingerprint, Error> {
+        let key = params![workspace.0.as_slice(), resource.0.as_slice()];
+        let state_info: Option<(i64, i64)> = conn
+            .prepare_cached(
+                "SELECT rowid, length(state) FROM document_states WHERE workspace = ?1 AND resource = ?2",
+            )?
+            .query_row(key, |row| Ok((row.get(0)?, row.get(1)?)))
+            .optional()?;
+        let (update_count, max_update_seq): (i64, i64) = conn
+            .prepare_cached(
+                "SELECT count(*), coalesce(max(sequence), -1) FROM document_updates WHERE workspace = ?1 AND resource = ?2",
+            )?
+            .query_row(key, |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(DocStoreFingerprint {
+            state_rowid: state_info.map(|(id, _)| id),
+            state_len: state_info.map_or(0, |(_, len)| len),
+            update_count,
+            max_update_seq,
+        })
+    }
+
+    pub(crate) fn take_hot_document(
+        &self,
+        workspace: Id,
+        resource: Id,
+        certificate: &Hash,
+    ) -> Result<crate::document::Document, Error> {
+        let candidate = {
+            let mut cache = self.hot_docs.borrow_mut();
+            cache
+                .iter()
+                .position(|entry| {
+                    entry.workspace == workspace
+                        && entry.resource == resource
+                        && entry.certificate == *certificate
+                })
+                .map(|idx| cache.remove(idx))
+        };
+        if let Some(entry) = candidate
+            && Self::doc_store_fingerprint(self.store.connection(), workspace, resource)?
+                == entry.fingerprint
+        {
+            return Ok(entry.document);
+        }
+        crate::document::load(self.store.connection(), workspace, resource, certificate)
+    }
+
+    pub(crate) fn put_hot_document(
+        &self,
+        workspace: Id,
+        resource: Id,
+        certificate: Hash,
+        document: crate::document::Document,
+    ) {
+        let Ok(fingerprint) =
+            Self::doc_store_fingerprint(self.store.connection(), workspace, resource)
+        else {
+            return;
+        };
+        let mut cache = self.hot_docs.borrow_mut();
+        cache.retain(|entry| !(entry.workspace == workspace && entry.resource == resource));
+        if cache.len() >= HOT_DOC_CACHE_CAP {
+            cache.remove(0);
+        }
+        cache.push(CachedDocument {
+            workspace,
+            resource,
+            certificate,
+            fingerprint,
+            document,
+        });
+    }
+
+    pub(crate) fn with_hot_document<T>(
+        &self,
+        workspace: Id,
+        resource: Id,
+        certificate: &Hash,
+        f: impl FnOnce(&crate::document::Document) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let document = self.take_hot_document(workspace, resource, certificate)?;
+        let result = f(&document);
+        self.put_hot_document(workspace, resource, *certificate, document);
+        result
+    }
+
+    pub(crate) fn invalidate_hot_document(&self, workspace: Id, resource: Id) {
+        self.hot_docs
+            .borrow_mut()
+            .retain(|entry| !(entry.workspace == workspace && entry.resource == resource));
+    }
+
+    pub(crate) fn invalidate_hot_workspace(&self, workspace: Id) {
+        self.hot_docs
+            .borrow_mut()
+            .retain(|entry| entry.workspace != workspace);
+    }
+
+    pub(crate) fn clear_hot_documents(&self) {
+        self.hot_docs.borrow_mut().clear();
     }
 
     /// Runs `body` in one transaction in which update batches that change the
@@ -326,6 +468,7 @@ impl Engine {
             for ((workspace, resource), mut document) in
                 self.batch_documents.take().unwrap_or_default()
             {
+                self.invalidate_hot_document(workspace, resource);
                 crate::document::save(self.store.connection(), workspace, resource, &mut document)?;
             }
             let mut candidates = std::mem::take(&mut self.snapshot_candidates);

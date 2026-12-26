@@ -9,7 +9,7 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
 
 use super::helpers::{hash_code_block, slice_code_highlights};
-use super::{CodeBlockHighlights, RenderedEditor, comment_mark};
+use super::{CodeSpans, RenderedEditor, comment_mark};
 use crate::shared::presence;
 use crate::shared::rendered_markdown::{
     LiveUnitKind, frontmatter_line_decorations, inline_decorations, table_line_decorations,
@@ -51,8 +51,8 @@ impl<B: Hooks> RenderedEditor<B> {
         lines.join("\n")
     }
 
-    /// Computes syntax highlights for a single `CodeLine` using the per-block
-    /// highlight cache and slicing to `line_range`.
+    /// Computes syntax highlights for a single `CodeLine` using the lazy
+    /// per-block highlight cache and slicing to `line_range`.
     fn code_line_highlights(
         &mut self,
         block_start: usize,
@@ -62,101 +62,132 @@ impl<B: Hooks> RenderedEditor<B> {
         if line_range.is_empty() {
             return Vec::new();
         }
-        let highlights = self.compute_code_block_highlights(cx);
-        highlights
-            .get(&block_start)
-            .map(|(body_start, spans)| slice_code_highlights(spans, *body_start, line_range))
+        self.code_block_highlights_for(block_start, cx)
+            .map(|(body_start, spans)| slice_code_highlights(&spans, body_start, line_range))
             .unwrap_or_default()
     }
 
-    /// Returns cached syntax-highlighted spans for fenced code blocks, reusing
-    /// untouched blocks in `O(1)` via `(language, block_body)` caching.
-    pub(super) fn compute_code_block_highlights(&mut self, cx: &App) -> Rc<CodeBlockHighlights> {
+    /// Lazily resolves and caches syntax-highlighted spans for ONE fenced code
+    /// block starting at `block_start`, reusing untouched blocks in `O(1)` via
+    /// `(language, block_body)` caching and never scanning off-screen blocks.
+    pub(super) fn code_block_highlights_for(
+        &mut self,
+        block_start: usize,
+        cx: &App,
+    ) -> Option<(usize, CodeSpans)> {
         let is_dark = cx.theme().is_dark();
         let theme_name: SharedString = cx.theme().highlight_theme.name.clone().into();
-        if let Some((cached_ver, cached_dark, cached_theme, cached)) = &self.code_highlights_cache
-            && *cached_ver == self.text_version
-            && *cached_dark == is_dark
-            && *cached_theme == theme_name
-        {
-            return Rc::clone(cached);
+        let cache_valid = matches!(
+            &self.code_highlights_cache,
+            Some((cached_ver, cached_dark, cached_theme, _))
+                if *cached_ver == self.text_version
+                    && *cached_dark == is_dark
+                    && *cached_theme == theme_name
+        );
+        if !cache_valid {
+            self.code_highlights_cache = Some((
+                self.text_version,
+                is_dark,
+                theme_name.clone(),
+                HashMap::new(),
+            ));
         }
         if self.per_block_highlights.is_dark != is_dark
             || self.per_block_highlights.theme_name != theme_name
         {
             self.per_block_highlights.is_dark = is_dark;
-            self.per_block_highlights.theme_name = theme_name.clone();
-            self.per_block_highlights.entries.clear();
-        } else if self.per_block_highlights.entries.len() > 512 {
+            self.per_block_highlights.theme_name = theme_name;
             self.per_block_highlights.entries.clear();
         }
 
-        let mut out = HashMap::new();
-        let mut i = 0;
-        while i < self.units.len() {
-            if let LiveUnitKind::CodeFenceOpen {
-                block_start,
-                language,
-                ..
-            } = &self.units[i].kind
-            {
-                let block_start = *block_start;
-                let mut body_start = None;
-                let mut body_end = 0;
-                let mut j = i + 1;
-                while j < self.units.len() {
-                    if let LiveUnitKind::CodeLine {
-                        block_start: bs, ..
-                    } = self.units[j].kind
-                        && bs == block_start
-                    {
-                        if body_start.is_none() {
-                            body_start = Some(self.units[j].range.start);
-                        }
-                        body_end = self.units[j].range.end;
-                        j += 1;
-                    } else {
-                        break;
-                    }
-                }
-                if !language.is_empty()
-                    && let Some(body_start) = body_start
-                    && body_end <= self.text.len()
-                    && body_start < body_end
-                {
-                    let body_slice = &self.text[body_start..body_end];
-                    let key = hash_code_block(language, body_slice);
-                    let spans = if let Some((cached_lang, cached_body, cached_spans)) =
-                        self.per_block_highlights.entries.get(&key)
-                        && cached_lang == language
-                        && cached_body == body_slice
-                    {
-                        Rc::clone(cached_spans)
-                    } else {
-                        let computed = Rc::new(crate::shared::code_colors::highlight_code_block(
-                            language, body_slice, cx,
-                        ));
-                        self.per_block_highlights.entries.insert(
-                            key,
-                            (
-                                language.clone(),
-                                body_slice.to_owned(),
-                                Rc::clone(&computed),
-                            ),
-                        );
-                        computed
-                    };
-                    out.insert(block_start, (body_start, spans));
-                }
-                i = j;
-            } else {
-                i += 1;
-            }
+        if let Some((_, _, _, resolved_map)) = &self.code_highlights_cache
+            && let Some(cached) = resolved_map.get(&block_start)
+        {
+            return cached.as_ref().map(|(bs, spans)| (*bs, Rc::clone(spans)));
         }
-        let result = Rc::new(out);
-        self.code_highlights_cache =
-            Some((self.text_version, is_dark, theme_name, Rc::clone(&result)));
-        result
+
+        let mut start_idx = self.units.partition_point(|u| u.range.start < block_start);
+        while start_idx < self.units.len() && self.units[start_idx].range.start == block_start {
+            if matches!(
+                self.units[start_idx].kind,
+                LiveUnitKind::CodeFenceOpen {
+                    block_start: bs, ..
+                } if bs == block_start
+            ) {
+                break;
+            }
+            start_idx += 1;
+        }
+
+        let resolved = if let Some(LiveUnitKind::CodeFenceOpen {
+            block_start: bs,
+            language,
+            ..
+        }) = self.units.get(start_idx).map(|u| &u.kind)
+            && *bs == block_start
+            && !language.is_empty()
+        {
+            let mut body_start = None;
+            let mut body_end = 0;
+            for unit in &self.units[start_idx + 1..] {
+                if let LiveUnitKind::CodeLine {
+                    block_start: line_bs,
+                    ..
+                } = unit.kind
+                    && line_bs == block_start
+                {
+                    if body_start.is_none() {
+                        body_start = Some(unit.range.start);
+                    }
+                    body_end = unit.range.end;
+                } else {
+                    break;
+                }
+            }
+            if let Some(body_start) = body_start
+                && body_end <= self.text.len()
+                && body_start < body_end
+            {
+                let body_slice = &self.text[body_start..body_end];
+                let key = hash_code_block(language, body_slice);
+                let spans = if let Some((cached_lang, cached_body, cached_spans)) =
+                    self.per_block_highlights.entries.get(&key)
+                    && cached_lang == language
+                    && cached_body == body_slice
+                {
+                    Rc::clone(cached_spans)
+                } else {
+                    if self.per_block_highlights.entries.len() >= 512 {
+                        self.per_block_highlights.entries.clear();
+                    }
+                    let computed = Rc::new(crate::shared::code_colors::highlight_code_block(
+                        language, body_slice, cx,
+                    ));
+                    self.per_block_highlights.entries.insert(
+                        key,
+                        (
+                            language.clone(),
+                            body_slice.to_owned(),
+                            Rc::clone(&computed),
+                        ),
+                    );
+                    computed
+                };
+                Some((body_start, spans))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        if let Some((_, _, _, resolved_map)) = &mut self.code_highlights_cache {
+            resolved_map.insert(
+                block_start,
+                resolved.as_ref().map(|(bs, spans)| (*bs, Rc::clone(spans))),
+            );
+        }
+        resolved
     }
 
     /// Draws over the block being edited: others' carets, plugins'

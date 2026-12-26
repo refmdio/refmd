@@ -63,16 +63,136 @@ pub(crate) async fn sleep_ms(ms: u64, cx: &mut AsyncApp) {
     }
 }
 
+/// Threshold above which `raf_wait_ms` (`t_raf - t_mut`) or `raf_period_ms`
+/// (`t_raf - prev_t_raf`, the inter-VSync period anchored to the preceding
+/// frame's `rAF` start) indicates a missed 60Hz VSync or a pre-`rAF`
+/// main-thread stall (one 60Hz period is 16.67ms ± ~2ms rAF jitter; a missed
+/// VSync is `>= 2 * 16.67ms = 33.33ms`).
+///
+/// Checking BOTH `raf_wait_ms > 25.0` AND `raf_period_ms > 25.0` (rather than
+/// `total_vsync_ms = t_done - t0`) avoids false positives when waking from idle
+/// while closing both VSync-slip blind spots:
+/// - a slow mutation (e.g. 12ms) pushing `t_raf` from `VSync_{k+1}` to
+///   `VSync_{k+2}` (~33.3ms `raf_period_ms` even if `raf_wait_ms` is ~15ms), and
+/// - a 17–24ms pre-`rAF` main-thread stall pushing `raf_period_ms` over 25ms.
+pub(crate) const VSYNC_MISS_THRESHOLD_MS: f64 = 25.0;
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FrameTiming {
+    pub t_raf: f64,
+    pub mutate_ms: f64,
+    pub raf_wait_ms: f64,
+    pub raf_period_ms: Option<f64>,
+    pub draw_present_ms: f64,
+    pub total_vsync_ms: f64,
+    pub effective_ms: f64,
+}
+
+impl FrameTiming {
+    pub(crate) fn from_timestamps(
+        t0: f64,
+        t_mut: f64,
+        t_raf: f64,
+        t_done: f64,
+        prev_t_raf: Option<f64>,
+    ) -> Self {
+        let mutate_ms = (t_mut - t0).max(0.0);
+        let raf_wait_ms = (t_raf - t_mut).max(0.0);
+        let raf_period_ms = prev_t_raf.map(|prev| (t_raf - prev).max(0.0));
+        let draw_present_ms = (t_done - t_raf).max(0.0);
+        let work_ms = mutate_ms + draw_present_ms;
+        let total_vsync_ms = (t_done - t0).max(0.0);
+        let dropped_vsync = raf_wait_ms > VSYNC_MISS_THRESHOLD_MS
+            || raf_period_ms.is_some_and(|p| p > VSYNC_MISS_THRESHOLD_MS);
+        let effective_ms = if dropped_vsync {
+            work_ms
+                .max(total_vsync_ms)
+                .max(raf_period_ms.unwrap_or(0.0))
+        } else {
+            work_ms
+        };
+        Self {
+            t_raf,
+            mutate_ms,
+            raf_wait_ms,
+            raf_period_ms,
+            draw_present_ms,
+            total_vsync_ms,
+            effective_ms,
+        }
+    }
+
+    pub(crate) fn work_ms(&self) -> f64 {
+        self.mutate_ms + self.draw_present_ms
+    }
+
+    pub(crate) fn dropped_vsync(&self) -> bool {
+        self.raf_wait_ms > VSYNC_MISS_THRESHOLD_MS
+            || self
+                .raf_period_ms
+                .is_some_and(|p| p > VSYNC_MISS_THRESHOLD_MS)
+    }
+}
+
+/// Computes the `p`-th percentile (`p` in `0.0..=1.0`) of `samples`.
+pub(crate) fn percentile(samples: &[f64], p: f64) -> f64 {
+    if samples.is_empty() {
+        return 0.0;
+    }
+    let mut sorted = samples.to_vec();
+    sorted.sort_by(|a, b| a.total_cmp(b));
+    let idx = ((sorted.len() - 1) as f64 * p).round() as usize;
+    sorted[idx.min(sorted.len() - 1)]
+}
+
 /// Waits for ONE real window frame to be presented (identical on Desktop & Web).
 pub(crate) async fn next_frame(any_handle: AnyWindowHandle, cx: &mut AsyncApp) {
-    let (tx, rx) = futures::channel::oneshot::channel::<()>();
+    let _ = next_frame_timed(any_handle, cx).await;
+}
+
+/// Waits for ONE real window frame to be presented and returns `(t_raf, t_done)`
+/// timestamps (identical on Desktop & Web) to construct [`FrameTiming`].
+///
+/// ### Why naive `now_ms() - t0` across back-to-back `next_frame()` calls is invalid on 60Hz displays
+/// In a loop executing `[mutate -> next_frame()]` back-to-back on a 60Hz display:
+/// - Iteration `k` completes at `VSync_k + draw_k`, so `t0_{k+1} = VSync_k + draw_k`.
+/// - Iteration `k+1` completes at `VSync_{k+1} + draw_{k+1}`.
+/// - Therefore `t_done - t0 = (VSync_{k+1} - VSync_k) + (draw_{k+1} - draw_k) ≈ 16.67ms ± 1.5ms`.
+///
+/// `draw()` cancels out completely whenever `mutate + draw < 16.67ms`, so naive
+/// wall time merely measures 60Hz display/rAF cadence jitter (~17.5–18.5ms p95
+/// even for an empty 0.1ms frame).
+///
+/// ### How `next_frame_timed` measures true frame work without hiding stalls
+/// Inside `gpui-fast`'s `on_request_frame`, `window.on_next_frame` callbacks run
+/// synchronously immediately BEFORE `window.draw(cx) + window.present()`, and
+/// the awaiting foreground task resumes immediately AFTER `on_request_frame`
+/// finishes `draw + present`. Thus:
+/// - `t_raf` marks the start of `window.draw(cx) + window.present()`.
+/// - `t_done` marks completion of `draw + present`.
+/// - `work_ms = mutate_ms + (t_done - t_raf)` captures true UI-thread frame cost.
+/// - If `raf_wait_ms = t_raf - t_mut > VSYNC_MISS_THRESHOLD_MS` (25.0ms) OR
+///   `raf_period_ms = t_raf - prev_t_raf > VSYNC_MISS_THRESHOLD_MS` (25.0ms),
+///   [`FrameTiming::effective_ms`] escalates to
+///   `work_ms.max(total_vsync_ms).max(raf_period_ms)` so any genuinely missed
+///   60Hz VSync (`>= 33.3ms`), VSync-slipping slow mutation, or pre-`rAF`
+///   main-thread stall is NEVER hidden and immediately fails the 16.67ms target.
+pub(crate) async fn next_frame_timed(any_handle: AnyWindowHandle, cx: &mut AsyncApp) -> (f64, f64) {
+    let (tx, rx) = futures::channel::oneshot::channel::<f64>();
     let _ = any_handle.update(cx, |_, window, _| {
+        // Do NOT call `window.refresh()` here: `window.on_next_frame` already
+        // schedules & wakes the platform frame loop, whereas `window.refresh()`
+        // sets `window.refreshing = true` which disables `gpui-fast`'s retained
+        // view caching, scroll layers, and layout splicing (forcing a full
+        // from-scratch window rebuild that never happens during real typing or
+        // scrolling).
         window.on_next_frame(move |_, _| {
-            let _ = tx.send(());
+            let _ = tx.send(now_ms());
         });
-        window.refresh();
     });
-    let _ = rx.await;
+    let t_raf = rx.await.unwrap_or_else(|_| now_ms());
+    let t_done = now_ms();
+    (t_raf, t_done)
 }
 
 /// Polls `pred` up to `timeout_ms` ms, yielding briefly between checks.

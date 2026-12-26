@@ -114,6 +114,15 @@ fn tag_at(text: &str, offset: usize) -> Option<String> {
 
 impl<B: Backend> Render for DocumentEditor<B> {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.highlighter_attached {
+            self.highlighter_attached = true;
+            self.body.update(cx, |state, cx| {
+                state.set_highlighter_factory(
+                    crate::shared::code_colors::input_highlighter_factory(),
+                    cx,
+                );
+            });
+        }
         self.follow_language(window, cx);
         if self.nvim.ready
             && (self.body.focus_handle(cx).is_focused(window) || self.focus.is_focused(window))

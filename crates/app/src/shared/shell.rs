@@ -119,6 +119,73 @@ pub(crate) fn same_shared_str(a: &SharedString, b: &SharedString) -> bool {
     (a.as_ptr(), a.len()) == (b.as_ptr(), b.len()) || a == b
 }
 
+/// Isolated status-bar view for the active document's word & character counts.
+///
+/// Keeping `EditorState` reads inside this tiny child `Entity` ensures typing
+/// into the active document does not mark `Workbench` (and its full sidebar
+/// file tree) dirty on every keystroke, preserving `gpui-fast` view retention.
+#[derive(Default)]
+pub(crate) struct DocumentCountsView {
+    target: Option<(
+        (ItemId, ItemId),
+        Entity<gpui_kit::component::input::EditorState>,
+    )>,
+    cache: Option<CountsCache>,
+    _sub: Option<Subscription>,
+}
+
+impl DocumentCountsView {
+    pub(crate) fn set_target(
+        &mut self,
+        target: Option<(
+            (ItemId, ItemId),
+            Entity<gpui_kit::component::input::EditorState>,
+        )>,
+        cx: &mut Context<Self>,
+    ) {
+        if target.is_none() {
+            self.cache = None;
+        }
+        self._sub = target
+            .as_ref()
+            .map(|(_, body)| cx.observe(body, |_, _, cx| cx.notify()));
+        self.target = target;
+        cx.notify();
+    }
+}
+
+impl Render for DocumentCountsView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some((doc, body)) = self.target.as_ref() else {
+            return div().into_any_element();
+        };
+        let text = body.read(cx).value();
+        let (words, characters) = match self.cache.as_ref() {
+            Some(cached) if cached.doc == *doc && same_shared_str(&cached.text, &text) => {
+                cached.counts
+            }
+            _ => {
+                let computed = counts(&text);
+                self.cache = Some(CountsCache {
+                    doc: *doc,
+                    text,
+                    counts: computed,
+                });
+                computed
+            }
+        };
+        div()
+            .id("document-counts")
+            .test_support()
+            .child(format!(
+                "{} {}",
+                crate::i18n::count("count.words", words),
+                crate::i18n::count("count.characters", characters),
+            ))
+            .into_any_element()
+    }
+}
+
 pub(crate) struct CountsCache {
     pub doc: (ItemId, ItemId),
     pub text: SharedString,
@@ -223,6 +290,8 @@ pub struct Shell {
     /// Memoized active-document word/character counts, outline headings,
     /// outgoing/unlinked mentions, and sorted file-tree rows.
     pub(crate) counts_cache: std::cell::RefCell<Option<CountsCache>>,
+    pub(crate) counts_view: Option<Entity<DocumentCountsView>>,
+    pub(crate) counts_target: Option<((ItemId, ItemId), EntityId)>,
     pub(crate) outline_cache: std::cell::RefCell<Option<OutlineCache>>,
     pub(crate) links_cache: std::cell::RefCell<Option<LinksCache>>,
     pub(crate) tree_rows_cache: std::cell::RefCell<Option<TreeRowsCache>>,
@@ -255,6 +324,8 @@ impl Default for Shell {
             drop: None,
             comments: None,
             counts_cache: std::cell::RefCell::new(None),
+            counts_view: None,
+            counts_target: None,
             outline_cache: std::cell::RefCell::new(None),
             links_cache: std::cell::RefCell::new(None),
             tree_rows_cache: std::cell::RefCell::new(None),
@@ -1325,6 +1396,27 @@ impl<B: Hooks> Workbench<B> {
         Some(computed)
     }
 
+    /// Keeps the isolated status-bar [`DocumentCountsView`] pointed at the
+    /// active editor's `EditorState` without reading `EditorState` inside
+    /// `Workbench::render()`.
+    pub(crate) fn sync_counts_view(&mut self, cx: &mut Context<Self>) {
+        let target = self.editor.as_ref().map(|editor| {
+            let ed = editor.read(cx);
+            ((ed.workspace(), ed.resource()), ed.body().clone())
+        });
+        let next_key = target.as_ref().map(|(doc, body)| (*doc, body.entity_id()));
+        if self.shell.counts_view.is_some() && self.shell.counts_target == next_key {
+            return;
+        }
+        self.shell.counts_target = next_key;
+        let view = self
+            .shell
+            .counts_view
+            .get_or_insert_with(|| cx.new(|_| DocumentCountsView::default()))
+            .clone();
+        view.update(cx, |v, cx| v.set_target(target, cx));
+    }
+
     /// The status bar in the window's bottom corner: the active document's
     /// words and characters, and the connection's state.
     pub(crate) fn render_status(&self, safe_bottom: Pixels, cx: &mut Context<Self>) -> AnyElement {
@@ -1336,7 +1428,6 @@ impl<B: Hooks> Workbench<B> {
                 (IconName::CircleAlert, tr("status.signed_out").to_string())
             }
         };
-        let counts = self.active_document_counts(cx);
         let nvim_item = self.editor.as_ref().and_then(|editor| {
             let editor = editor.read(cx);
             let (ready, mode, line, col, showcmd) = editor.nvim_status(cx)?;
@@ -1411,12 +1502,8 @@ impl<B: Hooks> Workbench<B> {
             .themed(&chain(&["window", "status-bar"]), cx)
             .children(nvim_item)
             .children(self.render_status_items())
-            .when_some(counts, |this, (words, characters)| {
-                this.child(div().id("document-counts").test_support().child(format!(
-                    "{} {}",
-                    crate::i18n::count("count.words", words),
-                    crate::i18n::count("count.characters", characters)
-                )))
+            .when(self.editor.is_some(), |this| {
+                this.children(self.shell.counts_view.clone())
             })
             .child(Icon::new(icon).xsmall())
             // The status is drawn by its live region, which announces its

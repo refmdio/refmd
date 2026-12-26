@@ -671,14 +671,12 @@ impl<B: Hooks> RenderedEditor<B> {
                     return div().into_any_element();
                 };
                 let char_range = self.char_range_for_unit(unit_index);
-                let code_highlights = self.compute_code_block_highlights(cx);
                 let unit_line = self.unit_start_lines.get(unit_index).copied().unwrap_or(1);
                 self.current_unit_segments.borrow_mut().clear();
                 let mut row = self.render_unit(
                     unit_index,
                     &unit,
                     char_range,
-                    &code_highlights,
                     row_ctx.active_code_block,
                     window,
                     cx,
@@ -863,17 +861,19 @@ impl<B: Hooks> RenderedEditor<B> {
             let sources: std::collections::HashSet<Cow<'_, str>> = self
                 .units
                 .iter()
-                .filter(|u| {
-                    u.kind.is_multiline_block() || matches!(u.kind, LiveUnitKind::Paragraph)
-                })
                 .filter_map(|u| {
                     let slice = self.text.get(u.range.clone())?;
-                    Some(match u.kind {
-                        LiveUnitKind::MathBlock => {
-                            Cow::Owned(format!("```math\n{}\n```", math_block_body(slice)))
+                    match u.kind {
+                        LiveUnitKind::MathBlock => Some(Cow::Owned(format!(
+                            "```math\n{}\n```",
+                            math_block_body(slice)
+                        ))),
+                        LiveUnitKind::Code { .. } => Some(Cow::Borrowed(slice)),
+                        LiveUnitKind::Paragraph if B::renders_block(slice) => {
+                            Some(Cow::Borrowed(slice))
                         }
-                        _ => Cow::Borrowed(slice),
-                    })
+                        _ => None,
+                    }
                 })
                 .collect();
             self.views
