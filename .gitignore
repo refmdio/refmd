@@ -51,9 +51,9 @@ npm-debug.log
 /priv/native/
 /priv/storage/
 /plugins/target/
-/fuzz/target/
-/fuzz/corpus/
-/fuzz/artifacts/
+/test/fuzz/target/
+/test/fuzz/corpus/
+/test/fuzz/artifacts/
 /sdk/rust/target/
 /sdk/rust/Cargo.lock
 /sdk/ts/runtime/target/

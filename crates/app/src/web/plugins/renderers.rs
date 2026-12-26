@@ -227,10 +227,10 @@ impl crate::shared::plugins::panel::PluginAdmin for WebAdmin {
     }
 
     fn workspaces(&self) -> crate::shared::Reply<Vec<(String, String)>> {
-        let reply = self.bridge.call(refmd_web_api::Call::Workspaces);
+        let reply = self.bridge.call(refmd_model::Call::Workspaces);
         Box::pin(async move {
             match reply.await? {
-                refmd_web_api::Reply::Workspaces { workspaces } => {
+                refmd_model::Reply::Workspaces { workspaces } => {
                     let items: Vec<crate::shared::WorkspaceItem> = workspaces
                         .into_iter()
                         .filter_map(|workspace| {
@@ -272,7 +272,7 @@ impl crate::shared::plugins::panel::PluginAdmin for WebAdmin {
         _: &mut App,
     ) -> crate::shared::Reply<Option<Vec<u8>>> {
         Box::pin(async move {
-            Ok(crate::web_backend::pick_file()
+            Ok(crate::web::backend::pick_file()
                 .await?
                 .map(|(_, module)| module))
         })
@@ -280,7 +280,7 @@ impl crate::shared::plugins::panel::PluginAdmin for WebAdmin {
 
     fn enabled_changed(&self, _: &Installed, _: bool, _: &mut App) {
         self.renderers.follow(&self.plugins);
-        crate::web_backend::set_rendered_languages(self.renderers.languages());
+        crate::web::backend::set_rendered_languages(self.renderers.languages());
     }
 
     fn logs(&self, plugin: &str) -> Vec<refmd_plugins::wasi::LogEntry> {

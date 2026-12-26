@@ -134,7 +134,7 @@ impl WebShell {
                                     .label(tr("common.download"))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         let content = format!("{download_key}\n");
-                                        match crate::web_backend::transfer::picker::download(
+                                        match crate::web::backend::transfer::picker::download(
                                             "refmd-recovery-key.txt",
                                             content.as_bytes(),
                                             "text/plain",

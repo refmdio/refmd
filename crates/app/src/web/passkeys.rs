@@ -5,7 +5,7 @@
 //! as base64url.
 
 use js_sys::{Array, ArrayBuffer, JSON, Object, Reflect, Uint8Array};
-use refmd_web_api::{decode_bytes, encode_bytes};
+use refmd_model::{decode_bytes, encode_bytes};
 use serde_json::{Value, json};
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
@@ -63,7 +63,7 @@ pub async fn sign_in(options: Value) -> Result<String, String> {
     // Only a page of this origin, as an absolute address, so that a path the
     // browser would read as another host never becomes one.
     let origin = window()?.location().origin().map_err(describe)?;
-    Ok(crate::web_backend::same_origin_url(redirect, &origin)
+    Ok(crate::web::backend::same_origin_url(redirect, &origin)
         .unwrap_or_else(|| format!("{origin}/")))
 }
 

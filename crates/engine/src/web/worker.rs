@@ -86,7 +86,7 @@ pub(super) fn post(message: &WorkerMessage) {
     }
     if LEADER_MODE.with(Cell::get) {
         if let Ok(bus) = tabs::bus_channel()
-            && let Ok(bytes) = refmd_web_api::encode_wire(&BusMessage::Event {
+            && let Ok(bytes) = refmd_model::encode_wire(&BusMessage::Event {
                 message: message.clone(),
             })
         {
@@ -94,7 +94,7 @@ pub(super) fn post(message: &WorkerMessage) {
         }
         return;
     }
-    if let (Ok(scope), Ok(bytes)) = (scope(), refmd_web_api::encode_wire(message)) {
+    if let (Ok(scope), Ok(bytes)) = (scope(), refmd_model::encode_wire(message)) {
         let payload = js_sys::Uint8Array::from(bytes.as_slice());
         let _ = scope.post_message(payload.as_ref());
     }
@@ -105,7 +105,7 @@ fn post_except(exclude_tab: &str, message: &WorkerMessage) {
         return;
     }
     if let Ok(bus) = tabs::bus_channel()
-        && let Ok(bytes) = refmd_web_api::encode_wire(&BusMessage::EventExcept {
+        && let Ok(bytes) = refmd_model::encode_wire(&BusMessage::EventExcept {
             exclude: exclude_tab.to_owned(),
             message: message.clone(),
         })
@@ -115,7 +115,7 @@ fn post_except(exclude_tab: &str, message: &WorkerMessage) {
 }
 
 fn send_tab_message(channel: &JsValue, message: &TabMessage) {
-    if let Ok(bytes) = refmd_web_api::encode_wire(message) {
+    if let Ok(bytes) = refmd_model::encode_wire(message) {
         tabs::post_channel_bytes(channel, &bytes);
     }
 }
@@ -154,7 +154,7 @@ fn connect_tab(tab_id: String) {
     let reply_channel = channel.clone();
     let rpc_tab = tab_id.clone();
     let Ok(closure) = tabs::on_channel_bytes(&channel, move |bytes| {
-        let Ok(request) = refmd_web_api::decode_wire::<Request>(&bytes) else {
+        let Ok(request) = refmd_model::decode_wire::<Request>(&bytes) else {
             return;
         };
         let reply_channel = reply_channel.clone();
@@ -224,7 +224,7 @@ async fn run_leader_election() {
     if let Ok(bus) = tabs::bus_channel() {
         if let Ok(closure) = tabs::on_channel_bytes(&bus, |bytes| {
             if let Ok(IncomingBusMessage::TabHere { tab }) =
-                refmd_web_api::decode_wire::<IncomingBusMessage>(&bytes)
+                refmd_model::decode_wire::<IncomingBusMessage>(&bytes)
             {
                 connect_tab(tab);
             }
@@ -232,7 +232,7 @@ async fn run_leader_election() {
             closure.forget();
         }
         if let Ok(announce) =
-            refmd_web_api::encode_wire(&BusMessage::LeaderHere { leader: leader_id })
+            refmd_model::encode_wire(&BusMessage::LeaderHere { leader: leader_id })
         {
             tabs::post_channel_bytes(&bus, &announce);
         }
@@ -314,7 +314,7 @@ pub fn start() -> Result<(), JsValue> {
             return;
         };
         let bytes = array.to_vec();
-        let Ok(request) = refmd_web_api::decode_wire::<Request>(&bytes) else {
+        let Ok(request) = refmd_model::decode_wire::<Request>(&bytes) else {
             return;
         };
         spawn_local(async move {

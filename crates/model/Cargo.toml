@@ -1,19 +1,47 @@
 [package]
 name = "refmd-model"
-description = "Shared domain DTOs, permission flags, and encoding utilities for RefMD clients and engine"
+description = "Shared domain DTOs, RPC wire envelopes, ZIP codec, permission flags, and encoding utilities for RefMD clients and engine"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+zip = ["dep:miniz_oxide", "dep:crc32fast"]
+web-fonts = [
+    "dep:allsorts",
+    "dep:encoding_rs",
+    "dep:flate2",
+    "dep:serde_json",
+    "dep:sha2",
+]
+
+[[bin]]
+name = "web-fonts"
+path = "src/bin/web_fonts.rs"
+required-features = ["web-fonts"]
+
 [dependencies]
 base64ct.workspace = true
+postcard = { version = "1.2.0", default-features = false, features = ["alloc"] }
 serde.workspace = true
+
+# Optional ZIP reader/writer (`zip` feature).
+crc32fast = { workspace = true, optional = true }
+miniz_oxide = { workspace = true, optional = true }
+
+# Optional build-time web font subsetter (`web-fonts` feature / binary).
+allsorts = { workspace = true, features = ["flate2_rust"], optional = true }
+encoding_rs = { version = "0.8.44", optional = true }
+flate2 = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
 
 [dev-dependencies]
 proptest.workspace = true
-refmd-perf-support = { path = "../perf-support" }
+refmd-perf-support = { path = "../../test/perf/support" }
+serde_json.workspace = true
 
 [lints]
 workspace = true

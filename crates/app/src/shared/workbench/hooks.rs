@@ -141,9 +141,9 @@ pub trait Hooks:
         )))
     }
 
-    /// Creates a platform [`refmd_git_sync::Host`] for the built-in Git
+    /// Creates a platform [`refmd_git::Host`] for the built-in Git
     /// synchronization feature scoped to `workspace`.
-    fn git_sync_host(&self, _workspace: ItemId) -> Option<Box<dyn refmd_git_sync::Host>> {
+    fn git_sync_host(&self, _workspace: ItemId) -> Option<Box<dyn refmd_git::Host>> {
         None
     }
 

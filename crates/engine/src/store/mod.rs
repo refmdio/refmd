@@ -1,6 +1,11 @@
 //! The encrypted local database (docs/storage.md).
 
+pub mod keystore;
+pub(crate) mod legacy_migration;
+#[cfg(all(feature = "platform-keys", not(target_arch = "wasm32")))]
+pub mod platform_keys;
 pub(crate) mod schema;
+pub(crate) mod snapshots;
 
 use std::path::Path;
 

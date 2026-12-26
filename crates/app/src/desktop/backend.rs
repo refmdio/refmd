@@ -459,7 +459,7 @@ impl Backend {
     pub fn git_sync_host(
         &self,
         workspace: crate::shared::model::ItemId,
-    ) -> Box<dyn refmd_git_sync::Host> {
+    ) -> Box<dyn refmd_git::Host> {
         let waker = self.waker();
         let on_write: std::rc::Rc<dyn Fn()> = std::rc::Rc::new(move || {
             if let Some(wake) = &waker {

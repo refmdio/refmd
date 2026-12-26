@@ -74,7 +74,7 @@ defmodule Refmd.Perf.ServerProcess do
       [
         "build",
         "-p",
-        "app",
+        "refmd-app",
         "--target-dir",
         @perf_target_dir,
         "--features",

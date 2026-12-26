@@ -270,15 +270,15 @@ pub(super) async fn answer(call: Call, tab_changes: &mut TabChanges) -> Result<R
 }
 
 /// A fork as the page shows it.
-fn web_fork(fork: &crate::Fork, own: Option<Id>) -> refmd_web_api::Fork {
+fn web_fork(fork: &crate::Fork, own: Option<Id>) -> refmd_model::Fork {
     use crate::ForkEvidence as Evidence;
-    use refmd_web_api::ForkEvidence as Web;
+    use refmd_model::ForkEvidence as Web;
     let scope = match fork.scope {
-        crate::Scope::Workspace(workspace) => refmd_web_api::ForkScope::Workspace {
-            id: refmd_web_api::encode_id(&workspace.0),
+        crate::Scope::Workspace(workspace) => refmd_model::ForkScope::Workspace {
+            id: refmd_model::encode_id(&workspace.0),
         },
-        crate::Scope::Account(account) => refmd_web_api::ForkScope::Account {
-            id: refmd_web_api::encode_id(&account.0),
+        crate::Scope::Account(account) => refmd_model::ForkScope::Account {
+            id: refmd_model::encode_id(&account.0),
             own: Some(account) == own,
         },
     };
@@ -288,7 +288,7 @@ fn web_fork(fork: &crate::Fork, own: Option<Id>) -> refmd_web_api::Fork {
         Evidence::ConflictingObject => (Web::ConflictingObject, 0),
         Evidence::SecondRecord { sequence } => (Web::SecondRecord, sequence),
     };
-    refmd_web_api::Fork {
+    refmd_model::Fork {
         scope,
         evidence,
         sequence,

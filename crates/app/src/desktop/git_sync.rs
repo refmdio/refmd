@@ -2,7 +2,7 @@
 //!
 //! Reads and writes workspace documents/data directly through `Engine` and
 //! runs HTTPS (`crate::desktop::fetch`) and direct PQC SSHv2
-//! (`refmd_git_transport`) on a background thread so the GPUI interface stays
+//! (`refmd_git`) on a background thread so the GPUI interface stays
 //! responsive.
 
 use std::collections::BTreeSet;
@@ -16,8 +16,8 @@ use futures::channel::oneshot;
 use refmd_engine::plugin_host::PluginScope;
 use refmd_engine::session::http::{FetchRequest, MAX_FETCH_BODY as MAX_BODY, fetch};
 use refmd_engine::{Engine, Id};
-use refmd_git_sync::GitError;
-use refmd_git_sync::host::{
+use refmd_git::GitError;
+use refmd_git::host::{
     HostFuture, HttpRequest, HttpResponse, SshExecRequest, SshExecResponse, SshKeygenResult,
 };
 use serde_json::{Value, json};
@@ -183,11 +183,9 @@ impl GitSyncTransport for DesktopGitTransport {
             "stdin": (!request.stdin.is_empty()).then(|| Base64::encode_string(&request.stdin)),
         });
         Box::pin(async move {
-            use refmd_git_transport::TokioTcpByteStream;
-            use refmd_git_transport::rpc::{
-                parse_ssh_exec_request, transport_error_code_and_message,
-            };
-            use refmd_git_transport::ssh::ssh_git_exec;
+            use refmd_git::TokioTcpByteStream;
+            use refmd_git::rpc::{parse_ssh_exec_request, transport_error_code_and_message};
+            use refmd_git::ssh::ssh_git_exec;
 
             let map_err = |err| {
                 let (code, msg) = transport_error_code_and_message(&err);
@@ -226,10 +224,9 @@ impl GitSyncTransport for DesktopGitTransport {
         Box::pin(async move {
             let (tx, rx) = oneshot::channel();
             std::thread::spawn(move || {
-                let outcome = refmd_git_transport::rpc::ssh_keygen_json(&request)
+                let outcome = refmd_git::rpc::ssh_keygen_json(&request)
                     .map_err(|err| {
-                        let (code, msg) =
-                            refmd_git_transport::rpc::transport_error_code_and_message(&err);
+                        let (code, msg) = refmd_git::rpc::transport_error_code_and_message(&err);
                         GitError::from_transport_code(code, &msg)
                     })
                     .map(|v| SshKeygenResult {

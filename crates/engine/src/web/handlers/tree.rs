@@ -105,7 +105,7 @@ pub(super) async fn handle(call: Call, tab_changes: &mut TabChanges) -> Result<R
                 files: export
                     .files
                     .into_iter()
-                    .map(|file| refmd_web_api::TransferFile::new(file.path, &file.bytes))
+                    .map(|file| refmd_model::TransferFile::new(file.path, &file.bytes))
                     .collect(),
                 skipped: export.skipped.len() as u32,
                 missing_attachments: export.missing_attachments as u32,
@@ -159,14 +159,14 @@ pub(super) async fn handle(call: Call, tab_changes: &mut TabChanges) -> Result<R
         .map(|forks| Reply::Forks { forks }),
         Call::DismissFork { scope } => {
             let ws_key = match &scope {
-                refmd_web_api::ForkScope::Workspace { id } => Some(id.clone()),
-                refmd_web_api::ForkScope::Account { .. } => None,
+                refmd_model::ForkScope::Workspace { id } => Some(id.clone()),
+                refmd_model::ForkScope::Account { .. } => None,
             };
             let scope = match scope {
-                refmd_web_api::ForkScope::Workspace { id: workspace } => {
+                refmd_model::ForkScope::Workspace { id: workspace } => {
                     crate::Scope::Workspace(id(&workspace)?)
                 }
-                refmd_web_api::ForkScope::Account { id: account, .. } => {
+                refmd_model::ForkScope::Account { id: account, .. } => {
                     crate::Scope::Account(id(&account)?)
                 }
             };
@@ -181,7 +181,7 @@ pub(super) async fn handle(call: Call, tab_changes: &mut TabChanges) -> Result<R
             Ok(engine
                 .all_eclipse_warnings()?
                 .into_iter()
-                .map(|w| refmd_web_api::FederationWarning {
+                .map(|w| refmd_model::FederationWarning {
                     workspace: encode_id(&w.workspace),
                     warning_kind: w.warning_kind,
                     detail: w.detail,

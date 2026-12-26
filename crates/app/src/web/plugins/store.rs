@@ -30,7 +30,7 @@ impl WebStore {
         Self { bridge, running }
     }
 
-    fn send(&self, call: refmd_web_api::Call, notify_tabs: bool) {
+    fn send(&self, call: refmd_model::Call, notify_tabs: bool) {
         if let Some(bridge) = self.bridge.borrow().clone() {
             let reply = bridge.call(call);
             wasm_bindgen_futures::spawn_local(async move {
@@ -51,9 +51,9 @@ impl WebStore {
 impl PluginStore for WebStore {
     fn write(&self, name: &str, value: Option<&[u8]>) {
         self.send(
-            refmd_web_api::Call::SetPluginSetting {
+            refmd_model::Call::SetPluginSetting {
                 name: name.to_owned(),
-                value: value.map(refmd_web_api::encode_bytes),
+                value: value.map(refmd_model::encode_bytes),
             },
             true,
         );
@@ -61,7 +61,7 @@ impl PluginStore for WebStore {
 
     fn delete_secrets(&self, plugin: &str) {
         self.send(
-            refmd_web_api::Call::DeletePluginSecrets {
+            refmd_model::Call::DeletePluginSecrets {
                 plugin: plugin.to_owned(),
             },
             true,

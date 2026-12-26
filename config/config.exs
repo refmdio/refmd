@@ -94,9 +94,9 @@ config :refmd, Rekindle,
           ]
         ],
         plugin: [package: "refmd-plugins", binary: "plugin-worker", features: ["plugin-worker"]],
-        nvim: [package: "refmd-nvim-worker", binary: "nvim-worker", features: ["nvim-worker"]],
+        nvim: [package: "refmd-nvim", binary: "nvim-worker", features: ["nvim-worker"]],
         git: [
-          package: "refmd-git-transport",
+          package: "refmd-git",
           binary: "git-transport-worker",
           features: ["web-worker"]
         ]

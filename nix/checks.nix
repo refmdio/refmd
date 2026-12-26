@@ -36,7 +36,7 @@
             pname = "refmd-rust-clippy";
             version = "0.0.0";
             cargoArtifacts = coreCargoArtifacts;
-            cargoExtraArgs = "--workspace --exclude app --all-targets";
+            cargoExtraArgs = "--workspace --exclude refmd-app --all-targets";
             cargoClippyExtraArgs = "-- -D warnings";
           }
         );
@@ -47,7 +47,7 @@
             pname = "refmd-rust-test";
             version = "0.0.0";
             cargoArtifacts = coreCargoArtifacts;
-            cargoExtraArgs = "--workspace --exclude app";
+            cargoExtraArgs = "--workspace --exclude refmd-app";
           }
         );
 

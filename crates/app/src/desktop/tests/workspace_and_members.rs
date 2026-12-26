@@ -522,7 +522,7 @@ fn changes_workspace_settings_within_the_servers_limits(cx: &mut TestAppContext)
 #[gpui_kit::test]
 fn enables_builtin_git_sync_feature_and_persists_workspace_config(cx: &mut TestAppContext) {
     use refmd_engine::plugins::DataPlace;
-    use refmd_git_sync::config::{Config, Data, credential_name};
+    use refmd_git::config::{Config, Data, credential_name};
 
     init(cx);
     let (backend, engine) = local_backend();

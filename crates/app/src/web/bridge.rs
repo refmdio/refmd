@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use futures::channel::{mpsc, oneshot};
-use refmd_web_api::{BusMessage, Call, Reply, Request, Status, TabMessage, WorkerMessage};
+use refmd_model::{BusMessage, Call, Reply, Request, Status, TabMessage, WorkerMessage};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{MessageEvent, Worker, WorkerOptions, WorkerType};
@@ -202,7 +202,7 @@ impl Bridge {
         let ready_state = shared.clone();
         let on_message = Closure::<dyn FnMut(MessageEvent)>::new(move |event: MessageEvent| {
             let Some(message) = decode_event_bytes(event.data())
-                .and_then(|bytes| refmd_web_api::decode_wire::<WorkerMessage>(&bytes).ok())
+                .and_then(|bytes| refmd_model::decode_wire::<WorkerMessage>(&bytes).ok())
             else {
                 return;
             };
@@ -223,7 +223,7 @@ impl Bridge {
             let bus = bus.clone();
             let tab_id = tab_id.clone();
             Rc::new(move || {
-                if let Ok(bytes) = refmd_web_api::encode_wire(&BusMessage::TabHere {
+                if let Ok(bytes) = refmd_model::encode_wire(&BusMessage::TabHere {
                     tab: tab_id.clone(),
                 }) {
                     post_broadcast_channel(&bus, &bytes);
@@ -260,7 +260,7 @@ impl Bridge {
             else {
                 return;
             };
-            let Ok(msg) = refmd_web_api::decode_wire::<BusMessage>(&bytes) else {
+            let Ok(msg) = refmd_model::decode_wire::<BusMessage>(&bytes) else {
                 return;
             };
             match msg {
@@ -326,7 +326,7 @@ impl Bridge {
             else {
                 return;
             };
-            let Ok(msg) = refmd_web_api::decode_wire::<TabMessage>(&bytes) else {
+            let Ok(msg) = refmd_model::decode_wire::<TabMessage>(&bytes) else {
                 return;
             };
             match msg {
@@ -435,7 +435,7 @@ impl Bridge {
         let target = worker.clone();
         let on_message = Closure::<dyn FnMut(MessageEvent)>::new(move |event: MessageEvent| {
             let Some(message) = decode_event_bytes(event.data())
-                .and_then(|bytes| refmd_web_api::decode_wire::<WorkerMessage>(&bytes).ok())
+                .and_then(|bytes| refmd_model::decode_wire::<WorkerMessage>(&bytes).ok())
             else {
                 return;
             };
@@ -589,7 +589,7 @@ impl Bridge {
             let _ = sender.send(Err("the engine stopped".to_owned()));
         } else {
             self.shared.pending.borrow_mut().insert(id, sender);
-            match refmd_web_api::encode_wire(&Request { id, call }) {
+            match refmd_model::encode_wire(&Request { id, call }) {
                 Ok(bytes) if self.shared.ready.get() => {
                     if let Some(tab_ch) = &self.tab_channel {
                         self.shared.in_flight.borrow_mut().insert(id, bytes.clone());
@@ -642,7 +642,7 @@ impl Drop for Bridge {
     }
 }
 
-impl crate::web_backend::Transport for Bridge {
+impl crate::web::backend::Transport for Bridge {
     fn call(&self, call: Call) -> futures::future::LocalBoxFuture<'static, Result<Reply, String>> {
         Box::pin(Bridge::call(self, call))
     }

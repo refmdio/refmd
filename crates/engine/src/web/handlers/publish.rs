@@ -9,7 +9,7 @@ pub(super) async fn handle(call: Call, tab_changes: &mut TabChanges) -> Result<R
             with_engine(|engine| {
                 Ok(Reply::WorkspaceSettings {
                     settings: engine.workspace_settings(workspace).map(|settings| {
-                        refmd_web_api::WorkspaceSettings {
+                        refmd_model::WorkspaceSettings {
                             name: settings.name,
                             trash_days: settings.trash_days,
                             history_days: settings.history_days,
@@ -36,12 +36,12 @@ pub(super) async fn handle(call: Call, tab_changes: &mut TabChanges) -> Result<R
         }
         Call::Retention => with_engine(|engine| {
             let retention = engine.retention();
-            let range = |bounds: crate::DayBounds| refmd_web_api::DayRange {
+            let range = |bounds: crate::DayBounds| refmd_model::DayRange {
                 min: bounds.min,
                 max: bounds.max,
             };
             Ok(Reply::Retention {
-                retention: refmd_web_api::Retention {
+                retention: refmd_model::Retention {
                     trash_days: range(retention.trash_days),
                     history_days: range(retention.history_days),
                 },

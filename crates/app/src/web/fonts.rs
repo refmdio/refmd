@@ -28,7 +28,7 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
 
 use crate::i18n::Language;
-use crate::web_fonts::Fonts;
+use crate::web::fonts_manifest::Fonts;
 
 /// Where the subsets are served, by file name.
 const PATH: &str = "/fonts/web/";

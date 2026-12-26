@@ -366,7 +366,7 @@ fn handle_workspace_meta_call(call: Call, tab_changes: &mut TabChanges) -> Resul
                 let attachments = engine
                     .workspace_attachments(workspace)?
                     .into_iter()
-                    .map(|item| refmd_web_api::WorkspaceAttachmentItem {
+                    .map(|item| refmd_model::WorkspaceAttachmentItem {
                         resource: encode_id(&item.resource),
                         document_title: item.document_title,
                         attachment: encode_id(&item.attachment),
@@ -405,7 +405,7 @@ fn handle_workspace_meta_call(call: Call, tab_changes: &mut TabChanges) -> Resul
                 let nodes = graph
                     .nodes
                     .into_iter()
-                    .map(|node| refmd_web_api::GraphNode {
+                    .map(|node| refmd_model::GraphNode {
                         resource: encode_id(&node.resource),
                         title: node.title,
                         tags: node.tags,
@@ -468,7 +468,7 @@ fn handle_notifications() -> Result<Reply, String> {
                         .unwrap_or_default(),
                     _ => String::new(),
                 };
-                refmd_web_api::NotificationItem {
+                refmd_model::NotificationItem {
                     id: item.id,
                     kind,
                     workspace: item.workspace.map(|w| encode_id(&w)),

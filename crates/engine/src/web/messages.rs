@@ -2,7 +2,7 @@
 //! defined in `refmd-web-api` so that the interface does not link the engine,
 //! and their conversions from engine types.
 
-pub use refmd_web_api::*;
+pub use refmd_model::*;
 
 use crate::{Changes, Id};
 

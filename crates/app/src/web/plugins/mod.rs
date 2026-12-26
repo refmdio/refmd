@@ -197,20 +197,20 @@ impl WebPlugins {
     ) -> LocalBoxFuture<'static, ()> {
         // Send `Call::PluginState` eagerly before the caller spawns the future
         // so it reaches the engine worker ahead of workbench startup queries.
-        let request = bridge.call(refmd_web_api::Call::PluginState);
+        let request = bridge.call(refmd_model::Call::PluginState);
         let this = self.clone();
         Box::pin(async move {
-            let Ok(refmd_web_api::Reply::PluginState { records, modules }) = request.await else {
+            let Ok(refmd_model::Reply::PluginState { records, modules }) = request.await else {
                 return;
             };
             let records = Registry::parse_records(
                 records
-                    .and_then(|records| refmd_web_api::decode_bytes(&records))
+                    .and_then(|records| refmd_model::decode_bytes(&records))
                     .as_deref(),
             );
             let modules: HashMap<String, Vec<u8>> = modules
                 .into_iter()
-                .filter_map(|(hash, module)| Some((hash, refmd_web_api::decode_bytes(&module)?)))
+                .filter_map(|(hash, module)| Some((hash, refmd_model::decode_bytes(&module)?)))
                 .collect();
             this.registry
                 .restore(records, |hash| modules.get(hash).cloned());
@@ -510,7 +510,7 @@ impl WebPlugins {
             return failed(PluginError::failed("the account is closed"));
         };
         let grants = &access.grants;
-        let request = refmd_web_api::Call::PluginHost {
+        let request = refmd_model::Call::PluginHost {
             plugin: plugin.clone(),
             types: entry.document_types(),
             workspaces: access.workspaces.iter().cloned().collect(),
@@ -522,7 +522,7 @@ impl WebPlugins {
             params: call["params"].to_string(),
         };
         match bridge.call(request).await {
-            Ok(refmd_web_api::Reply::PluginHost {
+            Ok(refmd_model::Reply::PluginHost {
                 response,
                 wrote,
                 insertion,

@@ -122,7 +122,6 @@ pub(crate) fn random_salt() -> Result<[u8; 16], Error> {
 }
 
 #[cfg(test)]
-#[path = "../federation_tests.rs"]
 mod scenario_tests;
 
 #[cfg(test)]

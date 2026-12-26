@@ -406,7 +406,7 @@ impl LocalServer {
     }
 }
 
-use crate::forget::Removal;
+use crate::account::forget::Removal;
 
 impl LocalServer {
     /// What the server tells a device of `account`, at `cursor`, that joins

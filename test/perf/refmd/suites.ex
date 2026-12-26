@@ -1,7 +1,7 @@
 defmodule Refmd.Perf.Suites do
   @moduledoc false
-  # Registry and executor for all 16 RefMD performance suites across all 4 layers:
-  # - L1_core       : engine, web-wasm, git-sync, markdown, model, plugins-core, web-api, nvim-worker
+  # Registry and executor for all 15 RefMD performance suites across all 4 layers:
+  # - L1_core       : engine, web-wasm, git-sync, markdown, model, plugins-core, nvim-worker
   # - L2_ui_plugins : ui, plugins, nvim
   # - L3_e2e        : web, live-sync, e2e-desktop, e2e-web
   # - L4_server     : server
@@ -10,7 +10,7 @@ defmodule Refmd.Perf.Suites do
   alias Refmd.Perf.ServerProcess
 
   @all_suites ~w(
-    engine web-wasm git-sync markdown model plugins-core web-api nvim-worker
+    engine web-wasm git-sync markdown model plugins-core nvim-worker
     ui plugins nvim
     server web live-sync e2e-desktop e2e-web
   )
@@ -134,7 +134,7 @@ defmodule Refmd.Perf.Suites do
   end
 
   def run("git-sync", mode, env, verbose),
-    do: run_crate_perf!("L1_core", "git-sync", "refmd-git-sync", mode, env, verbose)
+    do: run_crate_perf!("L1_core", "git-sync", "refmd-git", mode, env, verbose)
 
   def run("markdown", mode, env, verbose),
     do: run_crate_perf!("L1_core", "markdown", "refmd-markdown", mode, env, verbose)
@@ -145,11 +145,30 @@ defmodule Refmd.Perf.Suites do
   def run("plugins-core", mode, env, verbose),
     do: run_crate_perf!("L1_core", "plugins-core", "refmd-plugins", mode, env, verbose)
 
-  def run("web-api", mode, env, verbose),
-    do: run_crate_perf!("L1_core", "web-api", "refmd-web-api", mode, env, verbose)
+  def run("nvim-worker", mode, env, verbose) do
+    Mix.shell().info("\n[L1_core / nvim-worker] Running refmd-nvim benchmarks (#{mode})...")
 
-  def run("nvim-worker", mode, env, verbose),
-    do: run_crate_perf!("L1_core", "nvim-worker", "refmd-nvim-worker", mode, env, verbose)
+    ServerProcess.cmd!(
+      "cargo",
+      [
+        "test",
+        "-p",
+        "refmd-nvim",
+        "--features",
+        "vfs",
+        "--release",
+        "--test",
+        "perf",
+        "--",
+        "--ignored",
+        "--nocapture",
+        "--test-threads",
+        "1"
+      ],
+      env,
+      verbose
+    )
+  end
 
   # ---- Layer 2: App UI, Official Plugins, Neovim WASI ----
 
@@ -437,7 +456,7 @@ defmodule Refmd.Perf.Suites do
       [
         "test",
         "-p",
-        "app",
+        "refmd-app",
         "--features",
         "desktop",
         "--release",

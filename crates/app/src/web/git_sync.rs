@@ -8,16 +8,16 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use base64ct::{Base64, Encoding as _};
-use refmd_git_sync::GitError;
-use refmd_git_sync::host::{
+use refmd_git::GitError;
+use refmd_git::host::{
     HostFuture, HttpRequest, HttpResponse, SshExecRequest, SshExecResponse, SshKeygenResult,
 };
 use serde_json::{Map, Value, json};
 
 use crate::shared::git_sync::{GIT_SYNC_DATA_KEY, GitSyncTransport};
 use crate::shared::model::ItemId;
+use crate::web::backend::Transport;
 use crate::web::git_relay::GitTransportClient;
-use crate::web_backend::Transport;
 
 pub type SharedGitRelay = Rc<RefCell<Option<Rc<GitTransportClient>>>>;
 
@@ -53,7 +53,7 @@ impl<T: Transport> GitSyncTransport for WebGitTransport<T> {
         let transport = self.transport.clone();
         let workspace = self.workspace.clone();
         Box::pin(async move {
-            let call = refmd_web_api::Call::PluginHost {
+            let call = refmd_model::Call::PluginHost {
                 plugin: GIT_SYNC_DATA_KEY.to_owned(),
                 types: Vec::new(),
                 workspaces: vec![workspace],
@@ -65,7 +65,7 @@ impl<T: Transport> GitSyncTransport for WebGitTransport<T> {
                 params: params.to_string(),
             };
             match transport.call(call).await {
-                Ok(refmd_web_api::Reply::PluginHost { response, .. }) => {
+                Ok(refmd_model::Reply::PluginHost { response, .. }) => {
                     let parsed: Value = serde_json::from_str(&response).unwrap_or(Value::Null);
                     if let Some(result) = parsed.get("result") {
                         return Ok(result.clone());

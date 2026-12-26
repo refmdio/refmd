@@ -116,7 +116,7 @@ jobs:
           fi
           (cd plugins && cargo build --release --locked --target wasm32-wasip1)
           REFMD_BUNDLED_PLUGINS_DIR="$PWD/plugins/target/wasm32-wasip1/release" \
-            cargo build --release --locked -p app --features desktop --bin desktop
+            cargo build --release --locked -p refmd-app --features desktop --bin desktop
           cargo build --release --locked -p refmd-cli --bin refmd
           mkdir -p target/package-stage
           cp "target/release/desktop${{ matrix.exe }}" "target/package-stage/refmd-desktop${{ matrix.exe }}"

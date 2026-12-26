@@ -319,7 +319,7 @@ impl Hooks for Backend {
     fn git_sync_host(
         &self,
         workspace: crate::shared::model::ItemId,
-    ) -> Option<Box<dyn refmd_git_sync::Host>> {
+    ) -> Option<Box<dyn refmd_git::Host>> {
         Some(Backend::git_sync_host(self, workspace))
     }
 

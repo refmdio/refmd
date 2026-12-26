@@ -39,7 +39,7 @@ jobs:
           cargo deny check
           (cd plugins && cargo deny check)
 
-  # Core Rust workspace crates (protocol, engine, cli, web-api, plugins host)
+  # Core Rust workspace crates (protocol, engine, cli, model, git, nvim, plugins host)
   # plus WASM/WASI protocol tests and CLI binary build.
   rust-core:
     runs-on: ubuntu-24.04
@@ -64,8 +64,12 @@ jobs:
 
       - name: Lint, test, and build core crates and WASM targets
         run: |
-          cargo clippy --workspace --exclude app --all-targets --locked -- -D warnings
-          cargo test --workspace --exclude app --locked
+          cargo clippy --workspace --exclude refmd-app --all-targets --locked -- -D warnings
+          cargo test --workspace --exclude refmd-app --locked
+          cargo test -p refmd-model --features zip --locked
+          cargo test -p refmd-git --features ssh,tls-http --locked
+          cargo test -p refmd-nvim --features native-runtime --locked
+          cargo check --manifest-path test/fuzz/Cargo.toml --bins --locked
 
           CARGO_TARGET_WASM32_WASIP1_RUNNER="wasmtime run --dir=$GITHUB_WORKSPACE::$GITHUB_WORKSPACE" \
             cargo test -p refmd-protocol --target wasm32-wasip1 --locked
@@ -180,7 +184,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: priv/static/nvim
-          key: ci-nvim-assets-${{ hashFiles('crates/app/src/desktop/nvim.rs', 'lib/mix/tasks/refmd.nvim_assets.ex') }}
+          key: ci-nvim-assets-${{ hashFiles('crates/nvim/src/native.rs', 'lib/mix/tasks/refmd.nvim_assets.ex') }}
 
       - name: Fetch pinned Neovim WASI assets
         if: steps.nvim-cache.outputs.cache-hit != 'true'
@@ -196,10 +200,10 @@ jobs:
 
       - name: Lint desktop target and run app tests
         run: |
-          cargo clippy -p app --features desktop --bin desktop --locked -- -D warnings
-          cargo test -p app --features desktop --lib --locked -- --skip desktop::nvim::
+          cargo clippy -p refmd-app --features desktop --bin desktop --locked -- -D warnings
+          cargo test -p refmd-app --features desktop --lib --locked -- --skip desktop::nvim::
           REFMD_NVIM_ASSETS_DIR="$PWD/priv/static/nvim" \
-            cargo test -p app --features desktop --lib --locked -- desktop::nvim:: --test-threads=1
+            cargo test -p refmd-app --features desktop --lib --locked -- desktop::nvim:: --test-threads=1
 
   # Web GPUI client crate (`crates/app` on wasm32-unknown-unknown) linted in
   # parallel with the desktop job.
@@ -218,7 +222,7 @@ jobs:
           key: ci-app-web
 
       - name: Lint web WASM target
-        run: cargo clippy -p app --features web --target wasm32-unknown-unknown --bin web --locked -- -D warnings
+        run: cargo clippy -p refmd-app --features web --target wasm32-unknown-unknown --bin web --locked -- -D warnings
 
   # Elixir server: dependency audits, license check, formatter, strict compile,
   # and server test suite (Rust client tests run in parallel in the `app` job).

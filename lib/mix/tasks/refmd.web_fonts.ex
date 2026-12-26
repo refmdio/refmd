@@ -10,7 +10,7 @@ defmodule Mix.Tasks.Refmd.WebFonts do
 
   For each font of `@fonts`, downloads it and its license from a pinned
   release, checks both against their SHA-256 hashes, and keeps them in
-  `_build/fonts`. The `web-fonts` program (`crates/web-fonts/src/main.rs`)
+  `_build/fonts`. The `web-fonts` program (`crates/model/src/bin/web_fonts.rs`)
   then splits every font into subsets by its groups, leaving out the code
   points the bundled Latin font or an earlier font covers. Without a
   connection or a Rust toolchain it warns and leaves the web client with
@@ -129,7 +129,7 @@ defmodule Mix.Tasks.Refmd.WebFonts do
 
   defp subset(plan) do
     args =
-      ~w(run --release --quiet -p refmd-web-fonts --bin web-fonts --) ++
+      ~w(run --release --quiet -p refmd-model --features web-fonts --bin web-fonts --) ++
         ["--plan", plan]
 
     case System.cmd("cargo", args, stderr_to_stdout: true, into: IO.stream()) do

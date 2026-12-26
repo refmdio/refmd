@@ -87,7 +87,7 @@ defmodule Refmd.MixProject do
         "Homepage" => "https://refmd.io"
       },
       files:
-        ~w(lib Cargo.toml Cargo.lock crates/protocol crates/markdown crates/perf-support native/refmd_nif native/refmd_renderer priv/gettext priv/repo mix.exs README.md LICENSE-APACHE LICENSE-MIT docs)
+        ~w(lib Cargo.toml Cargo.lock crates/protocol crates/markdown test/perf/support native/refmd_nif native/refmd_renderer priv/gettext priv/repo mix.exs README.md LICENSE-APACHE LICENSE-MIT docs)
     ]
   end
 

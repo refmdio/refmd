@@ -50,41 +50,30 @@ defmodule Refmd.Perf.Coverage do
       {:measured,
        [
          {"model", "model.quick_open_fuzzy"},
-         {"ui", "ui.unlinked_mentions_100kib"}
+         {"model", "web_api.rpc_request_serde_100kib"},
+         {"ui", "ui.unlinked_mentions_100kib"},
+         {"e2e-web", "e2e.web.open_cached_large_doc"}
        ]},
-    "crates/perf-support" => {:exempt, "dev-only shared perf metric/JSONL helper crate"},
     "crates/plugins" =>
       {:measured,
        [
          {"plugins-core", "plugins.wasm_cold_start_slides_uncached"},
          {"plugins-core", "plugins.wasm_cold_start_slides_cached"}
        ]},
-    "crates/git-sync" =>
+    "crates/git" =>
       {:measured,
        [
          {"git-sync", "git_sync.pack_write_200docs"},
          {"git-sync", "git_sync.pack_read_200docs"},
          {"git-sync", "git_sync.three_way_merge_80kib"}
        ]},
-    "crates/git-transport" =>
-      {:exempt,
-       "network SSHv2/HTTPS wire transport; packfile/tree/merge CPU core is covered by crates/git-sync"},
-    "crates/nvim-worker" =>
+    "crates/nvim" =>
       {:measured,
        [
          {"nvim-worker", "nvim_worker.vfs_unpack_runtime"},
          {"nvim-worker", "nvim_worker.ring_read_plan_10k"},
          {"nvim", "nvim.wasi_cold_start"}
        ]},
-    "crates/web-api" =>
-      {:measured,
-       [
-         {"web-api", "web_api.rpc_request_serde_100kib"},
-         {"e2e-web", "e2e.web.open_cached_large_doc"}
-       ]},
-    "crates/web-fonts" =>
-      {:exempt,
-       "build-time font subsetting helper (mix refmd.web_fonts); runtime font loading is covered by e2e.web.cold_boot"},
     "crates/cli" =>
       {:exempt, "headless CLI wrapper over crates/engine (shares all L1 engine hotpaths)"},
     "native/refmd_nif" =>
@@ -178,7 +167,7 @@ defmodule Refmd.Perf.Coverage do
     "router.auth_login" =>
       {:exempt, "Argon2id password hashing is intentionally slow by cryptographic design"},
     "router.git_relay" =>
-      {:exempt, "zero-knowledge byte relay; packfile codec covered by crates/git-sync"}
+      {:exempt, "zero-knowledge byte relay; packfile codec covered by crates/git"}
   }
 
   @spec verify(map(), keyword()) :: {:ok, map()} | {:error, map()}
@@ -262,7 +251,7 @@ defmodule Refmd.Perf.Coverage do
         [
           "test",
           "-p",
-          "app",
+          "refmd-app",
           "--features",
           "desktop",
           "--lib",

@@ -4,59 +4,42 @@
 //! The GPUI application and the command-line client use this crate.
 
 mod account;
-mod api_client;
-mod attachments;
-mod audit;
-mod channel_wire;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod client;
-mod comments;
-mod counters;
+mod core;
 pub mod document;
-mod engine;
-mod enrollment;
 pub mod federation;
-mod forget;
-mod forks;
-pub mod guest;
-mod history;
-mod invitations;
-pub mod keystore;
-mod legacy_migration;
-mod links;
-pub mod members;
-mod names;
-mod notifications;
-pub mod outbox;
-#[cfg(all(feature = "platform-keys", not(target_arch = "wasm32")))]
-pub mod platform_keys;
-pub mod plugin_host;
-pub mod plugins;
-pub mod preferences;
-pub mod presence;
-pub mod publication;
-mod queries;
-mod references;
-mod restricted;
-mod revocation;
-mod secrets;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod session;
-mod settings;
-mod snapshots;
-mod starter;
 pub mod store;
-mod sync_driver;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
 pub mod transfer;
-mod tree;
 #[cfg(any(target_arch = "wasm32", test))]
 pub mod web;
+mod workspace;
+
+// Re-export public submodules at the crate root to preserve the public API.
+pub use account::preferences;
+pub use core::outbox;
+#[cfg(not(target_arch = "wasm32"))]
+pub use session::client;
+pub use store::keystore;
+#[cfg(all(feature = "platform-keys", not(target_arch = "wasm32")))]
+pub use store::platform_keys;
+pub use workspace::{guest, members, plugin_host, plugins, presence, publication};
+
+// Internal crate-root module aliases so intra-crate `crate::<module>` paths resolve cleanly.
+pub(crate) use account::{enrollment, invitations, notifications};
+pub(crate) use core as engine;
+pub(crate) use core::{api_client, channel_wire, counters, starter, sync_driver};
+pub(crate) use document::{
+    attachments, comments, forks, history, names, queries, references, tree,
+};
+pub(crate) use store::snapshots;
+pub(crate) use workspace::{links, secrets, settings};
 
 pub use attachments::MAX_ATTACHMENT;
 pub use comments::{Comment, CommentThread};
-pub use engine::{Changes, Engine};
+pub use core::{Changes, Engine};
 pub use enrollment::{
     DeviceAccess, DeviceSummary, Enrolling, EnrollmentEmoji, EnrollmentPrompt, browser_description,
     native_description,
@@ -123,8 +106,8 @@ pub enum Error {
     Refused(&'static str),
 }
 
-impl core::fmt::Display for Error {
-    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl ::core::fmt::Display for Error {
+    fn fmt(&self, formatter: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
         match self {
             Self::AccountExists => formatter.write_str("an account already exists on this device"),
             Self::NoAccount => formatter.write_str("no account exists on this device"),
@@ -165,7 +148,3 @@ impl From<refmd_protocol::suite::Error> for Error {
         Self::Suite(error)
     }
 }
-
-// The unit tests use files; the web client is tested in tests/web.rs.
-#[cfg(all(test, not(target_arch = "wasm32")))]
-mod tests;

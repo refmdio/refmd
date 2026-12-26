@@ -4,9 +4,33 @@
 //! this device may not change the document, as for a viewer or a device with
 //! limited access, the title and text are read only, with a notice.
 
+pub mod comments;
+pub mod comments_host;
+pub mod comments_view;
+pub mod doclinks;
+pub mod export_context;
+pub mod link_preview;
+pub mod links;
+pub mod nvim;
+pub mod nvim_config_view;
+pub mod preview;
+pub mod properties;
+pub mod publish;
+pub mod rendered;
+pub mod rendered_markdown;
+pub mod suggestions;
+pub mod tags;
+pub mod text;
+pub mod text_input;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod editing_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod parser_fuzz_tests;
+
 mod attachments;
 mod marks;
-mod nvim;
+mod nvim_adapter;
 mod render;
 mod sync;
 
@@ -149,7 +173,7 @@ pub struct DocumentEditor<B: Backend> {
     /// Plugin `editor.paste` interceptor for the plain Markdown editor.
     paste_handler: Option<PasteHandler>,
     /// Encapsulated embedded Neovim modal-editing state for this document.
-    nvim: nvim::NvimEditorState,
+    nvim: nvim_adapter::NvimEditorState,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -386,7 +410,7 @@ impl<B: Backend> DocumentEditor<B> {
             highlighter_attached: false,
             menu_commands: None,
             paste_handler: None,
-            nvim: nvim::NvimEditorState::default(),
+            nvim: nvim_adapter::NvimEditorState::default(),
             language: None,
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,

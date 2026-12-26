@@ -6,7 +6,7 @@
 use std::rc::Rc;
 
 use gpui_kit::*;
-use refmd_web_api::{Call, Enrolling, Status};
+use refmd_model::{Call, Enrolling, Status};
 
 use super::bridge::Bridge;
 use crate::i18n::{tr, tr_with};
@@ -99,7 +99,7 @@ impl EnrollView {
             this.update(cx, |this, cx| {
                 this.state.restoring = false;
                 match result {
-                    Err(error) if error == refmd_web_api::WRONG_RECOVERY_KEY => {
+                    Err(error) if error == refmd_model::WRONG_RECOVERY_KEY => {
                         this.state.error = Some(tr("account.wrong_recovery_key"));
                     }
                     Err(error) => {

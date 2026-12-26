@@ -2,89 +2,35 @@
 //! and the backend it asks, which the desktop answers from its engine and the
 //! web client from its engine worker.
 
-pub mod account_reset;
-pub mod appearance;
-pub mod appearance_view;
-pub mod attachments;
-pub mod audit;
 pub mod backend;
-pub mod code_colors;
-pub mod commands;
-pub mod comments;
-pub mod comments_host;
-pub mod comments_view;
-pub mod contrast;
-pub mod doclinks;
-pub mod dragging;
 pub mod editor;
-pub mod enroll_view;
-pub mod enrollment;
-pub mod export_context;
-pub mod features;
-pub mod forks;
-pub mod git_sync;
-pub mod git_sync_targets;
-pub mod graph;
-pub mod history;
-pub mod history_diff;
-pub mod icons;
-pub mod incompatible;
-pub mod install_ui;
-pub mod late_fonts;
-pub mod layout;
-pub mod link_preview;
-pub mod links;
-pub mod lists;
-pub mod lru;
-pub mod manage;
-pub mod model;
-pub mod moving;
-pub mod notifications;
-pub mod nvim;
-pub mod nvim_config_view;
-pub mod open_mode_picker;
-pub mod opening;
-pub mod palette;
 pub mod panels;
-pub mod panes;
 pub mod plugins;
-pub mod presence;
-pub mod preview;
-pub mod properties;
-pub mod publish;
-pub mod quick_open;
-pub mod rendered;
-pub mod rendered_markdown;
-pub mod scratch;
-pub mod settings_view;
-pub mod share_popover;
-pub mod shell;
-pub mod shortcuts;
-pub mod sidebar_tree;
-pub mod suggestions;
-pub mod tabs;
-pub mod tags;
-pub mod text;
-pub mod text_input;
-pub mod theme_builtin;
-pub mod theme_fonts;
-pub mod theme_package;
-pub mod theme_parts;
-pub mod theme_render;
-pub mod theme_settings;
-pub mod theme_store;
-pub mod theme_style;
-pub mod theme_values;
-pub mod transfer;
+pub mod theme;
 pub mod workbench;
-pub(crate) mod zip;
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
-mod editing_tests;
-#[cfg(all(test, not(target_arch = "wasm32")))]
-mod parser_fuzz_tests;
-#[cfg(all(test, not(target_arch = "wasm32")))]
-mod tests;
+// Re-export subsystem modules at `crate::shared::*` so existing imports
+// continue to resolve without duplication while the filesystem stays organized
+// into six cohesive subsystems.
+pub use backend::{attachments, enrollment, features, forks, manage, model, transfer};
+pub use editor::{
+    comments, comments_host, comments_view, doclinks, export_context, link_preview, links, nvim,
+    nvim_config_view, preview, properties, publish, rendered, rendered_markdown, suggestions, tags,
+    text, text_input,
+};
+pub use panels::{
+    account_reset, audit, enroll_view, git_sync, git_sync_targets, history, history_diff,
+    incompatible, install_ui, settings_view, share_popover,
+};
+pub use theme::{
+    appearance, appearance_view, code_colors, contrast, late_fonts, theme_builtin, theme_fonts,
+    theme_package, theme_parts, theme_render, theme_settings, theme_store, theme_style,
+    theme_values,
+};
+pub use workbench::{
+    commands, dragging, graph, icons, layout, lists, lru, moving, notifications, open_mode_picker,
+    opening, palette, panes, presence, quick_open, scratch, shell, shortcuts, sidebar_tree, tabs,
+};
 
 pub use backend::{Backend, Features, Reply, settle_in};
 pub use model::{

@@ -16,11 +16,8 @@ pub use shared::plugins::icon::load as load_plugin_icon;
 // The interface's messages, one catalog per language (locales/<tag>.yml),
 // with English for any missing.
 rust_i18n::i18n!("locales", fallback = "en");
-#[cfg(target_arch = "wasm32")]
-mod web;
-// The web client's backend; tested on native targets.
 #[cfg(any(target_arch = "wasm32", test))]
-mod web_backend;
+pub(crate) mod web;
 /// Bundled Latin sans-serif font (`IBM Plex Sans Regular`), used by the web
 /// client and by PDF export on both web and desktop.
 pub const LATIN_FONT: &[u8] = include_bytes!("../assets/fonts/IBMPlexSans-Regular.ttf");
@@ -32,10 +29,6 @@ pub const LATIN_SEMIBOLD_FONT: &[u8] = include_bytes!("../assets/fonts/IBMPlexSa
 /// Bundled monospace font (`IBM Plex Mono Regular`), used by the web client
 /// and by PDF export on both web and desktop.
 pub const MONO_FONT: &[u8] = include_bytes!("../assets/fonts/IBMPlexMono-Regular.ttf");
-
-// The manifest of the web client's fonts; tested on native targets.
-#[cfg(any(target_arch = "wasm32", test))]
-mod web_fonts;
 
 use gpui_kit::*;
 

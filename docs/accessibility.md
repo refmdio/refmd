@@ -19,7 +19,7 @@ the window takes the place of a page.
 - **Automated checks of the desktop client** run with GPUI Kit's headless
   user interface tests, which observe the same accessibility properties that
   the platform adapters receive. They are part of the test suite
-  (`crates/app/src/desktop/accessibility_tests.rs`):
+  (`crates/app/src/desktop/tests/accessibility_tests.rs`):
   - every control on every screen and dialog has a name;
   - the workbench, documents, workspaces, the command palette, and dialogs
     can be used with the keyboard alone, and focus returns after a dialog;

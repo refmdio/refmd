@@ -22,6 +22,30 @@ use super::sidebar_tree::TreeState;
 use super::theme_parts::{Themed as _, area_layer, chain};
 use crate::i18n::{tr, tr_with};
 
+pub mod commands;
+pub mod dragging;
+pub mod graph;
+pub mod icons;
+pub mod layout;
+pub mod lists;
+pub mod lru;
+pub mod moving;
+pub mod notifications;
+pub mod open_mode_picker;
+pub mod opening;
+pub mod palette;
+pub mod panes;
+pub mod presence;
+pub mod quick_open;
+pub mod scratch;
+pub mod shell;
+pub mod shortcuts;
+pub mod sidebar_tree;
+pub mod tabs;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests;
+
 mod attachments;
 mod create;
 mod hooks;

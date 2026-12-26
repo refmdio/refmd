@@ -4,8 +4,8 @@
 )]
 
 fn main() {
-    let application = gpui_kit::application().with_assets(app::DesktopAssets);
+    let application = gpui_kit::application().with_assets(refmd_app::DesktopAssets);
     #[cfg(target_os = "linux")]
-    let application = application.with_windowing(app::linux_windowing());
-    application.run(app::open);
+    let application = application.with_windowing(refmd_app::linux_windowing());
+    application.run(refmd_app::open);
 }

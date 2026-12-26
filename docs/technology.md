@@ -218,7 +218,7 @@ with the client.
 The bundled fonts are IBM Plex Sans (Regular/SemiBold), IBM Plex Mono, and
 Noto Sans JP Regular (SIL Open Font License 1.1; `/fonts/web/OFL.txt`).
 `mix refmd.web_fonts` downloads pinned fonts, verifies their SHA-256 hashes,
-and runs the `web-fonts` binary (`refmd-web-fonts` crate) with `allsorts` to
+and runs the `web-fonts` binary (`refmd-model` crate, `--features web-fonts`) with `allsorts` to
 emit SHA-384-named immutable `.otf` subsets (with aligned IBM Plex Sans line
 metrics) into `priv/static/fonts/web/` for on-demand loading.
 

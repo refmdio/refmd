@@ -42,7 +42,7 @@
         }
       );
 
-      # Shared native workspace dependencies (excluding `app`, which pulls GPUI).
+      # Shared native workspace dependencies (excluding `refmd-app`, which pulls GPUI).
       coreCommonArgs = {
         src = workspaceSrc;
         strictDeps = true;
@@ -56,7 +56,7 @@
         // {
           pname = "refmd-core-deps";
           version = "0.0.0";
-          cargoExtraArgs = "--workspace --exclude app";
+          cargoExtraArgs = "--workspace --exclude refmd-app";
         }
       );
 
@@ -83,7 +83,7 @@
         version = "0.0.0";
         nativeBuildInputs = commonNativeBuildInputs;
         buildInputs = commonBuildInputs;
-        cargoExtraArgs = "-p app --features desktop --bin desktop";
+        cargoExtraArgs = "-p refmd-app --features desktop --bin desktop";
         OPENSSL_NO_VENDOR = 1;
         doCheck = false;
       };

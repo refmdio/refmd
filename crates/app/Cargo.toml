@@ -1,5 +1,5 @@
 [package]
-name = "app"
+name = "refmd-app"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -20,7 +20,7 @@ futures.workspace = true
 # The types of GPUI Kit's completions in its editor (src/shared/suggestions.rs).
 anyhow = "1.0.105"
 lsp-types = { version = "0.97.0", features = ["proposed"] }
-refmd-model = { path = "../model" }
+refmd-model = { path = "../model", features = ["zip"] }
 # The interface's languages (src/i18n.rs, locales/), with plural rules and
 # number formats from CLDR.
 rust-i18n = "4.2.4"
@@ -30,14 +30,12 @@ icu_plurals = { version = "2.4.0", default-features = false, features = ["compil
 # Sanitizing of images in content (src/shared/links.rs), and on the desktop
 # the official renderer plugins in Wasmtime.
 refmd-plugins = { path = "../plugins" }
-refmd-git-sync = { path = "../git-sync" }
+refmd-git = { path = "../git" }
+refmd-nvim = { path = "../nvim" }
 refmd-markdown = { path = "../markdown", default-features = false }
 # Plugin requests carry files in base64 (src/shared/plugins).
 base64ct.workspace = true
-# Theme packages: ZIP entries stored or deflated, checked by CRC-32, and
-# recorded by their SHA-384 hash (src/shared/theme_package.rs).
-crc32fast.workspace = true
-miniz_oxide.workspace = true
+# Theme packages: recorded by their SHA-384 hash (src/shared/theme_package.rs).
 sha2.workspace = true
 # The records of installed plugins and the addresses they come from
 # (src/shared/plugins/manager.rs).
@@ -74,23 +72,20 @@ refmd-protocol = { path = "../protocol" }
 refmd-engine = { path = "../engine", features = ["platform-keys"] }
 # Desktop direct SSHv2 (PQC mlkem768x25519-sha256) + SSH keygen; Web uses the
 # on-demand `git-transport-worker` instead so `app.wasm` adds 0 KB.
-refmd-git-transport = { path = "../git-transport", default-features = false }
+refmd-git = { path = "../git", features = ["ssh"] }
+# Optional Neovim mode: runs the pinned nvim-wasm WASI binary on desktop.
+refmd-nvim = { path = "../nvim", features = ["native-runtime"] }
 # Local times in plugin views (src/shared/plugins/template.rs).
 jiff.workspace = true
 sys-locale = "0.3.2"
 zeroize.workspace = true
-# Optional Neovim mode: runs the pinned nvim-wasm WASI binary on desktop.
-wasmtime = { workspace = true, features = ["cache", "cranelift", "gc", "gc-drc", "parallel-compilation", "runtime", "std"] }
-wasmtime-wasi = { version = "51.0.2", default-features = false, features = ["p1"] }
 tokio = { workspace = true, features = ["io-util", "sync", "time"] }
-bytes = "1"
 flate2.workspace = true
 tar.workspace = true
 
 [dev-dependencies]
 gpui-kit = { version = "1.0.0", default-features = false, features = ["gpui-fast", "test-support"] }
-refmd-perf-support = { path = "../perf-support" }
-refmd-web-api = { path = "../web-api" }
+refmd-perf-support = { path = "../../test/perf/support" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui-kit = { version = "1.0.0", default-features = false, features = ["x11"] }
@@ -109,7 +104,6 @@ tempfile.workspace = true
 # The web client's user interface; its engine runs in a worker.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys.workspace = true
-refmd-web-api = { path = "../web-api" }
 # Turns the text of plugins' drawings into outlines with the fonts the page
 # loaded (src/web/fonts.rs); GPUI already links it.
 usvg = { version = "0.49", default-features = false, features = ["text", "fontdb", "writer"] }

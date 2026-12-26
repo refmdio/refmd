@@ -13,7 +13,7 @@ use wasm_bindgen::prelude::*;
 
 use crate::shared::appearance::{Appearance, AppearanceHost, NoStorage};
 use crate::shared::theme_package::MAX_PACKAGE;
-use crate::web_backend::browser_io::{self, call, error as message, get, set, wait};
+use crate::web::backend::browser_io::{self, call, error as message, get, set, wait};
 
 /// The query parameter that opens the client with the default theme
 /// (themes section 8).

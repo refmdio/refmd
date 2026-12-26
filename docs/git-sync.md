@@ -1,8 +1,7 @@
 # Git Synchronization
 
 Git synchronization is a built-in client feature (**Settings → Features → Git
-synchronization**, implemented natively in `crates/git-sync` and
-`crates/git-transport`) that synchronizes Markdown documents of a workspace
+synchronization**, implemented natively in `crates/git`) that synchronizes Markdown documents of a workspace
 with a branch of a Git repository over HTTPS or SSH
 ([Requirements](requirements.md), F-EXT-3). It runs inside the client—using
 direct TLS 1.3 / SSHv2 on desktop and an on-demand WebAssembly worker over
@@ -145,7 +144,7 @@ content become RefMD documents with `%` escapes decoded.
 - **HTTPS:** Smart HTTP protocol (v2 when offered, v1 fallback) with shallow
   fetches (`deepen 1` / `deepen-since`), offset/reference delta packfile
   decoding, and non-delta packfile pushes.
-- **SSH:** Native SSHv2 (`crates/git-transport`) with Ed25519 and P-384 keys
+- **SSH:** Native SSHv2 (`crates/git`) with Ed25519 and P-384 keys
   and pinned `SHA256:...` host key verification; works directly on desktop and
   over RefMD's zero-knowledge WebSocket-to-TCP relay on the web.
 - **Unsupported features:** SHA-256 Git object repositories are rejected cleanly;

@@ -2,10 +2,21 @@
 //! of a workspace, the share links of a document, the devices of the
 //! account, and the trash.
 
+pub mod account_reset;
+pub mod audit;
 pub mod devices;
+pub mod enroll_view;
 pub mod general;
+pub mod git_sync;
+pub mod git_sync_targets;
+pub mod history;
+pub mod history_diff;
+pub mod incompatible;
+pub mod install_ui;
 pub mod members;
 pub mod roles;
+pub mod settings_view;
+pub mod share_popover;
 pub mod sharing;
 pub mod trash;
 pub mod workspace_sharing;

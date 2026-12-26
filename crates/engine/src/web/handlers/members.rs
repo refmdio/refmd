@@ -165,7 +165,7 @@ pub(super) async fn handle(call: Call, tab_changes: &mut TabChanges) -> Result<R
                 let invitations = engine
                     .pending_invitations(workspace, &held, now())
                     .into_iter()
-                    .map(|pending| refmd_web_api::PendingInvitation {
+                    .map(|pending| refmd_model::PendingInvitation {
                         inviter_email: pending
                             .inviter
                             .and_then(|account| engine.person_name(account)),

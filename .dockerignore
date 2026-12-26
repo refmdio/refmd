@@ -24,10 +24,13 @@
 !.git/HEAD
 !.git/refs
 
-# Common development/test artifacts
+# Common development/test artifacts (keep workspace member test/perf/support)
 /cover/
 /doc/
-/test/
+/test/*
+!/test/perf/
+/test/perf/*
+!/test/perf/support/
 /tmp/
 .elixir_ls
 
@@ -55,7 +58,7 @@ erl_crash.dump
 /target/
 /dist/
 /plugins/target/
-/fuzz/
+/test/fuzz/
 /priv/storage/
 /prebuilt-ctx/
 /.nix-mix/

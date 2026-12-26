@@ -413,62 +413,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
-name = "app"
-version = "0.0.0"
-dependencies = [
- "allsorts",
- "anyhow",
- "base64ct",
- "bytes",
- "crc32fast",
- "cssparser",
- "embed-resource",
- "flate2",
- "futures",
- "gpui-kit",
- "html5ever",
- "icu_decimal",
- "icu_locale_core",
- "icu_plurals",
- "jiff 1.1.1",
- "js-sys",
- "lsp-types",
- "markdown",
- "markup5ever_rcdom",
- "minijinja",
- "miniz_oxide 0.9.1",
- "proptest",
- "refmd-engine",
- "refmd-git-sync",
- "refmd-git-transport",
- "refmd-markdown",
- "refmd-model",
- "refmd-perf-support",
- "refmd-plugins",
- "refmd-protocol",
- "refmd-web-api",
- "regex",
- "resvg 0.49.0",
- "rust-i18n",
- "serde",
- "serde_json",
- "sha2 0.11.3",
- "syntect",
- "sys-locale",
- "tar",
- "tempfile",
- "tokio",
- "url",
- "usvg 0.49.0",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "wasmtime",
- "wasmtime-wasi",
- "web-sys",
- "zeroize",
-]
-
-[[package]]
 name = "append-only-bytes"
 version = "0.1.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8188,6 +8132,56 @@ dependencies = [
 ]
 
 [[package]]
+name = "refmd-app"
+version = "0.0.0"
+dependencies = [
+ "allsorts",
+ "anyhow",
+ "base64ct",
+ "cssparser",
+ "embed-resource",
+ "flate2",
+ "futures",
+ "gpui-kit",
+ "html5ever",
+ "icu_decimal",
+ "icu_locale_core",
+ "icu_plurals",
+ "jiff 1.1.1",
+ "js-sys",
+ "lsp-types",
+ "markdown",
+ "markup5ever_rcdom",
+ "minijinja",
+ "proptest",
+ "refmd-engine",
+ "refmd-git",
+ "refmd-markdown",
+ "refmd-model",
+ "refmd-nvim",
+ "refmd-perf-support",
+ "refmd-plugins",
+ "refmd-protocol",
+ "regex",
+ "resvg 0.49.0",
+ "rust-i18n",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "syntect",
+ "sys-locale",
+ "tar",
+ "tempfile",
+ "tokio",
+ "url",
+ "usvg 0.49.0",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "zeroize",
+]
+
+[[package]]
 name = "refmd-cli"
 version = "0.0.0"
 dependencies = [
@@ -8211,7 +8205,6 @@ version = "0.0.0"
 dependencies = [
  "apple-native-keyring-store",
  "base64ct",
- "crc32fast",
  "dirs 7.0.0",
  "futures",
  "getrandom 0.4.4",
@@ -8219,7 +8212,6 @@ dependencies = [
  "js-sys",
  "keyring-core",
  "loro",
- "miniz_oxide 0.9.1",
  "ml-dsa",
  "p384",
  "phoenix-channel-client",
@@ -8231,7 +8223,6 @@ dependencies = [
  "refmd-model",
  "refmd-perf-support",
  "refmd-protocol",
- "refmd-web-api",
  "regex",
  "rsqlite-vfs",
  "rusqlite",
@@ -8258,39 +8249,29 @@ dependencies = [
 ]
 
 [[package]]
-name = "refmd-git-sync"
-version = "0.0.0"
-dependencies = [
- "base64ct",
- "diffy",
- "futures",
- "miniz_oxide 0.9.1",
- "proptest",
- "refmd-perf-support",
- "serde",
- "serde_json",
- "sha1",
-]
-
-[[package]]
-name = "refmd-git-transport"
+name = "refmd-git"
 version = "0.0.0"
 dependencies = [
  "aes-gcm",
  "base64ct",
+ "diffy",
  "ed25519-dalek",
  "futures",
  "getrandom 0.4.4",
  "js-sys",
+ "miniz_oxide 0.9.1",
  "ml-kem",
  "p256",
  "p384",
  "proptest",
+ "refmd-perf-support",
  "rsa",
  "rustls",
  "rustls-pki-types",
  "rustls-pq-rustcrypto",
+ "serde",
  "serde_json",
+ "sha1",
  "sha2 0.11.3",
  "tokio",
  "wasm-bindgen",
@@ -8315,22 +8296,35 @@ dependencies = [
 name = "refmd-model"
 version = "0.0.0"
 dependencies = [
+ "allsorts",
  "base64ct",
+ "crc32fast",
+ "encoding_rs",
+ "flate2",
+ "miniz_oxide 0.9.1",
+ "postcard",
  "proptest",
  "refmd-perf-support",
  "serde",
+ "serde_json",
+ "sha2 0.11.3",
 ]
 
 [[package]]
-name = "refmd-nvim-worker"
+name = "refmd-nvim"
 version = "0.0.0"
 dependencies = [
+ "bytes",
  "flate2",
  "js-sys",
  "refmd-perf-support",
+ "sha2 0.11.3",
  "tar",
+ "tokio",
  "wasm-bindgen",
  "wasm-bindgen-futures",
+ "wasmtime",
+ "wasmtime-wasi",
  "web-sys",
 ]
 
@@ -8384,29 +8378,6 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "zeroize",
-]
-
-[[package]]
-name = "refmd-web-api"
-version = "0.0.0"
-dependencies = [
- "postcard",
- "proptest",
- "refmd-model",
- "refmd-perf-support",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "refmd-web-fonts"
-version = "0.0.0"
-dependencies = [
- "allsorts",
- "encoding_rs",
- "flate2",
- "serde_json",
- "sha2 0.11.3",
 ]
 
 [[package]]

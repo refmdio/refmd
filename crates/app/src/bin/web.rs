@@ -6,9 +6,9 @@ use std::cell::OnceCell;
 /// The browser has no font database, so the interface's fonts are bundled:
 /// the text face in the two weights the interface uses, and a monospace face
 /// for code, keys, and codes to compare.
-const IBM_PLEX_SANS: &[u8] = app::LATIN_FONT;
-const IBM_PLEX_SANS_SEMIBOLD: &[u8] = app::LATIN_SEMIBOLD_FONT;
-const IBM_PLEX_MONO: &[u8] = app::MONO_FONT;
+const IBM_PLEX_SANS: &[u8] = refmd_app::LATIN_FONT;
+const IBM_PLEX_SANS_SEMIBOLD: &[u8] = refmd_app::LATIN_SEMIBOLD_FONT;
+const IBM_PLEX_MONO: &[u8] = refmd_app::MONO_FONT;
 
 // The browser has no bundled icon set: the icons the components and the
 // application use are embedded instead of downloaded from a CDN.
@@ -148,10 +148,10 @@ impl gpui_kit::AssetSource for WebAssets {
         if path == "fonts/ibm-plex-sans/IBMPlexSans-Regular.ttf" {
             return Ok(Some(Cow::Borrowed(IBM_PLEX_SANS)));
         }
-        if let Some(icon) = app::load_plugin_icon(path) {
+        if let Some(icon) = refmd_app::load_plugin_icon(path) {
             return Ok(Some(icon));
         }
-        if let Some(icon) = app::AppIcons.load(path)? {
+        if let Some(icon) = refmd_app::AppIcons.load(path)? {
             return Ok(Some(icon));
         }
         if let Some(icon) = WebIcons.load(path)? {
@@ -161,7 +161,7 @@ impl gpui_kit::AssetSource for WebAssets {
     }
 
     fn list(&self, path: &str) -> gpui_kit::Result<Vec<gpui_kit::SharedString>> {
-        let mut names = app::AppIcons.list(path)?;
+        let mut names = refmd_app::AppIcons.list(path)?;
         names.extend(WebIcons.list(path)?);
         Ok(names)
     }
@@ -185,7 +185,7 @@ pub fn start() {
                     Cow::Borrowed(IBM_PLEX_MONO),
                 ])
                 .expect("failed to load the bundled fonts");
-            app::open(cx);
+            refmd_app::open(cx);
         });
 
     APPLICATION.with(|slot| {

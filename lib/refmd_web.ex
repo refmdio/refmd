@@ -27,7 +27,6 @@ defmodule RefmdWeb do
       # Import common connection and controller functions to use in pipelines
       import Plug.Conn
       import Phoenix.Controller
-      import Phoenix.LiveView.Router
     end
   end
 
@@ -35,7 +34,7 @@ defmodule RefmdWeb do
     quote do
       use Phoenix.Controller, formats: [:html, :json]
 
-      use Gettext, backend: RefmdWeb.Gettext
+      use Gettext, backend: Refmd.Gettext
 
       import Plug.Conn
 
@@ -59,7 +58,7 @@ defmodule RefmdWeb do
   defp html_helpers do
     quote do
       # Translation
-      use Gettext, backend: RefmdWeb.Gettext
+      use Gettext, backend: Refmd.Gettext
 
       # HTML escaping functionality
       import Phoenix.HTML

@@ -1,0 +1,113 @@
+[package]
+name = "refmd-git"
+description = "Pure-Rust Git synchronization engine and zero-knowledge SSHv2/TLS transport for RefMD"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+default = []
+ssh = [
+    "dep:aes-gcm",
+    "dep:ed25519-dalek",
+    "dep:getrandom",
+    "dep:ml-kem",
+    "dep:p256",
+    "dep:p384",
+    "dep:rsa",
+    "dep:sha2",
+    "dep:tokio",
+    "dep:x25519-dalek",
+    "dep:zeroize",
+]
+tls-http = [
+    "dep:rustls",
+    "dep:rustls-pki-types",
+    "dep:rustls-pq-rustcrypto",
+    "dep:tokio",
+    "dep:webpki-roots",
+]
+web-worker = [
+    "ssh",
+    "tls-http",
+    "dep:js-sys",
+    "dep:wasm-bindgen",
+    "dep:wasm-bindgen-futures",
+    "dep:web-sys",
+]
+
+[dependencies]
+# Base pure-Git sync engine (zero SSH/TLS/crypto dependencies).
+base64ct.workspace = true
+diffy = { version = "0.5.2", default-features = false, features = ["std"] }
+futures = { workspace = true, default-features = false, features = ["std"] }
+miniz_oxide.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha1 = { version = "0.11.0", default-features = false }
+
+# Optional SSHv2 + OpenSSH keygen (`ssh` feature).
+aes-gcm = { workspace = true, features = ["aes", "alloc"], optional = true }
+ed25519-dalek = { version = "3.0.0", default-features = false, features = ["fast", "zeroize", "rand_core", "alloc"], optional = true }
+getrandom = { workspace = true, features = ["sys_rng"], optional = true }
+ml-kem = { workspace = true, features = ["alloc", "getrandom", "zeroize"], optional = true }
+p256 = { version = "0.14.0", default-features = false, features = ["ecdsa"], optional = true }
+p384 = { workspace = true, features = ["ecdsa", "alloc"], optional = true }
+rsa = { version = "0.10.0", default-features = false, features = ["std", "pkcs1v15"], optional = true }
+sha2 = { workspace = true, features = ["oid"], optional = true }
+x25519-dalek = { version = "3.0.0", default-features = false, features = ["static_secrets", "zeroize"], optional = true }
+zeroize = { workspace = true, features = ["derive"], optional = true }
+
+# Optional TLS 1.3 (X25519MLKEM768) + WebPKI stack, enabled ONLY for Web's
+# on-demand `git-transport-worker` (and unit tests), never linked into the
+# desktop binary or main web app bundle.
+rustls = { workspace = true, features = ["tls12"], optional = true }
+rustls-pki-types = { version = "1.16.0", default-features = false, features = ["alloc"], optional = true }
+rustls-pq-rustcrypto = { version = "0.1.10", default-features = false, features = ["alloc", "tls12", "zeroize"], optional = true }
+webpki-roots = { workspace = true, optional = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+tokio = { workspace = true, features = ["net", "io-util", "time"], optional = true }
+
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+getrandom = { workspace = true, features = ["wasm_js", "sys_rng"], optional = true }
+js-sys = { workspace = true, optional = true }
+wasm-bindgen = { workspace = true, optional = true }
+wasm-bindgen-futures = { workspace = true, optional = true }
+web-sys = { workspace = true, optional = true, features = [
+    "BinaryType",
+    "CloseEvent",
+    "DedicatedWorkerGlobalScope",
+    "ErrorEvent",
+    "MessageEvent",
+    "WebSocket",
+    "WorkerGlobalScope",
+] }
+
+[[bin]]
+name = "git-transport-worker"
+path = "src/git_transport_worker.rs"
+required-features = ["web-worker"]
+
+[[test]]
+name = "transport"
+path = "tests/transport.rs"
+required-features = ["ssh", "tls-http"]
+
+[[test]]
+name = "transport_fuzz"
+path = "tests/transport_fuzz.rs"
+required-features = ["ssh"]
+
+[dev-dependencies]
+proptest.workspace = true
+refmd-perf-support = { path = "../../test/perf/support" }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+rustls = { workspace = true, features = ["std"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "io-util", "time"] }
+
+[lints]
+workspace = true
