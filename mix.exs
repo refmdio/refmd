@@ -13,6 +13,7 @@ defmodule Refmd.MixProject do
       package: package(),
       docs: docs(),
       elixirc_paths: elixirc_paths(Mix.env()),
+      test_coverage: test_coverage(),
       start_permanent: Mix.env() == :prod,
       aliases: aliases(),
       deps: deps(),
@@ -33,7 +34,7 @@ defmodule Refmd.MixProject do
 
   def cli do
     [
-      preferred_envs: [precommit: :test, "refmd.perf": :test]
+      preferred_envs: [precommit: :test, "refmd.perf": :test, "refmd.coverage": :test]
     ]
   end
 
@@ -41,6 +42,19 @@ defmodule Refmd.MixProject do
   defp elixirc_paths(:dev), do: ["lib"]
   defp elixirc_paths(:test), do: ["lib", "test/support", "test/perf"]
   defp elixirc_paths(_), do: ["lib"]
+
+  defp test_coverage do
+    [
+      ignore_modules: [
+        ~r/^PerfHarness\./,
+        ~r/^Refmd\.Perf\./,
+        ~r/^Mix\./,
+        Refmd.Protocol,
+        Refmd.Renderer,
+        Refmd.Release
+      ]
+    ]
+  end
 
   # Specifies your project dependencies.
   #
@@ -73,6 +87,7 @@ defmodule Refmd.MixProject do
       {:bandit, "~> 1.5"},
       {:rustler, "~> 0.38.0", runtime: false},
       {:playwright, "~> 1.66", hex: :playwright_ex, only: :test, runtime: false},
+      {:stream_data, "~> 1.1", only: :test},
       {:mix_audit, "~> 2.1", only: [:dev, :test], runtime: false},
       {:ex_doc, "~> 0.37", only: :dev, runtime: false}
     ]

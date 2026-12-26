@@ -86,6 +86,7 @@ tar.workspace = true
 [dev-dependencies]
 gpui-kit = { version = "1.0.0", default-features = false, features = ["gpui-fast", "test-support"] }
 refmd-perf-support = { path = "../../test/perf/support" }
+rstest.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui-kit = { version = "1.0.0", default-features = false, features = ["x11"] }

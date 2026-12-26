@@ -8,6 +8,7 @@ publish.workspace = true
 
 [features]
 checkpoint = []
+fuzzing = []
 
 [dependencies]
 aes-gcm = { workspace = true, features = ["aes", "alloc"] }
@@ -36,6 +37,7 @@ libcrux-ml-dsa = "0.0.13"
 libcrux-ml-kem = "0.0.13"
 ml-kem = { workspace = true, features = ["hazmat"] }
 proptest.workspace = true
+rstest.workspace = true
 serde_json.workspace = true
 
 [lints]

@@ -9,6 +9,7 @@ publish.workspace = true
 
 [features]
 default = []
+fuzzing = []
 ssh = [
     "dep:aes-gcm",
     "dep:ed25519-dalek",
@@ -104,6 +105,7 @@ required-features = ["ssh"]
 [dev-dependencies]
 proptest.workspace = true
 refmd-perf-support = { path = "../../test/perf/support" }
+rstest.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 rustls = { workspace = true, features = ["std"] }

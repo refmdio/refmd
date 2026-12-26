@@ -25,7 +25,9 @@ tokio = { workspace = true, features = ["time"] }
 url.workspace = true
 
 [dev-dependencies]
+proptest.workspace = true
 refmd-engine = { path = "../engine", features = ["platform-keys", "test-support"] }
+rstest.workspace = true
 
 [lints]
 workspace = true

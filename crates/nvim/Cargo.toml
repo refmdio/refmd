@@ -9,6 +9,7 @@ publish.workspace = true
 
 [features]
 default = []
+fuzzing = []
 vfs = [
     "dep:flate2",
     "dep:tar",
@@ -67,7 +68,9 @@ required-features = ["vfs"]
 
 [dev-dependencies]
 flate2.workspace = true
+proptest.workspace = true
 refmd-perf-support = { path = "../../test/perf/support" }
+rstest.workspace = true
 tar.workspace = true
 
 [lints]

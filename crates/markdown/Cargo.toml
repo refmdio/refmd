@@ -12,6 +12,7 @@ syntect = { workspace = true, features = ["parsing", "html", "default-syntaxes",
 
 [features]
 default = ["html"]
+fuzzing = []
 # Rendering to HTML, which the server does; the clients read Markdown
 # without it.
 html = ["dep:comrak", "dep:syntect"]
@@ -19,6 +20,7 @@ html = ["dep:comrak", "dep:syntect"]
 [dev-dependencies]
 proptest.workspace = true
 refmd-perf-support = { path = "../../test/perf/support" }
+rstest.workspace = true
 
 [lints]
 workspace = true
