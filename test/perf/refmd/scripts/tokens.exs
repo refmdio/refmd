@@ -1,5 +1,5 @@
 # Creates users without accounts and prints one socket token per line, for
-# the live WebSocket sync benchmarks (crates/engine/tests/live_sync_perf.rs):
+# the live WebSocket sync benchmarks (crates/engine/tests/perf/live_sync.rs):
 #
 #   mix do run --no-start test/perf/refmd/scripts/env.exs + run test/perf/refmd/scripts/tokens.exs 6 > tokens.txt
 

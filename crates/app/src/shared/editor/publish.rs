@@ -60,37 +60,15 @@ pub struct Finished {
 /// The fenced code blocks of `text` with a language, anywhere in it, such
 /// as in lists and block quotes.
 pub fn code_blocks(text: &str) -> Vec<CodeBlock> {
-    use markdown::mdast::Node;
-
-    fn walk(node: &Node, text: &str, blocks: &mut Vec<CodeBlock>) {
-        if let Node::Code(code) = node
-            && let (Some(language), Some(position)) = (&code.lang, &code.position)
-            && text
-                .get(position.start.offset..position.end.offset)
-                .is_some()
-        {
-            blocks.push(CodeBlock {
-                range: position.start.offset..position.end.offset,
-                language: language.to_ascii_lowercase(),
-                source: code.value.clone(),
-                line: position.start.line,
-            });
-        }
-        if let Some(children) = node.children() {
-            for child in children {
-                walk(child, text, blocks);
-            }
-        }
-    }
-
-    let mut options = markdown::ParseOptions::gfm();
-    options.constructs.math_flow = true;
-    let mut blocks = Vec::new();
-    if let Ok(root) = markdown::to_mdast(text, &options) {
-        walk(&root, text, &mut blocks);
-    }
-    blocks.sort_by_key(|block| block.range.start);
-    blocks
+    refmd_markdown::syntax::fenced_code_blocks(text)
+        .into_iter()
+        .map(|block| CodeBlock {
+            range: block.range,
+            language: block.language,
+            source: block.source,
+            line: block.line,
+        })
+        .collect()
 }
 
 /// The text alternative of a block drawn as an image: its language and its

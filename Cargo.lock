@@ -8150,7 +8150,6 @@ dependencies = [
  "jiff 1.1.1",
  "js-sys",
  "lsp-types",
- "markdown",
  "markup5ever_rcdom",
  "minijinja",
  "proptest",

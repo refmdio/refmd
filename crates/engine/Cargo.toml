@@ -134,8 +134,12 @@ required-features = ["test-support"]
 
 [[test]]
 name = "live_sync_perf"
-path = "tests/live_sync_perf.rs"
+path = "tests/perf/live_sync.rs"
 required-features = ["test-support"]
+
+[[test]]
+name = "web_perf"
+path = "tests/perf/web.rs"
 
 [lints]
 workspace = true

@@ -7,7 +7,6 @@
 
 #![cfg(not(target_arch = "wasm32"))]
 
-#[path = "perf/common.rs"]
 mod common;
 
 use std::time::Duration;

@@ -1122,7 +1122,7 @@ fn engine_hotpaths_baseline() {
         serde_json::json!({"docs": doc_count, "big_bytes": big_len}),
     );
 
-    // 20. L1_core Native counterparts matching web_perf.rs (for Native vs WASM parity)
+    // 20. L1_core Native counterparts matching tests/perf/web.rs (for Native vs WASM parity)
     //     Uses identical warmups and batched sub-ms sampling (10 ops/sample x 20 samples).
     {
         let pqc_dir = tempfile::tempdir().unwrap();
