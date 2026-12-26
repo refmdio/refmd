@@ -1262,6 +1262,7 @@ async fn plan(ctx: PlanContext<'_>) -> Result<Plan, GitError> {
             continue;
         }
         let Ok(text) = remote_text(store, *id) else {
+            preserved_remote.insert((*path).clone());
             continue;
         };
         let title = document_title(path).unwrap_or_default();
