@@ -7,7 +7,10 @@ defmodule Refmd.Accounts.MethodsTest do
 
   defp with_env(key, value, fun) do
     previous = Application.get_env(:refmd, key)
-    Application.put_env(:refmd, key, value)
+
+    if is_nil(value),
+      do: Application.delete_env(:refmd, key),
+      else: Application.put_env(:refmd, key, value)
 
     try do
       fun.()
@@ -159,5 +162,77 @@ defmodule Refmd.Accounts.MethodsTest do
         )
       end
     )
+  end
+
+  test "protects against removing last enabled method and unlinks valid identities" do
+    alias Refmd.Accounts.{Config, UserIdentity}
+    alias Refmd.Repo
+
+    user = user_fixture()
+
+    Repo.insert!(%UserIdentity{
+      user_id: user.id,
+      strategy: "github",
+      uid: "gh-100"
+    })
+
+    Repo.insert!(%UserIdentity{
+      user_id: user.id,
+      strategy: "oidc:corp",
+      uid: "corp-200"
+    })
+
+    assert Methods.linked_providers(user) == ["github", "oidc:corp"]
+
+    with_env(Refmd.Accounts, [login_methods: [:github]], fn ->
+      with_env(
+        :github,
+        [client_id: "c", client_secret: "s", redirect_uri: "http://localhost/cb"],
+        fn ->
+          with_env(:oidc, nil, fn ->
+            with_env(:oidc_providers, nil, fn ->
+              assert {:error, :last_method} =
+                       Methods.can_remove_method?(user, {:identity, "github"})
+
+              assert {:error, :last_method} = Methods.unlink_provider(user, "github")
+            end)
+          end)
+        end
+      )
+    end)
+
+    with_env(Refmd.Accounts, [login_methods: [:github, :oidc]], fn ->
+      with_env(
+        :github,
+        [client_id: "c", client_secret: "s", redirect_uri: "http://localhost/cb"],
+        fn ->
+          with_env(
+            :oidc_providers,
+            %{
+              "corp" => %{
+                client_id: "c",
+                client_secret: "s",
+                base_url: "https://idp.example",
+                redirect_uri: "http://localhost/cb"
+              }
+            },
+            fn ->
+              assert :ok = Methods.can_remove_method?(user, {:identity, "github"})
+              assert :ok = Methods.unlink_provider(user, "github")
+              assert {:error, :not_found} = Methods.unlink_provider(user, "github")
+              assert {:error, :last_method} = Methods.unlink_provider(user, "oidc:corp")
+
+              assert {:error, :invalid} = Methods.unlink_provider(user, "invalid_provider")
+              assert {:error, :invalid} = Methods.unlink_provider(user, "oidc:INVALID!")
+              assert {:error, :invalid} = Methods.unlink_provider(user, nil)
+
+              assert is_list(Methods.enabled())
+              assert Methods.enabled?(:github)
+              assert Config.registration() == Methods.registration()
+            end
+          )
+        end
+      )
+    end)
   end
 end

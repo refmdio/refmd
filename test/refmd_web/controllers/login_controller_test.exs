@@ -317,4 +317,57 @@ defmodule RefmdWeb.LoginControllerTest do
       assert redirected_to(conn) =~ "/login/code"
     end
   end
+
+  test "validates password reset forms, email_code-only continue, and logout", %{conn: conn} do
+    assert conn |> post("/login/continue", %{}) |> redirected_to() == "/login"
+
+    assert build_conn() |> post("/login/password/reset/request", %{}) |> redirected_to() ==
+             "/login"
+
+    assert build_conn() |> get("/login/password/reset") |> redirected_to() == "/login"
+
+    assert build_conn()
+           |> get("/login/password/reset?email=a@example.com")
+           |> html_response(200)
+
+    assert build_conn()
+           |> post("/login/password/reset", %{
+             "email" => "a@example.com",
+             "code" => "000000",
+             "password" => "short",
+             "password_confirmation" => "short"
+           })
+           |> redirected_to() =~ "/login/password/reset"
+
+    assert build_conn()
+           |> post("/login/password/reset", %{
+             "email" => "a@example.com",
+             "code" => "000000",
+             "password" => "long-enough-password-1",
+             "password_confirmation" => "long-enough-password-2"
+           })
+           |> redirected_to() =~ "/login/password/reset"
+
+    assert build_conn()
+           |> post("/login/password/reset", %{
+             "email" => "a@example.com",
+             "code" => "000000",
+             "password" => "long-enough-password-1",
+             "password_confirmation" => "long-enough-password-1"
+           })
+           |> redirected_to() =~ "/login/password/reset"
+
+    assert build_conn() |> post("/login/password/reset", %{}) |> redirected_to() == "/login"
+
+    previous = Application.get_env(:refmd, Refmd.Accounts)
+    on_exit(fn -> Application.put_env(:refmd, Refmd.Accounts, previous) end)
+    Application.put_env(:refmd, Refmd.Accounts, login_methods: [:email_code])
+
+    assert build_conn()
+           |> post("/login/continue", %{"email" => "someone@example.com"})
+           |> redirected_to() =~ "/login/code"
+
+    assert build_conn() |> get("/login/code") |> redirected_to() == "/login"
+    assert build_conn() |> post("/logout") |> redirected_to() == "/login"
+  end
 end

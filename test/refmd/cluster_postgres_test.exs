@@ -56,4 +56,53 @@ defmodule Refmd.ClusterPostgresTest do
     assert :ok = Postgres.sync_once(state)
     refute_received {:connect, _}
   end
+
+  test "no-ops for nonode@nohost and removes own heartbeat on terminate/2" do
+    assert :ok =
+             Postgres.sync_once(%{
+               node_name: "nonode@nohost",
+               ttl_ms: 30_000,
+               connect: fn _ -> true end,
+               connected: fn -> [] end
+             })
+
+    self_name = "refmd@10.62.1.44"
+
+    state = %{
+      node_name: self_name,
+      ttl_ms: 30_000,
+      connect: fn _ -> true end,
+      connected: fn -> [] end
+    }
+
+    assert :ok = Postgres.sync_once(state)
+    assert :ok = Postgres.terminate(:normal, state)
+
+    %{rows: self_rows} =
+      Repo.query!("SELECT name FROM cluster_nodes WHERE name = $1", [self_name])
+
+    assert self_rows == []
+  end
+
+  test "runs GenServer heartbeat loop and stops cleanly" do
+    Ecto.Adapters.SQL.Sandbox.mode(Refmd.Repo, {:shared, self()})
+    parent = self()
+    name = :"cluster_pg_test_#{System.unique_integer([:positive])}"
+
+    {:ok, pid} =
+      Postgres.start_link(
+        name: name,
+        node_name: "refmd@10.99.0.1",
+        interval_ms: 50,
+        ttl_ms: 30_000,
+        connect: fn peer ->
+          send(parent, {:peer, peer})
+          true
+        end,
+        connected: fn -> [] end
+      )
+
+    Process.sleep(80)
+    assert :ok = GenServer.stop(pid)
+  end
 end

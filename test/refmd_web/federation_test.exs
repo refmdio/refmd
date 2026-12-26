@@ -678,4 +678,73 @@ defmodule RefmdWeb.FederationTest do
       assert_receive {:DOWN, ^ref, :process, _, :normal}
     end
   end
+
+  describe "FederationController error surfaces" do
+    test "returns 400/403/404 for malformed resolve, records, presence, and unauthorized workspace requests" do
+      peer = setup_remote_peer("delta.test:8448")
+      ws64 = Base.url_encode64(:crypto.strong_rand_bytes(16), padding: false)
+
+      assert build_conn()
+             |> sign_s2s_conn(
+               peer.server,
+               peer.key_id,
+               peer.seed,
+               :get,
+               "/_refmd/federation/v1/accounts/resolve",
+               ""
+             )
+             |> get("/_refmd/federation/v1/accounts/resolve")
+             |> json_response(400)
+
+      assert build_conn()
+             |> sign_s2s_conn(
+               peer.server,
+               peer.key_id,
+               peer.seed,
+               :get,
+               "/_refmd/federation/v1/accounts/resolve?handle=@ghost:alpha.test",
+               ""
+             )
+             |> get("/_refmd/federation/v1/accounts/resolve?handle=@ghost:alpha.test")
+             |> json_response(404)
+
+      assert build_conn()
+             |> sign_s2s_conn(
+               peer.server,
+               peer.key_id,
+               peer.seed,
+               :get,
+               "/_refmd/federation/v1/accounts/bad-id/records",
+               ""
+             )
+             |> get("/_refmd/federation/v1/accounts/bad-id/records")
+             |> json_response(404)
+
+      assert build_conn()
+             |> sign_s2s_conn(
+               peer.server,
+               peer.key_id,
+               peer.seed,
+               :post,
+               "/_refmd/federation/v1/workspaces/#{ws64}/missing",
+               "{}"
+             )
+             |> put_req_header("content-type", "application/json")
+             |> post("/_refmd/federation/v1/workspaces/#{ws64}/missing", "{}")
+             |> json_response(403)
+
+      assert build_conn()
+             |> sign_s2s_conn(
+               peer.server,
+               peer.key_id,
+               peer.seed,
+               :put,
+               "/_refmd/federation/v1/presence",
+               "{}"
+             )
+             |> put_req_header("content-type", "application/json")
+             |> put("/_refmd/federation/v1/presence", "{}")
+             |> json_response(400)
+    end
+  end
 end

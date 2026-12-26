@@ -217,4 +217,92 @@ defmodule Refmd.Sync.RetentionTest do
              from(o in "objects", where: o.scope_kind == "workspace" and o.scope_id == ^workspace)
            )
   end
+
+  test "enforces 24h deferred grace window for v2 workspaces and allows v1 immediately", %{
+    workspace: workspace
+  } do
+    now = DateTime.utc_now()
+    assert Retention.Cleanup.ready_for_deleted_cleanup?(workspace, false, now)
+    # Freshly stored auth entry -> within 24h grace window -> false
+    refute Retention.Cleanup.ready_for_deleted_cleanup?(workspace, true, now)
+    # After 25 hours -> true
+    future = DateTime.add(now, 25 * 3600, :second)
+    assert Retention.Cleanup.ready_for_deleted_cleanup?(workspace, true, future)
+    # Empty workspace with no auth entries -> true
+    assert Retention.Cleanup.ready_for_deleted_cleanup?(
+             :crypto.strong_rand_bytes(16),
+             true,
+             now
+           )
+  end
+
+  test "clamps retention periods, runs Oban perform worker, and cleans expired federation records" do
+    assert Retention.period(:trash_days, 0) == 1
+    assert Retention.period(:trash_days, 10_000) == 365
+    assert Retention.period(:history_days, 0) == 1
+    assert Retention.period(:history_days, 100_000) == 3650
+
+    ws = :crypto.strong_rand_bytes(16)
+    assert :ok = Retention.schedule_deleted_workspace_cleanup(ws, 0)
+
+    assert :ok =
+             Retention.perform(%Oban.Job{
+               args: %{
+                 "action" => "cleanup_deleted_workspace",
+                 "workspace" => Refmd.ScenarioFixtures.id64(ws)
+               }
+             })
+
+    assert :ok =
+             Retention.perform(%Oban.Job{
+               args: %{"action" => "cleanup_deleted_workspace", "workspace" => "not-valid-b64!"}
+             })
+
+    assert :ok = Retention.perform(%Oban.Job{args: %{}})
+
+    tmp_ws = :crypto.strong_rand_bytes(16)
+    assert :ok = Refmd.Federation.Sync.register_peer(tmp_ws, "peer.example")
+    assert :ok = Refmd.Federation.Sync.delete_workspace(tmp_ws)
+    assert :ok = Refmd.Federation.Sync.delete_expired_records(DateTime.utc_now())
+    assert :ok = Retention.Cleanup.delete_expired_deleted_workspaces(DateTime.utc_now())
+    assert :ok = Retention.Cleanup.delete_unreferenced_chunks(DateTime.utc_now())
+  end
+
+  test "delete_resource removes attachment chunks and delete_unreferenced_chunks enforces 24h cutoff boundary",
+       %{owner: owner, workspace: workspace, resource: resource} do
+    scenario = Refmd.ScenarioFixtures.sync_scenario()
+    att = scenario["attachment"]
+    att_id = Base.decode64!(att["id"])
+    [chunk_b64] = att["chunks"]
+    chunk_bytes = Base.decode64!(chunk_b64)
+    manifest_sub = Base.decode64!(att["submission"])
+
+    assert :ok = Refmd.Sync.Attachments.put_chunk(workspace, att_id, 0, chunk_bytes, owner)
+    assert {:ok, [_]} = Scopes.submit(:workspace, workspace, manifest_sub, owner)
+
+    # Unreferenced orphan chunks: one older than 24h (deleted), one newer (kept)
+    now = DateTime.utc_now()
+    old_att = :crypto.strong_rand_bytes(16)
+    new_att = :crypto.strong_rand_bytes(16)
+    assert :ok = Refmd.Sync.Attachments.put_chunk(workspace, old_att, 0, "old-chunk", owner)
+    assert :ok = Refmd.Sync.Attachments.put_chunk(workspace, new_att, 0, "new-chunk", owner)
+
+    from(c in "attachment_chunks", where: c.attachment == ^old_att)
+    |> Repo.update_all(set: [uploaded_at: DateTime.add(now, -25 * 3600, :second)])
+
+    assert :ok = Retention.Cleanup.delete_unreferenced_chunks(now)
+    assert {:error, :not_found} = Refmd.Sync.Attachments.get_chunk(workspace, old_att, 0)
+    assert {:ok, "new-chunk"} = Refmd.Sync.Attachments.get_chunk(workspace, new_att, 0)
+
+    # delete_resource deletes referenced attachment chunks + marks resource objects deleted
+    assert :ok = Retention.Cleanup.delete_resource(workspace, resource)
+    assert {:error, :not_found} = Refmd.Sync.Attachments.get_chunk(workspace, att_id, 0)
+    assert [] = live_objects(workspace, resource)
+
+    # ServerRequests rejects malformed bytes (:invalid)
+    assert {:error, :invalid} =
+             Refmd.Sync.ServerRequests.accept(:crypto.strong_rand_bytes(16), <<1, 2, 3>>)
+
+    assert {:error, :invalid} = Refmd.Sync.ServerRequests.accept(workspace, <<1, 2, 3>>)
+  end
 end

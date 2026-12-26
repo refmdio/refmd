@@ -151,4 +151,63 @@ defmodule RefmdWeb.ApiControllerTest do
     assert_receive {:invitation_accepted, %{accepted_account: ^account}}
     assert_no_email_sent()
   end
+
+  test "looks up handles locally, maps remote failures to 502/403, and returns usage for unbound users" do
+    prev_fed = Application.get_env(:refmd, Refmd.Federation)
+    prev_transport = Application.get_env(:refmd, :federation_transport)
+
+    on_exit(fn ->
+      Application.put_env(:refmd, Refmd.Federation, prev_fed || [])
+
+      if prev_transport,
+        do: Application.put_env(:refmd, :federation_transport, prev_transport),
+        else: Application.delete_env(:refmd, :federation_transport)
+    end)
+
+    %{owner: owner, member: member, workspace: ws64} = workspace_with_members()
+    {:ok, owner} = Refmd.Accounts.confirm_user(owner, false)
+    {:ok, member} = Refmd.Accounts.confirm_user(member, false)
+    unbound = user_fixture()
+
+    assert signed_in(owner) |> get("/api/accounts") |> json_response(400)
+    assert signed_in(owner) |> get("/api/accounts?handle=invalid") |> json_response(400)
+    assert signed_in(unbound) |> get("/api/account/usage") |> json_response(200)
+
+    Application.put_env(:refmd, Refmd.Federation,
+      enabled: true,
+      server_name: "alpha.test",
+      allowlist: [],
+      denylist: [],
+      allow_loopback: true
+    )
+
+    {:ok, _} = Refmd.Federation.Accounts.claim_handle(member, "bobmember")
+
+    assert signed_in(owner)
+           |> get("/api/accounts?handle=@bobmember:alpha.test&workspace=#{ws64}")
+           |> json_response(200)
+           |> Map.fetch!("handle") == "@bobmember:alpha.test"
+
+    assert signed_in(owner)
+           |> get("/api/accounts?handle=@missing:alpha.test&workspace=#{ws64}")
+           |> json_response(404)
+
+    assert signed_in(owner)
+           |> get("/api/accounts?handle=bad-handle&workspace=#{ws64}")
+           |> json_response(400)
+
+    Application.put_env(:refmd, :federation_transport, fn _, _, _, _, _ ->
+      {:ok, %{status: 500, headers: [], body: ""}}
+    end)
+
+    assert signed_in(owner)
+           |> get("/api/accounts?handle=@remote:beta.test:8448&workspace=#{ws64}")
+           |> json_response(502)
+
+    Application.put_env(:refmd, Refmd.Federation, enabled: false, server_name: "alpha.test")
+
+    assert signed_in(owner)
+           |> get("/api/accounts?handle=@remote:beta.test:8448&workspace=#{ws64}")
+           |> json_response(403)
+  end
 end

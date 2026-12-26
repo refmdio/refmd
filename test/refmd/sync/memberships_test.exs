@@ -362,4 +362,10 @@ defmodule Refmd.Sync.MembershipsTest do
     assert plan_ephemeral.index_name == "objects_ephemeral_stored_at_index"
     assert plan_ephemeral.rows_filtered == 0
   end
+
+  test "returns empty owners and false member? for nonexistent workspace" do
+    unknown_ws = :crypto.strong_rand_bytes(16)
+    assert Memberships.owners(unknown_ws) == []
+    refute Memberships.member?(unknown_ws, :crypto.strong_rand_bytes(16))
+  end
 end

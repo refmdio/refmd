@@ -80,4 +80,99 @@ defmodule Refmd.AdminTest do
     capture_io(fn -> assert Admin.run(["delete-user", new_email]) == 0 end)
     assert {:error, _} = Refmd.Accounts.get_user_by_email(new_email)
   end
+
+  test "operators run login-code, usage, retention, workspaces, delete-workspace, and federation blocklist commands" do
+    email = "admin-cli-#{System.unique_integer([:positive])}@example.com"
+    new_email = "admin-cli-renamed-#{System.unique_integer([:positive])}@example.com"
+
+    assert capture_io(fn -> assert Admin.run(["create-user", email]) == 0 end) =~
+             "#{email} created."
+
+    assert capture_io(:stderr, fn -> assert Admin.run(["create-user", ""]) == 1 end) =~
+             "Could not create"
+
+    assert capture_io(fn -> assert Admin.run(["login-code", email]) == 0 end) =~
+             "Login code for #{email}:"
+
+    assert capture_io(:stderr, fn -> assert Admin.run(["login-code", "no@example.com"]) == 1 end) =~
+             "No user"
+
+    assert capture_io(:stderr, fn -> assert Admin.run(["sign-out", "no@example.com"]) == 1 end) =~
+             "No user"
+
+    assert capture_io(:stderr, fn ->
+             assert Admin.run(["clear-password", "no@example.com"]) == 1
+           end) =~ "No user"
+
+    assert capture_io(fn -> assert Admin.run(["change-email", email, new_email]) == 0 end) =~
+             "changed to #{new_email}"
+
+    assert capture_io(:stderr, fn ->
+             assert Admin.run(["change-email", "no@example.com", "x@example.com"]) == 1
+           end) =~ "No user"
+
+    assert capture_io(fn -> assert Admin.run(["usage"]) == 0 end) |> is_binary()
+    assert capture_io(fn -> assert Admin.run(["retention"]) == 0 end) =~ "Retention applied."
+    assert capture_io(fn -> assert Admin.run(["workspaces"]) == 0 end) |> is_binary()
+    assert capture_io(fn -> assert Admin.run(["workspaces", new_email]) == 0 end) == ""
+
+    assert capture_io(:stderr, fn -> assert Admin.run(["workspaces", "no@example.com"]) == 1 end) =~
+             "No user"
+
+    ws64 = Refmd.ScenarioFixtures.id64(:crypto.strong_rand_bytes(16))
+    assert capture_io(fn -> assert Admin.run(["delete-workspace", ws64]) == 0 end) =~ "purged."
+
+    assert capture_io(:stderr, fn -> assert Admin.run(["delete-workspace", "bad-id"]) == 1 end) =~
+             "Invalid workspace id"
+
+    srv = "spam-#{System.unique_integer([:positive])}.example"
+
+    assert capture_io(fn ->
+             assert Admin.run(["federation", "block", srv, "abuse", "report"]) == 0
+           end) =~ "Blocked federation server"
+
+    assert capture_io(fn -> assert Admin.run(["federation", "blocked"]) == 0 end) =~ srv
+
+    assert capture_io(fn -> assert Admin.run(["federation", "unblock", srv]) == 0 end) =~
+             "Unblocked"
+
+    assert capture_io(:stderr, fn -> assert Admin.run(["federation", "unblock", srv]) == 1 end) =~
+             "not in the dynamic blocklist"
+
+    assert capture_io(fn -> assert Admin.run(["delete-user", new_email]) == 0 end) =~ "deleted."
+
+    assert capture_io(:stderr, fn -> assert Admin.run(["delete-user", new_email]) == 1 end) =~
+             "No user"
+  end
+
+  test "operators list workspaces with owner and member roles for bound users" do
+    Refmd.ScenarioFixtures.reset_scope_servers()
+    scenario = Refmd.ScenarioFixtures.sync_scenario()
+    owner = Base.decode64!(scenario["owner"])
+    member = Base.decode64!(scenario["member"])
+
+    for idx <- [0, 1, 2, 3] do
+      {:ok, _} = Refmd.ScenarioFixtures.submit_step(Enum.at(scenario["steps"], idx), owner)
+    end
+
+    owner_user = Refmd.AccountsFixtures.bound_user_fixture(owner)
+    member_user = Refmd.AccountsFixtures.bound_user_fixture(member)
+
+    out_owner =
+      capture_io(fn ->
+        assert Admin.run(["workspaces", to_string(owner_user.email)]) == 0
+      end)
+
+    assert out_owner =~ "\towner\t"
+
+    out_member =
+      capture_io(fn ->
+        assert Admin.run(["workspaces", to_string(member_user.email)]) == 0
+      end)
+
+    assert out_member =~ "\tmember\t"
+
+    out_all = capture_io(fn -> assert Admin.run(["workspaces"]) == 0 end)
+    assert out_all =~ "\tactive\t"
+  end
 end

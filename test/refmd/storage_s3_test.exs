@@ -38,4 +38,19 @@ defmodule Refmd.StorageS3Test do
     assert {:ok, "data"} = S3.get("w/attachments/a/0")
     assert :ok = S3.delete("w/attachments/a/0")
   end
+
+  test "maps 404 to :not_found and non-2xx statuses to {:status, code}" do
+    Req.Test.stub(S3, fn conn ->
+      case conn.request_path do
+        "/refmd/chunks/missing" -> Plug.Conn.send_resp(conn, 404, "")
+        _ -> Plug.Conn.send_resp(conn, 403, "denied")
+      end
+    end)
+
+    Application.put_env(:refmd, :s3_req_options, plug: {Req.Test, S3}, retry: false)
+    assert {:error, :not_found} = S3.get("missing")
+    assert {:error, {:status, 403}} = S3.get("err")
+    assert {:error, {:status, 403}} = S3.put("err", "data")
+    assert {:error, {:status, 403}} = S3.delete("err")
+  end
 end

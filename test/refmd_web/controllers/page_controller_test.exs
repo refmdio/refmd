@@ -232,4 +232,55 @@ defmodule RefmdWeb.PageControllerTest do
     assert html_response(get(build_conn(), ~p"/login"), 200) =~ "Sign in"
     assert json_response(get(build_conn(), ~p"/api/server"), 200)["protocol"] != nil
   end
+
+  test "serves SPA shell on valid routes and 404 on invalid IDs or settings", %{conn: conn} do
+    valid_id = Refmd.ScenarioFixtures.id64(:crypto.strong_rand_bytes(16))
+
+    assert conn |> get("/") |> html_response(200)
+    assert build_conn() |> get("/settings") |> html_response(200)
+    assert build_conn() |> get("/settings/account") |> html_response(200)
+    assert build_conn() |> get("/settings/INVALID!!") |> response(404)
+    assert build_conn() |> get("/#{valid_id}") |> html_response(200)
+    assert build_conn() |> get("/#{valid_id}/#{valid_id}") |> html_response(200)
+    assert build_conn() |> get("/not-a-valid-id") |> response(404)
+    assert build_conn() |> get("/#{valid_id}/bad-doc") |> response(404)
+  end
+
+  test "resolves and caches modulepreloads and wasm_preloads from generated entry.js", %{
+    conn: conn
+  } do
+    root = Rekindle.Phoenix.public_root(:refmd)
+    gen = String.duplicate("a", 32)
+    gen_dir = Path.join([root, "web", gen])
+    entry_path = Path.join(root, "entry.js")
+
+    had_entry? = File.exists?(entry_path)
+    prev_entry = if had_entry?, do: File.read!(entry_path)
+
+    File.mkdir_p!(gen_dir)
+    File.write!(entry_path, "// Rekindle generation: #{gen}\nexport {};\n")
+    File.write!(Path.join(gen_dir, "app.js"), "export {};")
+    File.write!(Path.join(gen_dir, "main_bg.wasm"), <<0, 97, 115, 109>>)
+
+    on_exit(fn ->
+      File.rm_rf!(gen_dir)
+
+      if had_entry? do
+        File.write!(entry_path, prev_entry)
+      else
+        File.rm(entry_path)
+      end
+
+      :persistent_term.erase({RefmdWeb.PageController, :web_preload_assets})
+    end)
+
+    :persistent_term.erase({RefmdWeb.PageController, :web_preload_assets})
+
+    html1 = conn |> get("/") |> html_response(200)
+    assert html1 =~ "web/#{gen}/app.js"
+    assert html1 =~ "web/#{gen}/main_bg.wasm"
+
+    html2 = build_conn() |> get("/") |> html_response(200)
+    assert html2 =~ "web/#{gen}/app.js"
+  end
 end

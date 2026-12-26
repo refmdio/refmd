@@ -238,4 +238,169 @@ defmodule RefmdWeb.GitRelayTest do
       Enum.each([extra | tl(pids)], &Process.exit(&1, :kill))
     end
   end
+
+  describe "GitRelayController disabled, external URL, and origin/subprotocol guards" do
+    test "returns 422 for IP literal, 401 without token, 404 when disabled, and 403 on bad origin/subprotocol" do
+      prev_git = Application.get_env(:refmd, :git_relay)
+      on_exit(fn -> Application.put_env(:refmd, :git_relay, prev_git || []) end)
+
+      user = user_fixture()
+
+      assert signed_in(user)
+             |> post("/api/git-relay/token", %{"host" => "127.0.0.1", "proto" => "tls"})
+             |> json_response(422)
+
+      assert build_conn() |> get("/api/git-relay/connect") |> response(401)
+
+      Application.put_env(:refmd, :git_relay, enabled: false)
+
+      assert signed_in(user)
+             |> post("/api/git-relay/token", %{"host" => "github.com", "proto" => "tls"})
+             |> json_response(404)
+
+      assert build_conn() |> get("/api/git-relay/connect") |> json_response(404)
+
+      Application.put_env(:refmd, :git_relay,
+        enabled: true,
+        url: "wss://relay.example:8443/ws"
+      )
+
+      resp =
+        signed_in(user)
+        |> post("/api/git-relay/token", %{"host" => "github.com", "proto" => "tls"})
+        |> json_response(200)
+
+      assert resp["url"] == "wss://relay.example:8443/ws"
+
+      assert build_conn()
+             |> put_req_header("origin", "https://evil.example")
+             |> put_req_header("sec-websocket-protocol", "refmd-git-relay.badtoken")
+             |> get("/api/git-relay/connect")
+             |> json_response(403)
+
+      assert build_conn()
+             |> put_req_header("sec-websocket-protocol", "refmd-git-relay.badtoken")
+             |> get("/api/git-relay/connect")
+             |> json_response(403)
+    end
+
+    test "Socket handles tunnel limit, unreachable upstream, partial handshake buffering, bad SSH banners, and send failure" do
+      # Default pid \\ self() acquire
+      assert :ok = Limits.acquire("sock-self-#{System.unique_integer([:positive])}")
+
+      # 1. Tunnel limit exceeded in init -> 1008
+      uid = "sock-limit-#{System.unique_integer([:positive])}"
+
+      pids =
+        for _ <- 1..4 do
+          pid = spawn(fn -> Process.sleep(:infinity) end)
+          assert :ok = Limits.acquire(uid, pid)
+          pid
+        end
+
+      on_exit(fn -> Enum.each(pids, &Process.exit(&1, :kill)) end)
+
+      assert {:stop, :normal, {1008, "too many concurrent relay tunnels"}, _} =
+               Socket.init(%{
+                 user_id: uid,
+                 host: "localhost",
+                 port: 443,
+                 proto: :tls,
+                 ip: {127, 0, 0, 1}
+               })
+
+      # 2. Unreachable upstream -> 1011
+      {:ok, closed_listen} = :gen_tcp.listen(0, [:binary, ip: {127, 0, 0, 1}, active: false])
+      {:ok, closed_port} = :inet.port(closed_listen)
+      :gen_tcp.close(closed_listen)
+
+      assert {:stop, :normal, {1011, "upstream connection failed"}, _} =
+               Socket.init(%{
+                 user_id: "sock-unreach-#{System.unique_integer([:positive])}",
+                 host: "localhost",
+                 port: closed_port,
+                 proto: :tls,
+                 ip: {127, 0, 0, 1}
+               })
+
+      # 3. TLS partial ClientHello (:more), complete ClientHello -> :open forwarding, and closed upstream send error
+      {:ok, tls_listen} = :gen_tcp.listen(0, [:binary, ip: {127, 0, 0, 1}, active: false])
+      {:ok, tls_port} = :inet.port(tls_listen)
+
+      hello = tls_client_hello("github.com")
+      expected = hello <> "more-data"
+
+      tls_server =
+        Task.async(fn ->
+          {:ok, sock} = :gen_tcp.accept(tls_listen, 2_000)
+          {:ok, data} = :gen_tcp.recv(sock, byte_size(expected), 2_000)
+          :gen_tcp.close(sock)
+          data
+        end)
+
+      {:ok, state} =
+        Socket.init(%{
+          user_id: "sock-tls-#{System.unique_integer([:positive])}",
+          host: "github.com",
+          port: tls_port,
+          proto: :tls,
+          ip: {127, 0, 0, 1}
+        })
+
+      part1 = binary_part(hello, 0, 8)
+      part2 = binary_part(hello, 8, byte_size(hello) - 8)
+
+      assert {:ok, state} = Socket.handle_in({part1, opcode: :binary}, state)
+      assert {:ok, state} = Socket.handle_in({part2, opcode: :binary}, state)
+      assert {:ok, state} = Socket.handle_in({"more-data", opcode: :binary}, state)
+      assert Task.await(tls_server) == expected
+
+      :gen_tcp.close(state.tcp)
+
+      assert {:stop, :normal, {1011, "upstream send failed"}, _} =
+               Socket.handle_in({"after-close", opcode: :binary}, state)
+
+      :gen_tcp.close(tls_listen)
+
+      # 4. SSH partial client banner (:more), invalid client banner (1008), and invalid server banner (1008)
+      {:ok, ssh_listen} = :gen_tcp.listen(0, [:binary, ip: {127, 0, 0, 1}, active: false])
+      {:ok, ssh_port} = :inet.port(ssh_listen)
+
+      ssh_server =
+        Task.async(fn ->
+          {:ok, sock} = :gen_tcp.accept(ssh_listen, 2_000)
+          :gen_tcp.send(sock, "NOT-SSH-SERVER\r\n")
+          sock
+        end)
+
+      {:ok, ssh_state} =
+        Socket.init(%{
+          user_id: "sock-ssh-#{System.unique_integer([:positive])}",
+          host: "github.com",
+          port: ssh_port,
+          proto: :ssh,
+          ip: {127, 0, 0, 1}
+        })
+
+      # Partial client banner buffers (:more)
+      assert {:ok, ssh_state} = Socket.handle_in({"SSH-2.0-part", opcode: :binary}, ssh_state)
+
+      # Non-SSH upstream banner closes with 1008
+      assert_receive {:tcp, tcp, "NOT-SSH-SERVER\r\n"}, 2_000
+
+      assert {:stop, :normal, {1008, "upstream is not an SSH-2.0 server"}, _} =
+               Socket.handle_info({:tcp, tcp, "NOT-SSH-SERVER\r\n"}, ssh_state)
+
+      # Invalid client banner closes with 1008
+      assert {:stop, :normal, {1008, "invalid SSH client banner"}, _} =
+               Socket.handle_in({"EHLO evil\r\n", opcode: :binary}, %{
+                 ssh_state
+                 | client_buf: ""
+               })
+
+      server_sock = Task.await(ssh_server)
+      :gen_tcp.close(server_sock)
+      :gen_tcp.close(ssh_listen)
+    end
+  end
 end

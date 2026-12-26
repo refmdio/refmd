@@ -75,4 +75,43 @@ defmodule RefmdWeb.AttachmentControllerTest do
     stranger = Refmd.AccountsFixtures.bound_user_fixture(:crypto.strong_rand_bytes(16))
     assert authed(stranger) |> get(path.(0)) |> Map.fetch!(:status) == 403
   end
+
+  test "guests upload and download own chunks, cannot read unreferenced chunks, and members hit 413 on max_chunks",
+       %{scenario: scenario, user: user} do
+    owner = Base.decode64!(scenario["owner"])
+    workspace = Base.decode64!(scenario["workspace"])
+    link = Base.decode64!(scenario["link"])
+    ws64 = Base.url_encode64(workspace, padding: false)
+
+    {:ok, _} = Refmd.ScenarioFixtures.submit_step(Enum.at(scenario["steps"], 9), owner)
+
+    cert = :crypto.strong_rand_bytes(48)
+    guest_tok = RefmdWeb.GuestToken.issue(workspace, link, cert)
+    att64 = Base.url_encode64(:crypto.strong_rand_bytes(16), padding: false)
+    other_att64 = Base.url_encode64(:crypto.strong_rand_bytes(16), padding: false)
+
+    assert build_conn()
+           |> put_req_header("authorization", "Bearer #{guest_tok}")
+           |> put_req_header("content-type", "application/octet-stream")
+           |> put("/api/guests/workspaces/#{ws64}/attachments/#{att64}/chunks/0", "guest-data")
+           |> response(204)
+
+    dl =
+      build_conn()
+      |> put_req_header("authorization", "Bearer #{guest_tok}")
+      |> get("/api/guests/workspaces/#{ws64}/attachments/#{att64}/chunks/0")
+
+    assert dl.status == 200
+    assert dl.resp_body == "guest-data"
+
+    assert build_conn()
+           |> put_req_header("authorization", "Bearer #{guest_tok}")
+           |> get("/api/guests/workspaces/#{ws64}/attachments/#{other_att64}/chunks/0")
+           |> json_response(403)
+
+    assert authed(user)
+           |> put_req_header("content-type", "application/octet-stream")
+           |> put("/api/workspaces/#{ws64}/attachments/#{att64}/chunks/999999", "x")
+           |> json_response(413)
+  end
 end

@@ -242,4 +242,244 @@ defmodule RefmdWeb.PublicationControllerTest do
     assert html =~ ~s(<img src="data:image/png;base64,iVBORw0KGgo=" alt="mermaid: graph TD")
     refute html =~ "image/svg+xml"
   end
+
+  test "covers Publishing sanitization, custom slugs, OG ETag/304, site/feed/sitemap routes, and API 400/404s",
+       %{owner: owner, requests: requests, status: status} do
+    alias Refmd.Publishing
+    alias RefmdWeb.Views.Publication.OG
+
+    big_title = String.duplicate("a", 1025)
+    assert {:error, :too_large} = Publishing.publish(<<1>>, big_title, "hi")
+    assert {:error, :invalid} = Publishing.withdraw(<<1, 2, 3>>)
+
+    assert Publishing.sanitize_theme(nil) == nil
+    assert Publishing.sanitize_theme(%{"mode" => "system"}) == nil
+
+    sanitized =
+      Publishing.sanitize_theme(%{
+        "mode" => "dark",
+        "name" => "  Midnight  ",
+        "font_sans" => "IBM Plex Sans",
+        "font_mono" => "Bad;Font!",
+        "dark" => %{"bg" => "#0b0f19", "fg" => "not-a-hex"},
+        "light" => %{"accent" => "#112233ff"}
+      })
+
+    assert sanitized["mode"] == "dark"
+    assert sanitized["name"] == "Midnight"
+    assert sanitized["font_sans"] == "IBM Plex Sans"
+    refute Map.has_key?(sanitized, "font_mono")
+    assert sanitized["dark"] == %{"bg" => "#0b0f19"}
+    assert sanitized["light"] == %{"accent" => "#112233ff"}
+
+    assert Publishing.language("en-US") == "en-US"
+    assert Publishing.language("ja") == "ja"
+    assert Publishing.language("not valid!") == nil
+    assert Publishing.language(String.duplicate("a", 40)) == nil
+    assert Publishing.language(nil) == nil
+
+    refute Publishing.valid_slug?(nil)
+    refute Publishing.valid_slug?("site")
+    assert Publishing.valid_slug?("good-slug-1")
+
+    assert OG.dimensions() == {1200, 630}
+
+    ws64 = status["workspace"]
+    res64 = status["resource"]
+    workspace = Base.url_decode64!(ws64, padding: false)
+    resource = Base.url_decode64!(res64, padding: false)
+
+    # API error paths
+    assert authed(owner) |> post("/api/publications", %{}) |> json_response(400)
+    assert authed(owner) |> post("/api/publications/withdraw", %{}) |> json_response(400)
+    assert authed(owner) |> post("/api/publications/status", %{}) |> json_response(400)
+
+    assert authed(owner)
+           |> post("/api/publications/status", %{"workspace" => ws64, "resource" => res64})
+           |> json_response(404)
+
+    assert authed(owner)
+           |> get("/api/workspaces/#{ws64}/publications")
+           |> json_response(200) == %{"publications" => []}
+
+    assert authed(owner) |> get("/api/workspaces/bad-ws/publications") |> json_response(400)
+
+    slug = "pub-slug-#{System.unique_integer([:positive])}"
+    site_slug = "pub-site-#{System.unique_integer([:positive])}"
+
+    assert {:ok, pub} =
+             Publishing.upsert(%{
+               slug: slug,
+               site_slug: site_slug,
+               workspace: workspace,
+               resource: resource,
+               title:
+                 "日本語の非常に長いタイトル <script> & \"quotes\" 'test' for wrapping across multiple lines",
+               html: "<h1>Hello</h1><p>Body</p>",
+               listed: true,
+               language: "ja",
+               theme: sanitized,
+               description:
+                 "A long description with 日本語 and symbols <tag> & more words to verify multi-line OG card wrapping behavior cleanly.",
+               toc: [%{"level" => 1, "id" => "hello", "text" => "Hello"}]
+             })
+
+    etag = OG.etag(pub, "https://refmd.io")
+    assert String.starts_with?(etag, "\"og-")
+    assert OG.etag(%{pub | updated_at: nil}, "not-a-url") != etag
+    assert {:ok, <<137, 80, 78, 71, _::binary>>} = OG.render_png(pub, "https://refmd.io")
+
+    assert {:ok, <<137, 80, 78, 71, _::binary>>} =
+             OG.render_png(%{pub | title: "", description: nil, theme: nil, updated_at: nil}, "")
+
+    assert {:ok, fetched} = Publishing.get(pub.slug)
+    assert fetched.slug == pub.slug
+    assert {:ok, nil} = Publishing.get("nonexistent-slug-xyz")
+    assert {:ok, _} = Publishing.status(workspace, resource, owner.account_id)
+
+    assert {:error, :not_found} =
+             Publishing.status(workspace, resource, :crypto.strong_rand_bytes(16))
+
+    assert {:ok, [_]} = Publishing.list_workspace(workspace, owner.account_id)
+
+    assert {:error, :forbidden} =
+             Publishing.list_workspace(workspace, :crypto.strong_rand_bytes(16))
+
+    assert [_] = Publishing.list_site(site_slug)
+    assert Enum.any?(Publishing.list_listed(), &(&1.slug == slug))
+
+    # Public routes + 304 ETag + 404s
+    assert build_conn() |> get("/p/#{slug}") |> html_response(200) =~ "Hello"
+    assert build_conn() |> get("/p/does-not-exist-xyz") |> response(404)
+
+    og_conn = build_conn() |> get("/p/#{slug}/og.png")
+    assert og_conn.status == 200
+    assert [resp_etag] = Plug.Conn.get_resp_header(og_conn, "etag")
+
+    og_304 =
+      build_conn()
+      |> Plug.Conn.put_req_header("if-none-match", resp_etag)
+      |> get("/p/#{slug}/og.png")
+
+    assert og_304.status == 304
+    assert build_conn() |> get("/p/does-not-exist-xyz/og.png") |> response(404)
+
+    assert build_conn() |> get("/p/#{slug}/feed.xml") |> response(200) =~ "<rss"
+    assert build_conn() |> get("/p/does-not-exist-xyz/feed.xml") |> response(404)
+    assert build_conn() |> get("/p/site/#{site_slug}") |> html_response(200) =~ slug
+    assert build_conn() |> get("/p/site/no-such-site-xyz") |> response(404)
+    assert build_conn() |> get("/p/site/#{site_slug}/feed.xml") |> response(200) =~ "<rss"
+    assert build_conn() |> get("/p/site/no-such-site-xyz/feed.xml") |> response(404)
+    assert build_conn() |> get("/sitemap.xml") |> response(200) =~ slug
+
+    # Custom slug & replay check
+    pub_req = Base.decode64!(requests["owner_publish"])
+    pub_md = Base.decode64!(requests["markdown"])
+
+    assert {:ok, "my-custom-slug"} =
+             Publishing.publish(pub_req, "Title", pub_md,
+               slug: "my-custom-slug",
+               site_slug: "my-site-slug"
+             )
+
+    assert {:error, :replayed} = Publishing.publish(pub_req, "Updated", pub_md, slug: "")
+
+    assert :ok = Publishing.delete_resource(workspace, resource)
+    assert {:ok, nil} = Publishing.get("my-custom-slug")
+    assert :ok = Publishing.delete_workspace(workspace)
+  end
+
+  test "renders Publication.HTML with multi-item TOC, NaiveDateTime/nil timestamps, locale variants, and rejects invalid/taken slugs",
+       %{owner: owner, requests: requests, status: status} do
+    alias Refmd.Publishing
+    alias RefmdWeb.Views.Publication.HTML
+
+    workspace = Base.url_decode64!(status["workspace"], padding: false)
+    resource = Base.url_decode64!(status["resource"], padding: false)
+    other_ws = :crypto.strong_rand_bytes(16)
+    other_res = :crypto.strong_rand_bytes(16)
+
+    pub_base = %{
+      slug: "toc-doc",
+      site_slug: nil,
+      title: "Architecture Guide",
+      html: "<p>Intro paragraph</p><h2 id=\"s1\">One</h2><h2 id=\"s2\">Two</h2>",
+      description: "Guide description",
+      listed: true,
+      language: "en-US",
+      theme: %{"mode" => "invalid-mode"},
+      toc: [
+        %{"level" => 2, "id" => "s1", "text" => "One"},
+        %{"level" => 2, "id" => "s2", "text" => "Two"}
+      ],
+      updated_at: ~N[2026-12-12 05:00:00]
+    }
+
+    html_toc = HTML.page(pub_base, "https://refmd.io/p/toc-doc")
+    assert html_toc =~ ~s(<h1 class="doc-title">Architecture Guide</h1>)
+    assert html_toc =~ ~s(class="toc-sidebar")
+    assert html_toc =~ ~s(class="toc-list")
+    assert html_toc =~ ~s(property="og:locale" content="en_US")
+    assert html_toc =~ "/og.png?v="
+
+    html_nil =
+      HTML.page(
+        %{pub_base | updated_at: nil, language: "fr", toc: nil},
+        "https://refmd.io/p/toc-doc"
+      )
+
+    assert html_nil =~ ~s(property="og:locale" content="fr")
+    assert html_nil =~ ~s(property="og:image" content="https://refmd.io/p/toc-doc/og.png")
+
+    rss_nil =
+      HTML.rss_feed(
+        "Feed",
+        "https://refmd.io/p/toc-doc/feed.xml",
+        [%{pub_base | updated_at: nil}],
+        "https://refmd.io"
+      )
+
+    assert rss_nil =~ "<rss"
+    assert HTML.sitemap_xml([%{pub_base | updated_at: nil}], "https://refmd.io") =~ "<urlset"
+
+    # Publishing slug/site_slug conflict & invalid slug guards
+    slug = "unique-slug-#{System.unique_integer([:positive])}"
+    site = "unique-site-#{System.unique_integer([:positive])}"
+
+    assert {:ok, _} =
+             Publishing.upsert(%{
+               slug: slug,
+               site_slug: site,
+               workspace: workspace,
+               resource: resource,
+               title: "Doc 1",
+               html: "<p>1</p>"
+             })
+
+    assert {:error, %Ecto.Changeset{errors: [slug: _]}} =
+             Publishing.upsert(%{
+               slug: slug,
+               workspace: other_ws,
+               resource: other_res,
+               title: "Doc 2",
+               html: "<p>2</p>"
+             })
+
+    pub_req = Base.decode64!(requests["owner_publish"])
+    pub_md = Base.decode64!(requests["markdown"])
+
+    assert {:error, :invalid_slug} =
+             Publishing.publish(pub_req, "Doc 2", pub_md, slug: "BAD SLUG!")
+
+    Refmd.Repo.delete_all("server_requests")
+
+    assert {:error, :invalid_slug} =
+             Publishing.publish(pub_req, "Doc 2", pub_md,
+               slug: "valid-slug-#{System.unique_integer([:positive])}",
+               site_slug: "BAD SITE!"
+             )
+
+    assert {:error, :not_found} =
+             Publishing.status(other_ws, other_res, owner.account_id)
+  end
 end

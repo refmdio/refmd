@@ -67,4 +67,10 @@ defmodule Refmd.Accounts.TokensAndOAuthTest do
     assert build_conn() |> get("/auth/user/unknown/callback") |> response(404)
     assert build_conn() |> get("/auth/user/github") |> response(404)
   end
+
+  test "Tokens rejects non-binary tokens on verify/verify_session and no-ops on revoke" do
+    assert :error = Refmd.Accounts.Tokens.verify(nil)
+    assert :error = Refmd.Accounts.Tokens.verify_session(nil)
+    assert :ok = Refmd.Accounts.Tokens.revoke(nil)
+  end
 end

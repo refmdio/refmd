@@ -37,4 +37,9 @@ defmodule RefmdWeb.SocketAuthTest do
     assert ws_opts[:max_frame_size] == 16 * 1024 * 1024
     assert ws_opts[:max_fragmented_message_size] == 16 * 1024 * 1024
   end
+
+  test "SocketToken.verify rejects malformed and nil tokens" do
+    assert :error = RefmdWeb.SocketToken.verify("not-a-valid-token")
+    assert :error = RefmdWeb.SocketToken.verify(nil)
+  end
 end

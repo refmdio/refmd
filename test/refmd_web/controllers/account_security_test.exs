@@ -227,4 +227,109 @@ defmodule RefmdWeb.AccountSecurityTest do
     assert get_session(authed_conn, :return_to) == "/settings/account"
     assert get_session(authed_conn, :linking_user_id) == user.id
   end
+
+  test "returns 400/404/422 for invalid or missing identity, passkey, email, and session operations" do
+    user = Refmd.AccountsFixtures.user_fixture()
+    missing_uuid = Ecto.UUID.generate()
+
+    authed = fn ->
+      build_conn()
+      |> sign_in_conn(user)
+      |> put_req_header("sec-fetch-site", "same-origin")
+      |> put_req_header("accept", "application/json")
+    end
+
+    assert authed.() |> delete("/api/account/identities/invalid!") |> json_response(400)
+    assert authed.() |> delete("/api/account/identities/github") |> json_response(404)
+
+    assert authed.()
+           |> patch("/api/account/passkeys/#{missing_uuid}", %{"label" => "Key"})
+           |> json_response(404)
+
+    assert authed.() |> delete("/api/account/passkeys/#{missing_uuid}") |> json_response(404)
+
+    assert authed.()
+           |> post("/api/account/email/request", %{"email" => ""})
+           |> json_response(422)
+
+    assert authed.()
+           |> post("/api/account/email/confirm", %{
+             "email" => "new@example.com",
+             "code" => "000000"
+           })
+           |> json_response(422)
+
+    assert authed.() |> delete("/api/account/sessions/invalid/123") |> json_response(400)
+    assert authed.() |> delete("/api/account/sessions/browser/missing-jti") |> json_response(404)
+
+    assert authed.()
+           |> delete("/api/account/sessions/oauth/#{missing_uuid}")
+           |> json_response(404)
+  end
+
+  test "handles identity unlink 204/422, duplicate email change 409, and invalid password 422" do
+    alias Refmd.Accounts.UserIdentity
+
+    prev_accounts = Application.get_env(:refmd, Refmd.Accounts)
+    prev_github = Application.get_env(:refmd, :github)
+
+    on_exit(fn ->
+      Application.put_env(:refmd, Refmd.Accounts, prev_accounts)
+
+      if prev_github,
+        do: Application.put_env(:refmd, :github, prev_github),
+        else: Application.delete_env(:refmd, :github)
+    end)
+
+    user = Refmd.AccountsFixtures.user_fixture() |> with_password()
+    other = Refmd.AccountsFixtures.user_fixture()
+
+    Refmd.Repo.insert!(%UserIdentity{
+      user_id: user.id,
+      strategy: "github",
+      uid: "gh-unlink-1"
+    })
+
+    Application.put_env(:refmd, :github,
+      client_id: "cid",
+      client_secret: "csecret",
+      redirect_uri: "http://localhost:4000/auth/user/github/callback"
+    )
+
+    Application.put_env(:refmd, Refmd.Accounts, login_methods: [:password, :github])
+
+    authed = fn ->
+      build_conn()
+      |> sign_in_conn(user)
+      |> put_req_header("sec-fetch-site", "same-origin")
+      |> put_req_header("accept", "application/json")
+    end
+
+    # Invalid password change -> 422
+    assert authed.()
+           |> post("/api/account/password", %{
+             "current_password" => "wrong-password",
+             "password" => "new-strong-password-1",
+             "password_confirmation" => "new-strong-password-1"
+           })
+           |> json_response(422)
+
+    # Email change to already-taken email -> 409
+    assert authed.()
+           |> post("/api/account/email/request", %{"email" => to_string(other.email)})
+           |> json_response(409)
+
+    # Unlink github succeeds when password is still enabled -> 204
+    assert authed.() |> delete("/api/account/identities/github") |> response(204)
+
+    # Re-insert github and disable password -> unlinking last method returns 422
+    Refmd.Repo.insert!(%UserIdentity{
+      user_id: user.id,
+      strategy: "github",
+      uid: "gh-unlink-2"
+    })
+
+    Application.put_env(:refmd, Refmd.Accounts, login_methods: [:github])
+    assert authed.() |> delete("/api/account/identities/github") |> json_response(422)
+  end
 end
