@@ -603,7 +603,10 @@ mod tests {
     #[case::below_limit(refmd_model::THEME_MAX_TEXT - 1, true)]
     #[case::at_limit(refmd_model::THEME_MAX_TEXT, true)]
     #[case::above_limit(refmd_model::THEME_MAX_TEXT + 1, false)]
-    fn stylesheet_text_size_bva(#[case] css_len: usize, #[case] should_succeed: bool) {
+    fn parse_enforces_max_stylesheet_text_bytes(
+        #[case] css_len: usize,
+        #[case] should_succeed: bool,
+    ) {
         // Fill with valid ASCII whitespace/comment-safe spaces so CSS is valid UTF-8.
         let css = vec![b' '; css_len];
         let bytes = archive(&[
@@ -622,7 +625,10 @@ mod tests {
     #[case::below_package_limit(refmd_model::THEME_MAX_PACKAGE - 1, false)]
     #[case::at_package_limit(refmd_model::THEME_MAX_PACKAGE, false)]
     #[case::above_package_limit(refmd_model::THEME_MAX_PACKAGE + 1, true)]
-    fn package_size_bva(#[case] len: usize, #[case] is_too_large: bool) {
+    fn parse_rejects_archives_exceeding_max_package_bytes(
+        #[case] len: usize,
+        #[case] is_too_large: bool,
+    ) {
         let bytes = vec![0u8; len];
         let err = parse(&bytes).unwrap_err();
         if is_too_large {

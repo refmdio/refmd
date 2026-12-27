@@ -585,7 +585,10 @@ fn var_substitution_rejects_cycles(
 #[case::depth_15_below_limit(15, true)]
 #[case::depth_16_at_limit(16, true)]
 #[case::depth_17_above_limit(17, false)]
-fn var_substitution_depth_bva(#[case] chain_len: usize, #[case] should_resolve: bool) {
+fn var_substitution_stops_above_max_nesting_depth(
+    #[case] chain_len: usize,
+    #[case] should_resolve: bool,
+) {
     let mut vars = HashMap::new();
     for i in 0..chain_len {
         let next = if i + 1 == chain_len {

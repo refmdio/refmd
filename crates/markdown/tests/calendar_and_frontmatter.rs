@@ -31,7 +31,10 @@ use rstest::rstest;
 #[case::year_9999_valid("9999-12-31", true)]
 #[case::short_month("2026-4-30", false)]
 #[case::trailing_chars("2026-04-30 ", false)]
-fn calendar_date_bva(#[case] input: &str, #[case] expected: bool) {
+fn is_date_validates_iso8601_calendar_ranges_and_leap_years(
+    #[case] input: &str,
+    #[case] expected: bool,
+) {
     assert_eq!(is_date(input), expected, "input={input:?}");
 }
 
@@ -45,7 +48,10 @@ fn calendar_date_bva(#[case] input: &str, #[case] expected: bool) {
 #[case::leap_year_datetime_valid("2000-02-29T12:30:45", true)]
 #[case::non_leap_datetime_invalid("1900-02-29T12:30:45", false)]
 #[case::space_separator_invalid("2026-04-30 12:00", false)]
-fn calendar_datetime_bva(#[case] input: &str, #[case] expected: bool) {
+fn is_datetime_validates_iso8601_time_components_and_separator(
+    #[case] input: &str,
+    #[case] expected: bool,
+) {
     assert_eq!(is_datetime(input), expected, "input={input:?}");
 }
 
@@ -76,7 +82,7 @@ fn calendar_datetime_bva(#[case] input: &str, #[case] expected: bool) {
     "\n---\ntitle: HR\n---\nBody"
 )]
 #[case::body_horizontal_rule_preserved("Intro\n\n---\n\nOutro\n", None, "Intro\n\n---\n\nOutro\n")]
-fn frontmatter_fence_bva(
+fn front_matter_split_and_mask_preserve_offsets_across_fence_forms(
     #[case] input: &str,
     #[case] expected_front: Option<&str>,
     #[case] expected_body: &str,

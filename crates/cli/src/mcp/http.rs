@@ -1240,7 +1240,10 @@ mod tests {
     #[case::header_cap_minus_1(MAX_HEADER_BYTES - 1, Ok(()))]
     #[case::header_cap_exact(MAX_HEADER_BYTES, Ok(()))]
     #[case::header_cap_plus_1(MAX_HEADER_BYTES + 1, Err(431))]
-    fn http_header_size_cap_bva(#[case] total_bytes: usize, #[case] expected: Result<(), u16>) {
+    fn read_http_request_rejects_headers_exceeding_max_bytes(
+        #[case] total_bytes: usize,
+        #[case] expected: Result<(), u16>,
+    ) {
         let prefix = "GET /mcp HTTP/1.1\r\nX-Pad: ";
         let suffix = "\r\n\r\n";
         let pad_len = total_bytes - prefix.len() - suffix.len();
@@ -1283,7 +1286,10 @@ mod tests {
         "POST /mcp HTTP/1.1\r\nContent-Length: 10\r\n\r\nshort".to_owned(),
         400
     )]
-    fn http_request_framing_and_smuggling_bva(#[case] raw: String, #[case] expected_status: u16) {
+    fn read_http_request_rejects_malformed_content_length_and_smuggling(
+        #[case] raw: String,
+        #[case] expected_status: u16,
+    ) {
         let mut cursor = std::io::Cursor::new(raw.as_bytes());
         let err = read_http_request_from(&mut cursor)
             .err()
@@ -1292,7 +1298,7 @@ mod tests {
     }
 
     #[test]
-    fn http_session_table_capacity_64_eviction_and_idle_ttl_bva() {
+    fn http_router_evicts_oldest_session_at_capacity_and_prunes_expired_sessions() {
         let mut rpc = MockRpc;
         let resolved = ResolvedConfig {
             local_addr: "127.0.0.1:8787".parse().unwrap(),
@@ -1361,7 +1367,10 @@ mod tests {
     #[case::dns_rebinding_prefix_rejected("http://127.0.0.1.evil.example:8787", false)]
     #[case::userinfo_spoof_rejected("http://localhost@evil.example:8787", false)]
     #[case::null_origin_rejected("null", false)]
-    fn http_origin_dns_rebinding_bva(#[case] origin: &str, #[case] allowed: bool) {
+    fn http_router_blocks_non_loopback_and_dns_rebinding_origins(
+        #[case] origin: &str,
+        #[case] allowed: bool,
+    ) {
         let mut rpc = MockRpc;
         let mut allowed_origins = BTreeSet::new();
         allowed_origins.insert("http://127.0.0.1:8787".into());

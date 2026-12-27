@@ -113,7 +113,10 @@ fn hot_doc_cache_cap_4_vs_5_evicts_lru_and_invalidates_on_delete_and_mutation() 
 #[case::chunk_minus_1(CHUNK_SIZE - 1, 1)]
 #[case::exact_chunk(CHUNK_SIZE, 1)]
 #[case::chunk_plus_1(CHUNK_SIZE + 1, 2)]
-fn attachment_chunk_size_bva(#[case] len: usize, #[case] expected_chunks: usize) {
+fn add_attachment_splits_payload_at_chunk_size_boundaries(
+    #[case] len: usize,
+    #[case] expected_chunks: usize,
+) {
     let mut server = LocalServer::default();
     let (mut alice, _) = person(&mut server);
     let workspace = alice.create_workspace("Files", 2).unwrap();
@@ -196,7 +199,7 @@ fn synced_theme_package_size_cap_exact_vs_plus_one() {
 #[case::special_percent("%", &["Percent 100% Note"])]
 #[case::special_underscore("_", &["Snake_Case Note"])]
 #[case::special_double_quote("\"", &[])]
-fn fts5_trigram_and_short_query_fallback_bva(
+fn search_handles_trigram_and_short_queries_across_scripts_and_wildcards(
     #[case] query: &str,
     #[case] expected_titles: &[&str],
 ) {
@@ -256,7 +259,7 @@ fn fts5_trigram_and_short_query_fallback_bva(
 #[case::mid_range(30, true)]
 #[case::exact_max(90, true)]
 #[case::above_max(91, false)]
-fn day_bounds_bva(#[case] days: u32, #[case] expected: bool) {
+fn day_bounds_contains_enforces_inclusive_min_and_max(#[case] days: u32, #[case] expected: bool) {
     let bounds = DayBounds {
         min: 7,
         max: 90,
@@ -282,7 +285,7 @@ fn day_bounds_bva(#[case] days: u32, #[case] expected: bool) {
 #[case::zero_workspaces(0)]
 #[case::one_workspace(1)]
 #[case::three_workspaces(3)]
-fn restricted_device_workspace_scope_bva(#[case] allowed_count: usize) {
+fn restricted_device_sees_only_workspaces_in_enrolled_scope(#[case] allowed_count: usize) {
     let mut server = LocalServer::default();
     let (mut owner, _) = person(&mut server);
 

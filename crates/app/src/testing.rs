@@ -30,18 +30,6 @@ use crate::shared::plugins::manager::PluginStore;
 use crate::shared::plugins::{Host, Insertion, Opened, PluginHost, PluginInfo, PluginReply};
 use crate::shared::workbench::{Hooks, Workbench};
 
-/// Returns an immediately resolved [`Reply::Ok`].
-#[allow(dead_code)]
-pub fn ok<T: 'static>(value: T) -> Reply<T> {
-    Box::pin(futures::future::ready(Ok(value)))
-}
-
-/// Returns an immediately resolved [`Reply::Err`].
-#[allow(dead_code)]
-pub fn err<T: 'static>(message: impl Into<String>) -> Reply<T> {
-    Box::pin(futures::future::ready(Err(message.into())))
-}
-
 /// A future that yields `Poll::Pending` once before resolving, simulating
 /// asynchronous worker/IPC replies in single-threaded headless tests.
 pub struct YieldOnce(bool);
@@ -100,7 +88,6 @@ pub fn document_item(resource: ItemId, title: impl Into<String>) -> DocumentItem
 }
 
 /// Event and presence channel senders paired with a [`TestBackend`].
-#[allow(dead_code)]
 pub struct BackendSenders {
     pub events: UnboundedSender<BackendEvent>,
     pub presence: UnboundedSender<PresenceUpdate>,
@@ -150,7 +137,6 @@ pub struct TestBackend {
     on_rename: RefCell<Option<RenameHook>>,
 }
 
-#[allow(dead_code)]
 impl TestBackend {
     pub fn new() -> Rc<Self> {
         Rc::new(Self {
@@ -629,7 +615,6 @@ pub(crate) use delegate_backend;
 
 /// A recorded call to [`PluginHost::request`].
 #[derive(Clone, Debug)]
-#[allow(dead_code)]
 pub struct RecordedPluginRequest {
     pub plugin: String,
     pub method: String,
@@ -663,7 +648,6 @@ pub struct TestPluginHost {
     pub openings: RefCell<Vec<Opened>>,
 }
 
-#[allow(dead_code)]
 impl TestPluginHost {
     /// Creates an empty [`TestPluginHost`] with no installed plugins that
     /// returns an error on any request.
@@ -875,7 +859,6 @@ impl PluginHost for TestPluginHost {
 
 /// No-op [`PluginStore`] adapter for tests that do not exercise persistence.
 #[derive(Default)]
-#[allow(dead_code)]
 pub struct NoopPluginStore;
 
 impl PluginStore for NoopPluginStore {
@@ -900,7 +883,6 @@ pub struct TestNvimRuntime {
     wakers: RefCell<Vec<UnboundedSender<()>>>,
 }
 
-#[allow(dead_code)]
 impl TestNvimRuntime {
     /// Creates an in-memory mock [`NvimRuntime`] seeded with [`NvimEvent::Ready`].
     pub fn mock() -> Rc<Self> {

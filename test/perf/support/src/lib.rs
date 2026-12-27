@@ -430,7 +430,8 @@ pub fn build_scalar_record(spec: &MetricSpec<'_>, unit: &str, value: f64) -> Val
 }
 
 /// Applies a deterministic byte-level mutation (bit flip, truncation, append,
-/// slice deletion, or overwrite) to `seed` for structure-aware property/fuzz testing.
+/// slice deletion, window overwrite, or length-prefix corruption) to `seed`
+/// for structure-aware property/fuzz testing.
 pub fn mutate_bytes(seed: &[u8], op: u8, pos: usize, extra: &[u8]) -> Vec<u8> {
     let mut out = seed.to_vec();
     if out.is_empty() {
@@ -438,7 +439,7 @@ pub fn mutate_bytes(seed: &[u8], op: u8, pos: usize, extra: &[u8]) -> Vec<u8> {
         return out;
     }
     let idx = pos % out.len();
-    match op % 5 {
+    match op % 6 {
         0 => out[idx] ^= 1u8 << ((op >> 3) & 7),
         1 => out.truncate(idx),
         2 => out.extend_from_slice(if extra.is_empty() { &[0x42] } else { extra }),
@@ -446,13 +447,29 @@ pub fn mutate_bytes(seed: &[u8], op: u8, pos: usize, extra: &[u8]) -> Vec<u8> {
             let end = (idx + 1 + (extra.len() % 16)).min(out.len());
             out.drain(idx..end);
         }
-        _ => {
+        4 => {
             for (i, &b) in extra.iter().enumerate() {
                 if idx + i < out.len() {
                     out[idx + i] = b;
                 }
             }
         }
+        _ => {
+            let pattern: &[u8] = match (op >> 3) % 4 {
+                0 => &[0xff, 0xff],
+                1 => &[0x00, 0x00, 0x00, 0x00],
+                2 => &[0x7f, 0xff, 0xff, 0xff],
+                _ => &[0xff, 0xff, 0xff, 0xff],
+            };
+            for (i, &b) in pattern.iter().enumerate() {
+                if idx + i < out.len() {
+                    out[idx + i] = b;
+                }
+            }
+        }
+    }
+    if out == seed {
+        out[idx] ^= 0x01;
     }
     out
 }

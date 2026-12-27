@@ -1117,7 +1117,7 @@ Hidden paragraph inside folded section.
 #[case::single_line_lf("hello\n", 6, 2)]
 #[case::single_line_crlf("hello\r\n", 7, 2)]
 #[case::multibyte_cjk_emoji("日本語\n🚀テスト", "日本語\n".len(), 2)]
-fn document_line_boundaries_bva(
+fn line_number_at_tracks_newline_and_multibyte_offsets(
     #[case] doc: &str,
     #[case] byte_offset: usize,
     #[case] expected_line: usize,
@@ -1170,11 +1170,18 @@ fn multibyte_source_display_mapping_roundtrips_on_boundaries(
 }
 
 #[rstest::rstest]
-#[case::viewport_minus_one(20, 19)]
-#[case::viewport_exact(20, 20)]
-#[case::viewport_plus_one(20, 21)]
-fn viewport_line_count_bva(#[case] viewport_lines: usize, #[case] doc_lines: usize) {
-    use super::helpers::unit_start_lines;
+#[case::single_line(1, 1, "1", "1", "1")]
+#[case::nineteen_lines(19, 10, "9", "10", "9")]
+#[case::twenty_lines(20, 20, "19", "20", "20")]
+#[case::twenty_one_lines(21, 1, "1", "1", "20")]
+fn source_units_assign_contiguous_start_lines_and_relative_gutter_labels(
+    #[case] doc_lines: usize,
+    #[case] active_line: usize,
+    #[case] expected_first_label: &str,
+    #[case] expected_active_label: &str,
+    #[case] expected_last_label: &str,
+) {
+    use super::helpers::{relative_line_number_label, unit_char_ranges, unit_start_lines};
     use crate::shared::rendered_markdown::split_source_units;
 
     let doc = (1..=doc_lines)
@@ -1184,8 +1191,25 @@ fn viewport_line_count_bva(#[case] viewport_lines: usize, #[case] doc_lines: usi
     let units = split_source_units(&doc);
     assert_eq!(units.len(), doc_lines);
     let starts = unit_start_lines(&doc, &units);
-    assert_eq!(starts.first().copied(), Some(1));
-    assert_eq!(starts.last().copied(), Some(doc_lines));
-    let visible = units.len().min(viewport_lines);
-    assert!(visible <= doc_lines);
+    assert_eq!(starts, (1..=doc_lines).collect::<Vec<_>>());
+
+    let char_ranges = unit_char_ranges(&doc, &units);
+    assert_eq!(char_ranges.len(), doc_lines);
+    assert_eq!(
+        char_ranges.last().map(|(_, end)| *end),
+        Some(doc.chars().count())
+    );
+
+    assert_eq!(
+        relative_line_number_label(1, active_line),
+        expected_first_label
+    );
+    assert_eq!(
+        relative_line_number_label(active_line, active_line),
+        expected_active_label
+    );
+    assert_eq!(
+        relative_line_number_label(doc_lines, active_line),
+        expected_last_label
+    );
 }

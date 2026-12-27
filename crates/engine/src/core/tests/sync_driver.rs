@@ -70,27 +70,9 @@ impl FakeHost {
     }
 }
 
-#[derive(Debug)]
-enum FakeError {
-    #[allow(dead_code)]
-    Engine(Error),
-}
-
-impl From<Error> for FakeError {
-    fn from(e: Error) -> Self {
-        Self::Engine(e)
-    }
-}
-
-impl From<rusqlite::Error> for FakeError {
-    fn from(e: rusqlite::Error) -> Self {
-        Self::Engine(Error::from(e))
-    }
-}
-
 impl SyncHost for FakeHost {
     type Channel = Scope;
-    type Error = FakeError;
+    type Error = Error;
 
     fn account(&self) -> Id {
         self.account
@@ -109,7 +91,7 @@ impl SyncHost for FakeHost {
         body: impl FnOnce(&mut Engine) -> Result<R, Error>,
     ) -> Result<R, Self::Error> {
         let mut guard = self.engine.lock().unwrap();
-        body(&mut guard).map_err(FakeError::Engine)
+        body(&mut guard)
     }
 
     fn pending_fetches(&self) -> Result<Vec<(Id, Id)>, Self::Error> {

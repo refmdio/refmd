@@ -57,7 +57,10 @@ use rstest::rstest;
 #[case::non_ascii_rejected("ab\u{00e9}", false)]
 #[case::reserved_admin("admin", false)]
 #[case::reserved_server("server", false)]
-fn handle_localpart_bva(#[case] input: &str, #[case] expected: bool) {
+fn handle_localpart_enforces_length_charset_and_reserved_names(
+    #[case] input: &str,
+    #[case] expected: bool,
+) {
     assert_eq!(
         is_valid_handle_localpart(input),
         expected,
@@ -83,7 +86,10 @@ fn handle_localpart_bva(#[case] input: &str, #[case] expected: bool) {
 #[case::ipv6_literal("[::1]", false)]
 #[case::all_numeric_tld("example.123", false)]
 #[case::uppercase_rejected("Example.com", false)]
-fn server_host_bva(#[case] host: &str, #[case] expected: bool) {
+fn server_host_enforces_dns_label_limits_and_rejects_ip_literals(
+    #[case] host: &str,
+    #[case] expected: bool,
+) {
     assert_eq!(
         is_valid_server_host_bytes(host.as_bytes()),
         expected,
@@ -105,7 +111,7 @@ fn server_host_bva(#[case] host: &str, #[case] expected: bool) {
 #[case::port_65536_overflow("65536", false)]
 #[case::port_leading_zero("0443", false)]
 #[case::port_non_digit("84a8", false)]
-fn server_port_bva(#[case] port: &str, #[case] expected: bool) {
+fn server_port_allows_only_443_and_unprivileged_ports(#[case] port: &str, #[case] expected: bool) {
     assert_eq!(
         is_valid_server_port_bytes(port.as_bytes()),
         expected,
@@ -124,7 +130,10 @@ fn server_port_bva(#[case] port: &str, #[case] expected: bool) {
 #[case::ip_host("@alice:127.0.0.1", None)]
 #[case::port_80_rejected("@alice:example.com:80", None)]
 #[case::port_65536_rejected("@alice:example.com:65536", None)]
-fn federated_handle_parse_bva(#[case] raw: &str, #[case] expected: Option<&str>) {
+fn federated_handle_parse_normalizes_case_and_rejects_invalid_parts(
+    #[case] raw: &str,
+    #[case] expected: Option<&str>,
+) {
     let parsed = FederatedHandle::parse(raw).map(|h| h.to_canonical());
     assert_eq!(parsed.as_deref(), expected);
 }
@@ -141,7 +150,7 @@ fn federated_handle_parse_bva(#[case] raw: &str, #[case] expected: Option<&str>)
 #[case::u16_max(65535, 2)]
 #[case::u16_max_plus_1(65536, 4)]
 #[case::u32_max(u32::MAX as u64, 4)]
-fn wire_prefix_size_bva(#[case] ceiling: u64, #[case] expected_bytes: usize) {
+fn wire_prefix_size_scales_with_ceiling_width(#[case] ceiling: u64, #[case] expected_bytes: usize) {
     assert_eq!(prefix_size(ceiling), expected_bytes);
 }
 
@@ -206,7 +215,10 @@ fn wire_truncation_trailing_bytes_and_invalid_presence() {
 #[case::all_valid_bits(0x7fff, Ok(15))]
 #[case::reserved_high_bit_only(0x8000, Err(Error::InvalidValue))]
 #[case::all_bits_including_reserved(0xffff, Err(Error::InvalidValue))]
-fn permission_bitmask_bva(#[case] bits: u16, #[case] expected_count: Result<usize, Error>) {
+fn permissions_from_bits_rejects_reserved_high_bit(
+    #[case] bits: u16,
+    #[case] expected_count: Result<usize, Error>,
+) {
     let parsed = Permissions::from_bits(bits);
     match expected_count {
         Ok(count) => {
@@ -278,7 +290,7 @@ fn permission_exhaustive_non_wildcard_match_and_bit_uniqueness() {
 #[case::rollover_from_u32_max_minus_one(Some((u32::MAX - 1, SENDER_COUNTER_LIMIT)), 1, Ok((u32::MAX, 1)))]
 #[case::exact_fit_in_u32_max_generation(Some((u32::MAX, SENDER_COUNTER_LIMIT - 1)), 1, Ok((u32::MAX, SENDER_COUNTER_LIMIT)))]
 #[case::overflow_at_u32_max_refused(Some((u32::MAX, SENDER_COUNTER_LIMIT)), 1, Err(Error::InvalidValue))]
-fn reserve_counter_batch_bva(
+fn reserve_counter_batch_rolls_over_generation_and_refuses_overflow(
     #[case] current: Option<(u32, u32)>,
     #[case] count: u32,
     #[case] expected: Result<(u32, u32), Error>,

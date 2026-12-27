@@ -13,7 +13,7 @@ use rstest::rstest;
 // ============================================================================
 
 #[cfg(feature = "zip")]
-mod zip_bva {
+mod zip_archive {
     use refmd_model::zip::{ZipError, entries_up_to, is_unsafe_path, read, write_entries};
     use rstest::rstest;
 
@@ -69,7 +69,7 @@ mod zip_bva {
     #[case::windows_backslash("notes\\doc.md", true)]
     #[case::safe_nested("notes/2026/plan.md", false)]
     #[case::safe_dot_in_name("notes/v1..2.md", false)]
-    fn zip_unsafe_path_bva(#[case] path: &str, #[case] unsafe_expected: bool) {
+    fn zip_rejects_unsafe_archive_entry_paths(#[case] path: &str, #[case] unsafe_expected: bool) {
         assert_eq!(is_unsafe_path(path), unsafe_expected);
         let archive = write_entries(&[(path, b"body", false)]).unwrap();
         let res = entries_up_to(&archive, 8);
@@ -118,7 +118,10 @@ mod zip_bva {
 #[case::traversal_rejected("fonts/../evil.ttf", None)]
 #[case::name_len_128_valid(&format!("fonts/{}.ttf", "a".repeat(124)), Some(ThemeEntryPlace::Font(format!("{}.ttf", "a".repeat(124)))))]
 #[case::name_len_129_rejected(&format!("fonts/{}.ttf", "a".repeat(125)), None)]
-fn theme_entry_classification_bva(#[case] path: &str, #[case] expected: Option<ThemeEntryPlace>) {
+fn classify_theme_entry_validates_paths_extensions_and_name_length(
+    #[case] path: &str,
+    #[case] expected: Option<ThemeEntryPlace>,
+) {
     assert_eq!(classify_theme_entry(path), expected);
 }
 
@@ -129,7 +132,10 @@ fn theme_entry_classification_bva(#[case] path: &str, #[case] expected: Option<T
 #[case::ttc_collection(b"ttcf\x00", true)]
 #[case::too_short_3_bytes(b"OTT", false)]
 #[case::png_magic(&[0x89, b'P', b'N', b'G'], false)]
-fn theme_font_signature_bva(#[case] data: &[u8], #[case] expected: bool) {
+fn theme_font_signature_accepts_only_opentype_and_truetype_headers(
+    #[case] data: &[u8],
+    #[case] expected: bool,
+) {
     assert_eq!(is_theme_font_signature(data), expected);
 }
 
@@ -140,7 +146,10 @@ fn theme_font_signature_bva(#[case] data: &[u8], #[case] expected: bool) {
 #[case::over_256_bytes(&format!("{}.{}", "a".repeat(128), "b".repeat(127)), false)]
 #[case::uppercase_rejected("io.RefMD", false)]
 #[case::empty_segment("io..refmd", false)]
-fn theme_id_bva(#[case] id: &str, #[case] expected: bool) {
+fn theme_id_requires_reverse_dns_labels_within_length_limit(
+    #[case] id: &str,
+    #[case] expected: bool,
+) {
     assert_eq!(is_valid_theme_id(id), expected);
 }
 
@@ -165,7 +174,10 @@ fn id_encoding_round_trip_and_length_boundaries() {
 #[case::leap_2000_feb_29(11016, (2000, 2, 29))]
 #[case::non_leap_1900_mar_1(-25508, (1900, 3, 1))]
 #[case::leap_2024_feb_29(19782, (2024, 2, 29))]
-fn civil_from_days_bva(#[case] days: i64, #[case] expected: (i64, u32, u32)) {
+fn civil_from_days_handles_epoch_and_leap_year_boundaries(
+    #[case] days: i64,
+    #[case] expected: (i64, u32, u32),
+) {
     assert_eq!(civil_from_days(days), expected);
 }
 
@@ -173,6 +185,9 @@ fn civil_from_days_bva(#[case] days: i64, #[case] expected: (i64, u32, u32)) {
 #[case::valid_handle("@alice:example.com", true)]
 #[case::short_localpart("@ab:example.com", false)]
 #[case::missing_at("alice:example.com", false)]
-fn model_federated_handle_bva(#[case] handle: &str, #[case] expected: bool) {
+fn is_federated_handle_validates_prefix_and_localpart_length(
+    #[case] handle: &str,
+    #[case] expected: bool,
+) {
     assert_eq!(is_federated_handle(handle), expected);
 }

@@ -489,7 +489,7 @@ impl V2Fixture {
 #[case::past_window_by_1ms_expired(ServerOperation::Trash, Hash::ZERO, -(SERVER_REQUEST_WINDOW as i64) - 1, Err(AcceptError::Expired))]
 #[case::exact_future_window_edge_ok(ServerOperation::Trash, Hash::ZERO, SERVER_REQUEST_WINDOW as i64, Ok(()))]
 #[case::future_window_by_1ms_expired(ServerOperation::Trash, Hash::ZERO, (SERVER_REQUEST_WINDOW as i64) + 1, Err(AcceptError::Expired))]
-fn v2_accept_server_request_bva(
+fn v2_accept_server_request_enforces_content_hash_and_replay_window(
     #[case] op: ServerOperation,
     #[case] content: Hash,
     #[case] delta_ms: i64,
@@ -657,7 +657,10 @@ fn v2_accept_server_request_authorization_and_state_transitions() {
 #[case::over_clock_skew_future((INVITATION_CLOCK_SKEW as i64) + 1, Err(AcceptError::Expired))]
 #[case::exact_lifetime_past(-(INVITATION_LIFETIME as i64), Ok(()))]
 #[case::over_lifetime_past(-(INVITATION_LIFETIME as i64) - 1, Err(AcceptError::Expired))]
-fn v2_accept_invitation_time_bva(#[case] delta_ms: i64, #[case] expected: Result<(), AcceptError>) {
+fn v2_accept_invitation_enforces_clock_skew_and_lifetime_bounds(
+    #[case] delta_ms: i64,
+    #[case] expected: Result<(), AcceptError>,
+) {
     let fx = V2Fixture::new();
     let now: Timestamp = INVITATION_LIFETIME + 10_000;
     let created = (now as i64 + delta_ms) as Timestamp;
@@ -798,7 +801,7 @@ fn v2_accept_invitation_authorization_and_role_bounds() {
 #[case::min_valid_1ms_future(1, Ok(()))]
 #[case::max_valid_exact_lifetime(INVITATION_LIFETIME, Ok(()))]
 #[case::over_lifetime_by_1ms(INVITATION_LIFETIME + 1, Err(AcceptError::Expired))]
-fn verify_federated_invite_expiry_bva(
+fn verify_federated_invite_enforces_ttl_and_max_lifetime(
     #[case] ttl_ms: u64,
     #[case] expected: Result<(), AcceptError>,
 ) {

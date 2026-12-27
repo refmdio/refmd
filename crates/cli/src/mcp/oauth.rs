@@ -1212,7 +1212,7 @@ mod tests {
     }
 
     #[test]
-    fn oauth_max_clients_and_max_tokens_table_eviction_bva() {
+    fn oauth_evicts_oldest_client_and_token_when_tables_reach_capacity() {
         let mut oauth = OAuthServer::new(
             "https://mcp.example".into(),
             "secret".into(),

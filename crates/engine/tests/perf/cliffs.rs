@@ -109,7 +109,7 @@ fn hot_doc_cache_cap_cliff() {
 #[ignore = "a measurement; run with --ignored --release"]
 fn compact_updates_cliff() {
     let dir = tempfile::tempdir().unwrap();
-    let db_path = dir.path().join("compact_bva.db");
+    let db_path = dir.path().join("compact.db");
     let mut server = LocalServer::default();
     let (mut alice, _, key) = person(&mut server, &db_path);
     let ws = alice.create_workspace("CompactBVA", now()).unwrap();
@@ -220,7 +220,7 @@ fn compact_updates_cliff() {
 #[ignore = "a measurement; run with --ignored --release"]
 fn search_index_byte_budget_cliff() {
     let dir = tempfile::tempdir().unwrap();
-    let db_path = dir.path().join("search_budget_bva.db");
+    let db_path = dir.path().join("search_budget.db");
     let mut server = LocalServer::default();
     let (mut alice, _, _) = person(&mut server, &db_path);
     let ws = alice.create_workspace("SearchBudgetBVA", now()).unwrap();
