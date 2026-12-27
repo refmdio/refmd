@@ -10,7 +10,7 @@
 
 #![cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
 
-mod bva;
+mod cliffs;
 mod common;
 mod hotpaths;
 mod scale;

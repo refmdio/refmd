@@ -14,7 +14,7 @@ use refmd_perf_support::mutate_bytes;
 use serde_json::{Value, json};
 
 #[test]
-fn bva_openssh_key_and_tls_record_boundaries() {
+fn openssh_key_and_tls_record_parsers_enforce_framing_boundaries() {
     let pair = SshKeyPair::generate(SshKeyKind::Ed25519, "bva@refmd").expect("ed25519 key");
     let pem = pair.to_openssh_private_key().expect("serialize key");
     assert!(SshKeyPair::parse_openssh_private_key(&pem).is_ok());
@@ -40,7 +40,7 @@ proptest! {
 
     // EC2: Mutated valid OpenSSH PEM key & host-key signatures.
     #[test]
-    fn ec2_mutated_openssh_key_never_panics(
+    fn openssh_key_parser_never_panics_on_mutated_keys(
         op in any::<u8>(),
         pos in any::<usize>(),
         extra in prop::collection::vec(any::<u8>(), 0..16),
@@ -61,7 +61,7 @@ proptest! {
 
     // EC4: Multi-line OpenSSH PEM & arbitrary bytes.
     #[test]
-    fn ec4_openssh_private_key_parser_multiline_never_panics(
+    fn openssh_private_key_parser_never_panics_on_multiline_text(
         raw in "(?s).{0,512}",
         inner in "[A-Za-z0-9+/=\r\n]{0,256}",
     ) {
@@ -73,7 +73,7 @@ proptest! {
     }
 
     #[test]
-    fn ec4_host_key_signature_and_transport_never_panic(
+    fn host_key_signature_and_transport_parsers_never_panic(
         data in prop::collection::vec(any::<u8>(), 0..256),
         use_p384 in any::<bool>(),
         key_tail in prop::collection::vec(any::<u8>(), 0..160),
@@ -107,7 +107,7 @@ proptest! {
     }
 
     #[test]
-    fn ec4_format_git_exec_command_rejects_shell_injection_multiline(
+    fn format_git_exec_command_rejects_multiline_shell_injection(
         service_name in "(?s).{0,32}",
         repo_path in "(?s).{0,128}",
     ) {
@@ -115,7 +115,7 @@ proptest! {
     }
 
     #[test]
-    fn ec4_rpc_parsers_never_panic_on_multiline_json(
+    fn transport_rpc_parsers_never_panic_on_multiline_json(
         raw_json in "(?s).{0,256}",
         username in "(?s).{0,32}",
         private_key in "(?s).{0,128}",

@@ -39,7 +39,7 @@ fn nested_array(depth: usize) -> Vec<u8> {
 }
 
 #[test]
-fn bva_msgpack_nesting_depth_63_64_65() {
+fn msgpack_decoder_enforces_nesting_depth_63_64_65_boundaries() {
     // Depth 63: strictly within MAX_DEPTH (64).
     let d63 = nested_array(63);
     assert!(msgpack::decode_one(&d63).unwrap().is_some());
@@ -60,7 +60,7 @@ fn bva_msgpack_nesting_depth_63_64_65() {
 }
 
 #[test]
-fn bva_msgpack_empty_1b_truncated_and_trailing() {
+fn msgpack_decoder_handles_empty_1b_truncated_and_trailing_frames() {
     // 0B
     assert_eq!(msgpack::decode_one(&[]).unwrap(), None);
     assert_eq!(msgpack::skip_one(&[]).unwrap(), None);
@@ -87,7 +87,7 @@ fn bva_msgpack_empty_1b_truncated_and_trailing() {
 }
 
 #[test]
-fn bva_vfs_tar_gz_valid_and_path_traversal() {
+fn vfs_tar_gz_unpacker_normalizes_paths_and_blocks_traversal() {
     use flate2::Compression;
     use flate2::write::GzEncoder;
 
@@ -119,7 +119,7 @@ proptest! {
 
     // EC1: Valid canonical structured Msgpack & RPC frames round-trip.
     #[test]
-    fn ec1_msgpack_and_rpc_round_trip(
+    fn msgpack_and_rpc_messages_round_trip_identically(
         val in arb_value(),
         msgid in any::<u64>(),
         method in "(?s).{0,32}",
@@ -164,7 +164,7 @@ proptest! {
 
     // EC2: Header-preserving structural mutations of valid RPC frames.
     #[test]
-    fn ec2_mutated_rpc_frames_never_panic(
+    fn rpc_frame_decoder_never_panics_on_mutated_frames(
         msgid in any::<u64>(),
         cols in 1u64..500,
         rows in 1u64..200,
@@ -179,7 +179,7 @@ proptest! {
 
     // EC4: Arbitrary adversarial bytes and multi-line Unicode.
     #[test]
-    fn ec4_arbitrary_bytes_and_vfs_paths_never_panic(
+    fn msgpack_and_vfs_parsers_never_panic_on_arbitrary_bytes(
         bytes in prop::collection::vec(any::<u8>(), 0..512),
         cap in 0usize..4096,
         head in 0usize..4096,

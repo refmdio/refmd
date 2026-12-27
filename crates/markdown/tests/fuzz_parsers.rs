@@ -95,7 +95,7 @@ fn mutate_str(seed: &str, op: u8, pos: usize) -> String {
 }
 
 #[test]
-fn bva_markdown_empty_1b_truncated_and_crlf() {
+fn markdown_parsers_handle_empty_1b_truncated_and_crlf_boundaries() {
     for sample in [
         "",
         "-",
@@ -125,7 +125,7 @@ proptest! {
 
     // EC1 + EC2: Structured multi-line documents (LF & CRLF) and mutations.
     #[test]
-    fn ec1_and_ec2_structured_multiline_markdown(
+    fn structured_multiline_markdown_preserves_parse_and_render_invariants(
         doc in arb_structured_markdown(),
         op in any::<u8>(),
         pos in any::<usize>(),
@@ -146,12 +146,12 @@ proptest! {
 
     // EC4: Arbitrary multi-line Unicode (`(?s)` matches `\n`).
     #[test]
-    fn ec4_front_matter_parsers_multiline_never_panic(doc in "(?s).{0,512}") {
+    fn front_matter_parsers_never_panic_on_arbitrary_multiline_text(doc in "(?s).{0,512}") {
         fuzz_front_matter(&doc);
     }
 
     #[test]
-    fn ec4_front_matter_edit_helpers_multiline_never_panic(
+    fn front_matter_edit_helpers_never_panic_on_arbitrary_multiline_text(
         doc in "(?s).{0,256}",
         key in "[a-zA-Z0-9_-]{1,24}",
         new_key in "[a-zA-Z0-9_-]{1,24}",
@@ -177,7 +177,7 @@ proptest! {
     }
 
     #[test]
-    fn ec4_references_outline_and_media_multiline_never_panic(
+    fn references_outline_and_media_scanners_never_panic_on_multiline_text(
         text in "(?s).{0,512}",
         offset in 0usize..512,
         tick_count in 1usize..6,
@@ -198,7 +198,7 @@ proptest! {
     })]
 
     #[test]
-    fn ec4_render_publication_multiline_omits_scripts_and_unsafe_links(
+    fn render_publication_omits_scripts_and_unsafe_links_across_multiline_inputs(
         md in "(?s).{0,512}",
         payload in "[a-zA-Z0-9_]{1,32}",
     ) {

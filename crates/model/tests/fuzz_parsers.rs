@@ -24,7 +24,7 @@ use refmd_perf_support::mutate_bytes;
 
 #[cfg(feature = "zip")]
 #[test]
-fn bva_zip_entry_cap_path_traversal_and_high_compression() {
+fn zip_reader_enforces_entry_cap_path_traversal_and_decompression_limits() {
     use refmd_model::zip::{ZipError, entries_up_to, read, write_entries};
 
     // 0B, 1B, and truncated EOCD.
@@ -89,7 +89,7 @@ proptest! {
 
     // EC1 + EC2: Valid RPC JSON/postcard envelopes round-trip & survive mutations.
     #[test]
-    fn ec1_and_ec2_rpc_envelopes_round_trip_and_mutate(
+    fn rpc_envelopes_round_trip_and_survive_byte_mutations(
         id in any::<u32>(),
         ws_id in any::<[u8; 16]>(),
         doc_id in any::<[u8; 16]>(),
@@ -132,7 +132,7 @@ proptest! {
     // EC1 + EC2: Valid stored & deflated ZIP round-trip + structural mutation.
     #[cfg(feature = "zip")]
     #[test]
-    fn ec1_and_ec2_zip_round_trip_and_mutate(
+    fn zip_archives_round_trip_and_survive_byte_mutations(
         name in "[a-zA-Z0-9_-]{1,16}(\\.[a-z]{1,4})?",
         body in prop::collection::vec(any::<u8>(), 0..256),
         deflated in any::<bool>(),
@@ -150,7 +150,7 @@ proptest! {
 
     // EC4: Arbitrary multi-line Unicode & adversarial bytes.
     #[test]
-    fn ec4_fuzzy_theme_util_and_rpc_never_panic(
+    fn fuzzy_theme_util_and_rpc_decoders_never_panic_on_arbitrary_bytes(
         raw_query in "(?s).{0,64}",
         text in "(?s).{0,128}",
         field2 in "(?s).{0,64}",

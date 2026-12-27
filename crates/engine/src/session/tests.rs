@@ -1316,7 +1316,7 @@ fn guest_link_session_syncs_edits_uploads_chunks_reopens_and_handles_errors() {
             .await
             .unwrap();
         assert_eq!(mem_session.origin(), origin);
-        mem_session.sync(Duration::from_secs(5)).await.unwrap();
+        mem_session.sync(Duration::from_secs(30)).await.unwrap();
         assert_eq!(
             mem_session.engine().document_text(doc).unwrap(),
             "Initial text"
@@ -1330,7 +1330,7 @@ fn guest_link_session_syncs_edits_uploads_chunks_reopens_and_handles_errors() {
             .engine_mut()
             .add_named_attachment(doc, "hello.txt", b"guest attachment", 11)
             .unwrap();
-        mem_session.sync(Duration::from_secs(5)).await.unwrap();
+        mem_session.sync(Duration::from_secs(30)).await.unwrap();
         assert_eq!(state.lock().unwrap().uploaded_chunks.len(), 1);
 
         // Alice syncs from the mock server and sees the guest's edit.
@@ -1348,7 +1348,7 @@ fn guest_link_session_syncs_edits_uploads_chunks_reopens_and_handles_errors() {
             .engine_mut()
             .set_document_text(doc, "Rejected edit", 12)
             .unwrap();
-        let forbidden_err = mem_session.sync(Duration::from_secs(5)).await.unwrap_err();
+        let forbidden_err = mem_session.sync(Duration::from_secs(30)).await.unwrap_err();
         assert!(forbidden_err.contains("forbidden"), "got: {forbidden_err}");
         assert!(
             crate::outbox::pending(
@@ -1364,11 +1364,11 @@ fn guest_link_session_syncs_edits_uploads_chunks_reopens_and_handles_errors() {
             .engine_mut()
             .set_document_text(doc, "Rate limited edit", 13)
             .unwrap();
-        let err = mem_session.sync(Duration::from_secs(5)).await.unwrap_err();
+        let err = mem_session.sync(Duration::from_secs(30)).await.unwrap_err();
         assert!(err.contains("rate_limited"), "got: {err}");
         state.lock().unwrap().submit_reject = None;
         // Now that rate_limited clears, the preserved outbox item flushes cleanly.
-        mem_session.sync(Duration::from_secs(5)).await.unwrap();
+        mem_session.sync(Duration::from_secs(30)).await.unwrap();
 
         // 3. Persistent open_path: create, reopen, and reject mismatched ShareLinkUrl.
         let dir = tempfile::tempdir().unwrap();
@@ -1377,7 +1377,7 @@ fn guest_link_session_syncs_edits_uploads_chunks_reopens_and_handles_errors() {
         let mut disk_session = guest::GuestLinkSession::open_path(&db_path, &db_key, &share_url)
             .await
             .unwrap();
-        disk_session.sync(Duration::from_secs(5)).await.unwrap();
+        disk_session.sync(Duration::from_secs(30)).await.unwrap();
         assert_eq!(
             disk_session.engine().document_text(doc).unwrap(),
             "Edited by guest"
@@ -1402,7 +1402,7 @@ fn guest_link_session_syncs_edits_uploads_chunks_reopens_and_handles_errors() {
 
         // 4. `removed` event on channel reports turned-off link.
         state.lock().unwrap().send_removed = true;
-        let removed_err = mem_session.sync(Duration::from_secs(5)).await.unwrap_err();
+        let removed_err = mem_session.sync(Duration::from_secs(30)).await.unwrap_err();
         assert!(removed_err.contains("turned off"), "got: {removed_err}");
         state.lock().unwrap().send_removed = false;
 

@@ -180,7 +180,7 @@ fn valid_sample_pack() -> Vec<u8> {
 }
 
 #[test]
-fn bva_pack_and_pkt_empty_1b_truncated_and_trailing() {
+fn pack_and_pkt_readers_reject_empty_1b_truncated_and_trailing_inputs() {
     let pack = valid_sample_pack();
     assert_eq!(read_pack(&pack).unwrap().len(), 3);
     assert!(read_pack(&[]).is_err());
@@ -207,7 +207,7 @@ proptest! {
 
     // EC1 + EC2: Valid PACK round-trip + header-preserving structural mutations.
     #[test]
-    fn ec1_and_ec2_pack_round_trip_and_mutate(
+    fn packfiles_round_trip_and_survive_structural_mutations(
         blob_data in prop::collection::vec(any::<u8>(), 0..256),
         op in any::<u8>(),
         pos in any::<usize>(),
@@ -224,7 +224,7 @@ proptest! {
 
     // EC3: Forged huge PACK object counts & delta target sizes never OOM.
     #[test]
-    fn ec3_pack_forged_huge_sizes_never_oom(
+    fn pack_reader_rejects_forged_huge_object_sizes_without_oom(
         forged_count in 1_000_000u32..=u32::MAX,
         forged_target in (65usize << 20)..(usize::MAX / 2),
         base in prop::collection::vec(any::<u8>(), 0..32),
@@ -247,7 +247,7 @@ proptest! {
 
     // EC4: Multi-line 3-way merge (`(?s)` so real multi-line diffs & conflicts are tested!).
     #[test]
-    fn ec4_multiline_three_way_merge_and_conflict_resolution(
+    fn multiline_three_way_merge_preserves_conflict_resolution_invariants(
         base in "(?s).{0,128}",
         local in "(?s).{0,128}",
         remote in "(?s).{0,128}",
@@ -257,7 +257,7 @@ proptest! {
 
     // EC4: Arbitrary bytes & multi-line strings across pack/delta/pkt/objects/config/paths.
     #[test]
-    fn ec4_codec_objects_config_and_paths_never_panic(
+    fn codec_objects_config_and_path_parsers_never_panic(
         bytes in prop::collection::vec(any::<u8>(), 0..512),
         base in prop::collection::vec(any::<u8>(), 0..128),
         delta in prop::collection::vec(any::<u8>(), 0..256),
@@ -296,7 +296,7 @@ proptest! {
     }
 
     #[test]
-    fn ec4_protocol_v0_and_v2_ref_and_pack_parsing_never_panic(
+    fn smart_protocol_v0_and_v2_parsers_never_panic_on_arbitrary_bytes(
         adv_body in prop::collection::vec(any::<u8>(), 0..512),
         fetch_body in prop::collection::vec(any::<u8>(), 0..512),
         branch in "[a-zA-Z0-9/_-]{1,24}",

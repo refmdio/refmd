@@ -630,7 +630,7 @@ fn reader_vector_rejects_zero_byte_element_without_looping() {
 }
 
 #[test]
-fn bva_decode_size_limits_and_empty_1b_probes() {
+fn wire_decode_enforces_size_limits_and_rejects_empty_or_1b_inputs() {
     // 0B & 1B
     assert!(decode::<Submission>(&[]).is_err());
     assert!(decode::<Submission>(&[0x00]).is_err());

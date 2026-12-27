@@ -33,10 +33,10 @@ defmodule Refmd.Perf.Suites do
       if mode == "full" do
         [
           "hotpaths::engine_hotpaths_baseline",
-          "bva::bva_hot_doc_cache_cap_cliff",
-          "bva::bva_compact_updates_cliff",
-          "bva::bva_search_index_byte_budget_cliff",
-          "bva::bva_document_equivalence_classes",
+          "cliffs::hot_doc_cache_cap_cliff",
+          "cliffs::compact_updates_cliff",
+          "cliffs::search_index_byte_budget_cliff",
+          "cliffs::document_equivalence_classes",
           "scale::search_ten_thousand_documents",
           "scale::taking_in_remote_edits",
           "scale::uncached_document_of_100_kib",
@@ -46,10 +46,10 @@ defmodule Refmd.Perf.Suites do
       else
         [
           "hotpaths::engine_hotpaths_baseline",
-          "bva::bva_hot_doc_cache_cap_cliff",
-          "bva::bva_compact_updates_cliff",
-          "bva::bva_search_index_byte_budget_cliff",
-          "bva::bva_document_equivalence_classes",
+          "cliffs::hot_doc_cache_cap_cliff",
+          "cliffs::compact_updates_cliff",
+          "cliffs::search_index_byte_budget_cliff",
+          "cliffs::document_equivalence_classes",
           "scale::workspace_of_ten_thousand_resources",
           "scale::reopen_twenty_thousand_objects"
         ]

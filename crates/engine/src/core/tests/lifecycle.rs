@@ -22,7 +22,7 @@ use crate::testing::{LocalServer, engine, enroll_device, learn, person, role};
 // ============================================================================
 
 #[test]
-fn lifecycle_account_switch_has_zero_cross_account_cache_or_db_leakage() {
+fn account_switch_has_zero_cross_account_cache_or_db_leakage() {
     let mut server = LocalServer::default();
     let (mut alice, alice_id) = person(&mut server);
     let ws_a = alice.create_workspace("Alice Secret", 2).unwrap();
@@ -55,7 +55,7 @@ fn lifecycle_account_switch_has_zero_cross_account_cache_or_db_leakage() {
 // ============================================================================
 
 #[test]
-fn lifecycle_device_enrollment_revocation_rejects_subsequent_outbox_sync() {
+fn device_enrollment_revocation_rejects_subsequent_outbox_sync() {
     let mut server = LocalServer::default();
     let mut desktop = engine();
     let created = desktop.create_account(1).unwrap();
@@ -139,7 +139,7 @@ fn lifecycle_device_enrollment_revocation_rejects_subsequent_outbox_sync() {
 // ============================================================================
 
 #[test]
-fn lifecycle_share_link_expiry_boundaries_and_explicit_revocation() {
+fn share_link_expiry_boundaries_and_explicit_revocation() {
     let mut server = LocalServer::default();
     let (mut alice, _) = person(&mut server);
     let ws = alice.create_workspace("Shared", 2).unwrap();
@@ -223,7 +223,7 @@ fn lifecycle_share_link_expiry_boundaries_and_explicit_revocation() {
 // ============================================================================
 
 #[test]
-fn lifecycle_trash_parent_restore_child_and_permanent_purge() {
+fn trash_parent_restore_child_and_permanent_purge() {
     let mut server = LocalServer::default();
     let (mut alice, _) = person(&mut server);
     let ws = alice.create_workspace("Tree", 2).unwrap();
@@ -287,7 +287,7 @@ fn lifecycle_trash_parent_restore_child_and_permanent_purge() {
 // ============================================================================
 
 #[test]
-fn lifecycle_member_removal_key_rotation_and_late_old_key_update_rejection() {
+fn member_removal_key_rotation_and_late_old_key_update_rejection() {
     let mut server = LocalServer::default();
     let (mut alice, _) = person(&mut server);
     let (mut bob, bob_id) = person(&mut server);

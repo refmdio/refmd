@@ -25,7 +25,7 @@ fn size_label(target_bytes: usize) -> &'static str {
 /// BVA cliff 1: `HOT_DOC_CACHE_CAP = 4` (working set 4 vs 5 documents of 100 KiB).
 #[test]
 #[ignore = "a measurement; run with --ignored --release"]
-fn bva_hot_doc_cache_cap_cliff() {
+fn hot_doc_cache_cap_cliff() {
     let dir = tempfile::tempdir().unwrap();
     let db_path = dir.path().join("hot_cache.db");
     let mut server = LocalServer::default();
@@ -107,7 +107,7 @@ fn bva_hot_doc_cache_cap_cliff() {
 /// BVA cliff 2: `COMPACT_UPDATES = 128` (`127` vs `128` incremental updates).
 #[test]
 #[ignore = "a measurement; run with --ignored --release"]
-fn bva_compact_updates_cliff() {
+fn compact_updates_cliff() {
     let dir = tempfile::tempdir().unwrap();
     let db_path = dir.path().join("compact_bva.db");
     let mut server = LocalServer::default();
@@ -218,7 +218,7 @@ fn bva_compact_updates_cliff() {
 /// BVA cliff 3: `SEARCH_INDEX_BYTE_BUDGET = 128 KiB` dirty-doc FTS refresh cliff.
 #[test]
 #[ignore = "a measurement; run with --ignored --release"]
-fn bva_search_index_byte_budget_cliff() {
+fn search_index_byte_budget_cliff() {
     let dir = tempfile::tempdir().unwrap();
     let db_path = dir.path().join("search_budget_bva.db");
     let mut server = LocalServer::default();
@@ -319,7 +319,7 @@ fn bva_search_index_byte_budget_cliff() {
 /// through `Engine::set_document_text` + `Engine::document_text`.
 #[test]
 #[ignore = "a measurement; run with --ignored --release"]
-fn bva_document_equivalence_classes() {
+fn document_equivalence_classes() {
     let dir = tempfile::tempdir().unwrap();
     let db_path = dir.path().join("doc_classes.db");
     let mut server = LocalServer::default();

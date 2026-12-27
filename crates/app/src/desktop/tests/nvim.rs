@@ -162,7 +162,7 @@ fn with_test_nvim(f: impl FnOnce(DesktopNvim)) {
 
 /// Normal mode motions, editing last line, and insert entry (`i`/`a`/`I`/`A`).
 #[test]
-fn integ_01a_normal_motions_and_insert_entries() {
+fn normal_motions_and_insert_entries() {
     with_test_nvim(|nvim| {
         // "Normal mode"
         sync_and_assert_no_echo(
@@ -260,7 +260,7 @@ fn integ_01a_normal_motions_and_insert_entries() {
 
 /// Text objects (`ci(`, `ca(`, `ca{`, `ci{`) and cursor after `dd`.
 #[test]
-fn integ_01b_text_objects_and_line_deletion() {
+fn text_objects_and_line_deletion() {
     with_test_nvim(|nvim| {
         // "Ci-ca-etc..."
         sync_and_assert_no_echo(
@@ -316,7 +316,7 @@ fn integ_01b_text_objects_and_line_deletion() {
 
 /// Large files (211 & 801 lines), tab-indented navigation, and edits on >1580-char lines.
 #[test]
-fn integ_01c_large_files_tabs_and_long_lines() {
+fn large_files_tabs_and_long_lines() {
     with_test_nvim(|nvim| {
         // "Cursor pos in large files - 1" (211 lines) & "2" (801 lines)
         sync_and_assert_no_echo(&nvim, "test", Some((0, 0)));
@@ -390,7 +390,7 @@ fn integ_01c_large_files_tabs_and_long_lines() {
 
 /// Insert mode line breaks, backspaces, multi-line replacements, and repeat.
 #[test]
-fn integ_02a_insert_mode_line_breaks_and_edits() {
+fn insert_mode_line_breaks_and_edits() {
     with_test_nvim(|nvim| {
         // "Line change"
         sync_and_assert_no_echo(&nvim, "blah\nblah2", Some((0, 0)));
@@ -540,7 +540,7 @@ fn integ_02a_insert_mode_line_breaks_and_edits() {
 
 /// Insert-mode Ctrl shortcuts (`<C-o>`, `<C-a>`, `<C-r>`, `<C-w>`, `<C-h>`, `<C-u>`).
 #[test]
-fn integ_02b_insert_mode_ctrl_shortcuts() {
+fn insert_mode_ctrl_shortcuts() {
     with_test_nvim(|nvim| {
         // Insert-mode Ctrl keys (<C-o>, <C-a>, <C-r>, <C-w>, <C-h>, <C-u>):
         // 1. <C-o> cursor movement
@@ -601,7 +601,7 @@ fn integ_02b_insert_mode_ctrl_shortcuts() {
 /// Suite 3: Dot-repeat (`.`) and composite escape sequences.
 /// counted insert + `cgn`.
 #[test]
-fn integ_03_dot_repeat() {
+fn dot_repeat_across_normal_and_insert_edits() {
     let Some((_tmp, nvim)) = start_test_nvim() else {
         return;
     };
@@ -724,7 +724,7 @@ fn integ_03_dot_repeat() {
 
 /// Visual character and visual line selection modes.
 #[test]
-fn integ_04a_visual_char_and_line_modes() {
+fn visual_char_and_line_modes() {
     with_test_nvim(|nvim| {
         // "Visual mode" (forward, backward, Esc clear)
         sync_and_assert_no_echo(&nvim, "blah abc\nblah2 abc\nblah3 abc", Some((0, 0)));
@@ -875,7 +875,7 @@ fn integ_04a_visual_char_and_line_modes() {
 
 /// Visual block mode (`<C-v>`) across short/empty lines and operators.
 #[test]
-fn integ_04b_visual_block_and_operators() {
+fn visual_block_and_operators() {
     with_test_nvim(|nvim| {
         // "Visual block mode"
         sync_and_assert_no_echo(&nvim, "blah1 abc\nblah2 abc\nblah3 abc", Some((0, 0)));
@@ -1071,7 +1071,7 @@ fn integ_04b_visual_block_and_operators() {
 
 /// Suite 5: Undo/redo history and initial-load undo protection.
 #[test]
-fn integ_05_undo() {
+fn undo_and_redo_preserve_buffer_revisions() {
     let Some((_tmp, nvim)) = start_test_nvim() else {
         return;
     };
@@ -1150,7 +1150,7 @@ fn integ_05_undo() {
 
 /// Multi-byte BMP, CJK, tabs, and combining diacritics.
 #[test]
-fn integ_06a_multibyte_bmp_cjk_tabs_and_combining() {
+fn multibyte_bmp_cjk_tabs_and_combining_marks() {
     with_test_nvim(|nvim| {
         // 1. "Works - 2col width chars"
         sync_and_assert_no_echo(&nvim, "测试微服务\n\n没办法跳转到最后一个", Some((0, 0)));
@@ -1243,7 +1243,7 @@ fn integ_06a_multibyte_bmp_cjk_tabs_and_combining() {
 
 /// Multi-byte emoji and non-BMP visual mode selections.
 #[test]
-fn integ_06b_multibyte_emoji_and_non_bmp_visual_mode() {
+fn multibyte_emoji_and_non_bmp_visual_mode() {
     with_test_nvim(|nvim| {
         // 10. "Works - Emoji chars"
         sync_and_assert_no_echo(&nvim, "🚀🕵️💡🤣\n\n🕵️🕵️🕵️🕵️", Some((0, 0)));
@@ -1354,7 +1354,7 @@ fn integ_06b_multibyte_emoji_and_non_bmp_visual_mode() {
 
 /// Suite 7: Ex command line, messages, and buffer write (`:w`/`ZZ`).
 #[test]
-fn integ_07_command_line_messages_write_and_incsearch() {
+fn command_line_messages_write_and_incsearch() {
     let Some((_tmp, nvim)) = start_test_nvim() else {
         return;
     };
@@ -1486,7 +1486,7 @@ fn integ_07_command_line_messages_write_and_incsearch() {
 /// Suite 7b: Incremental search live cursor preview BEFORE <CR> (mode == Command) +
 /// subsequent `/` search when register `/` is non-empty.
 #[test]
-fn integ_07b_incsearch() {
+fn incremental_search_preview_and_cancel() {
     let Some((_tmp, nvim)) = start_test_nvim() else {
         return;
     };
@@ -1515,7 +1515,7 @@ fn integ_07b_incsearch() {
 
 /// Suite 8: Macros, yanking/pasting, external changes, marks (#543), and system clipboard.
 #[test]
-fn integ_08_macros_yanking_clipboard_external_and_jumping() {
+fn macros_yanking_clipboard_external_edits_and_jumps() {
     let Some((_tmp, nvim)) = start_test_nvim() else {
         return;
     };
@@ -1651,7 +1651,7 @@ fn integ_08_macros_yanking_clipboard_external_and_jumping() {
 /// Web Worker VFS serves `clipboard.vim` directly and is verified in browser E2E.
 #[test]
 #[ignore = "Desktop Wasmtime p1 fd_read wrapper cannot delegate non-stdin fds; verified in Web Worker E2E"]
-fn integ_09_system_clipboard_provider() {
+fn system_clipboard_provider_syncs_registers() {
     let Some((_tmp, nvim)) = start_test_nvim() else {
         return;
     };

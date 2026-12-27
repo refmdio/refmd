@@ -23,7 +23,7 @@ fn nested_svg(depth: usize) -> String {
 }
 
 #[test]
-fn bva_svg_depth_limits_and_adversarial_bypasses() {
+fn svg_sanitizer_enforces_depth_limits_and_blocks_adversarial_bypasses() {
     // 0B & 1B
     assert!(sanitize_svg("").is_err());
     assert!(sanitize_svg("<").is_err());
@@ -52,7 +52,7 @@ fn bva_svg_depth_limits_and_adversarial_bypasses() {
 }
 
 #[test]
-fn bva_wasm_and_manifest_boundaries() {
+fn wasm_and_manifest_parsers_enforce_size_and_format_boundaries() {
     // 0B, 1B, exact 8B minimal valid WASM header, truncated-by-1, trailing-1-byte.
     let valid_wasm = b"\0asm\x01\x00\x00\x00";
     for slice in [
@@ -79,7 +79,7 @@ proptest! {
 
     // EC1 + EC2: Valid SVG trees & adversarial multiline injections + structural mutations.
     #[test]
-    fn ec1_and_ec2_svg_sanitizer_oracle_multiline(
+    fn svg_sanitizer_preserves_security_invariants_across_multiline_mutations(
         raw in "(?s).{0,512}",
         attr_val in "[a-zA-Z0-9_()/:;\n\t ]{0,48}",
         op in any::<u8>(),
@@ -107,7 +107,7 @@ proptest! {
 
     // EC2 + EC4: WASM module & manifest JSON with valid header prefix + structural mutation.
     #[test]
-    fn ec2_and_ec4_wasm_and_manifest_never_panic(
+    fn wasm_and_manifest_parsers_never_panic_on_mutated_or_arbitrary_bytes(
         wasm in prop::collection::vec(any::<u8>(), 0..512),
         json_bytes in prop::collection::vec(any::<u8>(), 0..256),
         op in any::<u8>(),
@@ -128,7 +128,7 @@ proptest! {
 
     // EC4: Catalog, crypto verifiers, browser redirects, and capabilities (multi-line).
     #[test]
-    fn ec4_catalog_crypto_and_capability_multiline_never_panic(
+    fn catalog_crypto_and_capability_parsers_never_panic_on_multiline_inputs(
         json in "(?s).{0,256}",
         payload in prop::collection::vec(any::<u8>(), 0..128),
         hex_str in "(?s).{0,128}",
