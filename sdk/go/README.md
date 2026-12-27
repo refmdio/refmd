@@ -29,5 +29,5 @@ func main() {}
   `GOOS=wasip1 GOARCH=wasm go build -buildmode=c-shared -o dist/raw.wasm .`
 - **TinyGo (~150–300 KB)**:
   `tinygo build -target=wasip1 -buildmode=c-shared -no-debug -o dist/raw.wasm .`
-- **Unit tests** (covers all 34 typed host API wrappers in `host.go` and the `pack` package):
+- **Unit tests** (covers all 46 typed host API wrappers in `host.go` and the `pack` package):
   `go test ./...`

@@ -1,7 +1,7 @@
 # RefMD Plugin SDKs
 
 All official RefMD Micro-WASI plugin SDKs live in this directory.
-Every SDK covers all 34 canonical host API methods listed in [`host-api.json`](host-api.json) (verified by `mix refmd.sdk_parity`).
+Every SDK covers all 46 canonical host API methods listed in [`host-api.json`](host-api.json) (verified by `mix refmd.sdk_parity`).
 Scaffold a runnable starter plugin for any supported language with `refmd plugin init --lang <lang> <dir>`.
 
 | Directory | Language(s) | Distribution | Test Command | Notes |

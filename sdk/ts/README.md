@@ -38,7 +38,7 @@ import { refmdAlloc, refmdDealloc, readRequest, packResponse, hostCall } from "@
 
 ## Host API & Tests
 
-`host.*` provides typed wrappers for all 34 host API methods in [`../host-api.json`](../host-api.json) (documents, folders, attachments, data, credentials, settings, workspace, commands, views, notifications, progress, time, and `fetch`).
+`host.*` provides typed wrappers for all 46 host API methods in [`../host-api.json`](../host-api.json) (documents, links, history, comments, folders, attachments, CRDT plugin data, credentials, settings, workspace, commands, views, timers, presence, notifications, progress, time, `fetch`, and `networkStream`).
 
 ```sh
 npm test

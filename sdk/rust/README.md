@@ -46,7 +46,7 @@ cargo build --target wasm32-wasip1 --release
 
 - `plugin!` macro exporting `refmd_alloc`, `refmd_dealloc`, and `refmd_handle`
 - `manifest!`, `locales!`, `templates!`, and `style!` custom-section macros
-- Typed host call wrappers in `refmd_sdk::host` covering all 34 RefMD host API methods (documents, folders, attachments, data, credentials, settings, workspace, commands, views, notifications, progress, time, HTTP fetch)
+- Typed host call wrappers in `refmd_sdk::host` covering all 46 RefMD host API methods (documents, links, history, comments, folders, attachments, CRDT plugin data, credentials, settings, workspace, commands, views, timers, presence, notifications, progress, time, HTTP fetch & streaming)
 - `refmd_sdk::log!` writing to Micro-WASI `stderr` (captured in RefMD Settings -> Plugins)
 
 ## Test

@@ -47,6 +47,13 @@ extern "C" {
 #define REFMD_METHOD_DOCUMENT_MOVE      "document.move"
 #define REFMD_METHOD_DOCUMENT_DELETE    "document.delete"
 #define REFMD_METHOD_SEARCH             "search"
+#define REFMD_METHOD_LINKS_OUTGOING     "links.outgoing"
+#define REFMD_METHOD_LINKS_BACKLINKS    "links.backlinks"
+#define REFMD_METHOD_HISTORY_LIST       "history.list"
+#define REFMD_METHOD_HISTORY_GET        "history.get"
+#define REFMD_METHOD_COMMENTS_LIST      "comments.list"
+#define REFMD_METHOD_COMMENTS_CREATE    "comments.create"
+#define REFMD_METHOD_COMMENTS_RESOLVE   "comments.resolve"
 #define REFMD_METHOD_FOLDERS_LIST       "folders.list"
 #define REFMD_METHOD_FOLDER_CREATE      "folder.create"
 #define REFMD_METHOD_FOLDER_RENAME      "folder.rename"
@@ -58,9 +65,12 @@ extern "C" {
 #define REFMD_METHOD_ATTACHMENT_DELETE  "attachment.delete"
 #define REFMD_METHOD_DATA_GET           "data.get"
 #define REFMD_METHOD_DATA_SET           "data.set"
+#define REFMD_METHOD_DATA_PATCH         "data.patch"
 #define REFMD_METHOD_CREDENTIALS_GET    "credentials.get"
 #define REFMD_METHOD_CREDENTIALS_SET    "credentials.set"
 #define REFMD_METHOD_NETWORK_FETCH      "network.fetch"
+#define REFMD_METHOD_NETWORK_STREAM     "network.stream"
+#define REFMD_METHOD_NETWORK_CANCEL     "network.cancel"
 #define REFMD_METHOD_SETTINGS_GET       "settings.get"
 #define REFMD_METHOD_SETTINGS_SET       "settings.set"
 #define REFMD_METHOD_WORKSPACE_OPEN     "workspace.open"
@@ -68,6 +78,8 @@ extern "C" {
 #define REFMD_METHOD_COMMANDS_LIST      "commands.list"
 #define REFMD_METHOD_COMMANDS_RUN       "commands.run"
 #define REFMD_METHOD_VIEW_UPDATE        "view.update"
+#define REFMD_METHOD_VIEW_TIMER         "view.timer"
+#define REFMD_METHOD_VIEW_PRESENCE      "view.presence"
 #define REFMD_METHOD_NOTIFY             "notify"
 #define REFMD_METHOD_PROGRESS_SET       "progress.set"
 
@@ -89,7 +101,7 @@ char *refmd_call(const char *request_json, size_t *out_len);
 char *refmd_call_method(const char *method, const char *params_json, size_t *out_len);
 void refmd_log(const char *message);
 
-/* Convenience wrappers covering all 34 host API methods */
+/* Convenience wrappers covering all 46 host API methods */
 static inline char *refmd_time_now(size_t *out_len) {
     return refmd_call_method(REFMD_METHOD_TIME_NOW, "{}", out_len);
 }
@@ -122,6 +134,27 @@ static inline char *refmd_document_delete(const char *params_json, size_t *out_l
 }
 static inline char *refmd_search(const char *params_json, size_t *out_len) {
     return refmd_call_method(REFMD_METHOD_SEARCH, params_json, out_len);
+}
+static inline char *refmd_links_outgoing(const char *params_json, size_t *out_len) {
+    return refmd_call_method(REFMD_METHOD_LINKS_OUTGOING, params_json, out_len);
+}
+static inline char *refmd_links_backlinks(const char *params_json, size_t *out_len) {
+    return refmd_call_method(REFMD_METHOD_LINKS_BACKLINKS, params_json, out_len);
+}
+static inline char *refmd_history_list(const char *params_json, size_t *out_len) {
+    return refmd_call_method(REFMD_METHOD_HISTORY_LIST, params_json, out_len);
+}
+static inline char *refmd_history_get(const char *params_json, size_t *out_len) {
+    return refmd_call_method(REFMD_METHOD_HISTORY_GET, params_json, out_len);
+}
+static inline char *refmd_comments_list(const char *params_json, size_t *out_len) {
+    return refmd_call_method(REFMD_METHOD_COMMENTS_LIST, params_json, out_len);
+}
+static inline char *refmd_comments_create(const char *params_json, size_t *out_len) {
+    return refmd_call_method(REFMD_METHOD_COMMENTS_CREATE, params_json, out_len);
+}
+static inline char *refmd_comments_resolve(const char *params_json, size_t *out_len) {
+    return refmd_call_method(REFMD_METHOD_COMMENTS_RESOLVE, params_json, out_len);
 }
 static inline char *refmd_folders_list(const char *params_json, size_t *out_len) {
     return refmd_call_method(REFMD_METHOD_FOLDERS_LIST, params_json, out_len);
@@ -156,6 +189,9 @@ static inline char *refmd_data_get(const char *params_json, size_t *out_len) {
 static inline char *refmd_data_set(const char *params_json, size_t *out_len) {
     return refmd_call_method(REFMD_METHOD_DATA_SET, params_json, out_len);
 }
+static inline char *refmd_data_patch(const char *params_json, size_t *out_len) {
+    return refmd_call_method(REFMD_METHOD_DATA_PATCH, params_json, out_len);
+}
 static inline char *refmd_credentials_get(const char *params_json, size_t *out_len) {
     return refmd_call_method(REFMD_METHOD_CREDENTIALS_GET, params_json, out_len);
 }
@@ -164,6 +200,12 @@ static inline char *refmd_credentials_set(const char *params_json, size_t *out_l
 }
 static inline char *refmd_network_fetch(const char *params_json, size_t *out_len) {
     return refmd_call_method(REFMD_METHOD_NETWORK_FETCH, params_json, out_len);
+}
+static inline char *refmd_network_stream(const char *params_json, size_t *out_len) {
+    return refmd_call_method(REFMD_METHOD_NETWORK_STREAM, params_json, out_len);
+}
+static inline char *refmd_network_cancel(const char *params_json, size_t *out_len) {
+    return refmd_call_method(REFMD_METHOD_NETWORK_CANCEL, params_json, out_len);
 }
 static inline char *refmd_settings_get(size_t *out_len) {
     return refmd_call_method(REFMD_METHOD_SETTINGS_GET, "{}", out_len);
@@ -185,6 +227,12 @@ static inline char *refmd_commands_run(const char *params_json, size_t *out_len)
 }
 static inline char *refmd_view_update(const char *params_json, size_t *out_len) {
     return refmd_call_method(REFMD_METHOD_VIEW_UPDATE, params_json, out_len);
+}
+static inline char *refmd_view_timer(const char *params_json, size_t *out_len) {
+    return refmd_call_method(REFMD_METHOD_VIEW_TIMER, params_json, out_len);
+}
+static inline char *refmd_view_presence(const char *params_json, size_t *out_len) {
+    return refmd_call_method(REFMD_METHOD_VIEW_PRESENCE, params_json, out_len);
 }
 static inline char *refmd_notify(const char *params_json, size_t *out_len) {
     return refmd_call_method(REFMD_METHOD_NOTIFY, params_json, out_len);

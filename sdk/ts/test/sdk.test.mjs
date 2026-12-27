@@ -42,6 +42,13 @@ test("definePlugin registers handler and host wrappers cover every host API meth
   host.documentMove("doc1", "f1");
   host.documentDelete("doc1");
   host.search({ query: "hello" });
+  host.linksOutgoing("doc1");
+  host.linksBacklinks("doc1");
+  host.historyList("doc1", 10);
+  host.historyGet("doc1", "0000000000000001:0");
+  host.commentsList("doc1");
+  host.commentsCreate({ document: "doc1", text: "Looks good", range: { start: 0, end: 5 } });
+  host.commentsResolve("doc1", "thr1", true);
   host.foldersList("ws1");
   host.folderCreate("ws1", "Folder");
   host.folderRename("f1", "Renamed");
@@ -53,9 +60,12 @@ test("definePlugin registers handler and host wrappers cover every host API meth
   assert.equal(host.attachmentDelete("att1"), true);
   host.dataGet({ workspace: "ws1" });
   host.dataSet({ workspace: "ws1" }, { count: 1 });
+  host.dataPatch({ workspace: "ws1" }, [{ op: "set", path: ["count"], value: 2 }]);
   host.credentialGet("token");
   host.credentialSet("token", "secret");
   host.fetch({ url: "https://example.com" });
+  host.networkStream({ url: "http://localhost:11434/api/chat", format: "lines" });
+  host.networkCancel("stream-1");
   host.settingsGet();
   host.settingsSet({ enabled: true });
   host.workspaceOpen({ document: "doc1" });
@@ -63,6 +73,8 @@ test("definePlugin registers handler and host wrappers cover every host API meth
   host.commandsList();
   host.commandsRun("new_tab");
   host.viewUpdate("inst1", []);
+  host.viewTimer("inst1", "tick", 100, true);
+  host.viewPresence("inst1", { cursor: [12, 34] });
   host.progressSet("Syncing", 1, 5);
   host.progressClear();
 

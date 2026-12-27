@@ -44,6 +44,6 @@ pub fn refmd_handle(ptr : Int, len : Int) -> Int64 {
 }
 ```
 
-All 34 host API methods from [`../host-api.json`](../host-api.json) are exposed as functions on `@sdk`.
+All 46 host API methods from [`../host-api.json`](../host-api.json) are exposed as functions on `@sdk`.
 
 Build and pack with `refmd plugin pack` (or see [examples/plugins/moonbit](../../examples/plugins/moonbit)), and run unit tests with `moon test`.

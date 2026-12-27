@@ -72,6 +72,71 @@ type SearchHit struct {
 	Excerpt   string `json:"excerpt,omitempty"`
 }
 
+// OutgoingLink is one resolved or unresolved link returned by `links.outgoing`.
+type OutgoingLink struct {
+	Document *string `json:"document"`
+	Title    *string `json:"title"`
+	Path     *string `json:"path"`
+	Text     string  `json:"text"`
+}
+
+// DocumentRevision is one historical revision returned by `history.list`.
+type DocumentRevision struct {
+	Version string  `json:"version"`
+	At      uint64  `json:"at"`
+	Mine    bool    `json:"mine"`
+	Author  *string `json:"author"`
+}
+
+// DocumentSnapshot is a reconstructed revision returned by `history.get`.
+type DocumentSnapshot struct {
+	Document string  `json:"document"`
+	Version  string  `json:"version"`
+	At       uint64  `json:"at"`
+	Mine     bool    `json:"mine"`
+	Author   *string `json:"author"`
+	Text     string  `json:"text"`
+}
+
+// CommentEntry is one comment inside a CommentThread returned by `comments.list`.
+type CommentEntry struct {
+	Comment string  `json:"comment"`
+	Author  *string `json:"author"`
+	Mine    bool    `json:"mine"`
+	Text    string  `json:"text"`
+	Created uint64  `json:"created"`
+	Edited  *uint64 `json:"edited"`
+	Deleted bool    `json:"deleted"`
+}
+
+// CommentThread is one comment thread returned by `comments.list`.
+type CommentThread struct {
+	Thread   string          `json:"thread"`
+	Resolved bool            `json:"resolved"`
+	Range    *SelectionRange `json:"range"`
+	Comments []CommentEntry  `json:"comments"`
+}
+
+// CreateComment holds parameters for `comments.create`.
+type CreateComment struct {
+	Document string          `json:"document"`
+	Text     string          `json:"text"`
+	Thread   *string         `json:"thread,omitempty"`
+	Range    *SelectionRange `json:"range,omitempty"`
+}
+
+// CreatedComment is returned by `comments.create`.
+type CreatedComment struct {
+	Thread  string `json:"thread"`
+	Comment string `json:"comment"`
+}
+
+// ResolvedCommentThread is returned by `comments.resolve`.
+type ResolvedCommentThread struct {
+	Thread   string `json:"thread"`
+	Resolved bool   `json:"resolved"`
+}
+
 // Document is the full document returned by `document.get`.
 type Document struct {
 	Document  string `json:"document"`
@@ -158,6 +223,21 @@ type FetchResponse struct {
 	Status  int     `json:"status"`
 	Headers any     `json:"headers,omitempty"`
 	Body    *string `json:"body,omitempty"`
+}
+
+// StreamRequest holds parameters for `network.stream`.
+type StreamRequest struct {
+	URL      string            `json:"url"`
+	Method   string            `json:"method,omitempty"`
+	Headers  map[string]string `json:"headers,omitempty"`
+	Body     *string           `json:"body,omitempty"`
+	Format   string            `json:"format,omitempty"`
+	Instance *string           `json:"instance,omitempty"`
+}
+
+// StartedStream is returned by `network.stream`.
+type StartedStream struct {
+	Stream string `json:"stream"`
 }
 
 // SelectionRange is a UTF-8 byte range inside a document.
@@ -286,6 +366,47 @@ func Search(query SearchQuery) ([]SearchHit, error) {
 	return callTyped[[]SearchHit]("search", query)
 }
 
+func LinksOutgoing(document string) ([]OutgoingLink, error) {
+	return callTyped[[]OutgoingLink]("links.outgoing", map[string]any{"document": document})
+}
+
+func LinksBacklinks(document string) ([]DocumentSummary, error) {
+	return callTyped[[]DocumentSummary]("links.backlinks", map[string]any{"document": document})
+}
+
+func HistoryList(document string, limit *int) ([]DocumentRevision, error) {
+	params := map[string]any{"document": document}
+	if limit != nil {
+		params["limit"] = *limit
+	}
+	return callTyped[[]DocumentRevision]("history.list", params)
+}
+
+func HistoryGet(document, version string) (DocumentSnapshot, error) {
+	return callTyped[DocumentSnapshot]("history.get", map[string]any{
+		"document": document,
+		"version":  version,
+	})
+}
+
+// Comments
+
+func CommentsList(document string) ([]CommentThread, error) {
+	return callTyped[[]CommentThread]("comments.list", map[string]any{"document": document})
+}
+
+func CommentsCreate(req CreateComment) (CreatedComment, error) {
+	return callTyped[CreatedComment]("comments.create", req)
+}
+
+func CommentsResolve(document, thread string, resolved bool) (ResolvedCommentThread, error) {
+	return callTyped[ResolvedCommentThread]("comments.resolve", map[string]any{
+		"document": document,
+		"thread":   thread,
+		"resolved": resolved,
+	})
+}
+
 // Folders
 
 func FoldersList(workspace string) ([]FolderSummary, error) {
@@ -351,6 +472,11 @@ func DataSet(place DataPlace, value any) error {
 	return err
 }
 
+func DataPatch(place DataPlace, ops []map[string]any) error {
+	_, err := Call("data.patch", map[string]any{"place": place, "ops": ops})
+	return err
+}
+
 func CredentialGet(name string) (*string, error) {
 	return callTyped[*string]("credentials.get", map[string]any{"name": name})
 }
@@ -364,6 +490,15 @@ func CredentialSet(name string, value *string) error {
 
 func Fetch(req FetchRequest) (FetchResponse, error) {
 	return callTyped[FetchResponse]("network.fetch", req)
+}
+
+func NetworkStream(req StreamRequest) (StartedStream, error) {
+	return callTyped[StartedStream]("network.stream", req)
+}
+
+func NetworkCancel(stream string) error {
+	_, err := Call("network.cancel", map[string]any{"stream": stream})
+	return err
 }
 
 // Settings
@@ -401,6 +536,24 @@ func CommandsRun(command string) error {
 
 func ViewUpdate(instance string, updates []any) error {
 	_, err := Call("view.update", map[string]any{"instance": instance, "updates": updates})
+	return err
+}
+
+func ViewTimer(instance, id string, delayMs *uint64, repeat bool) error {
+	_, err := Call("view.timer", map[string]any{
+		"instance": instance,
+		"id":       id,
+		"delay_ms": delayMs,
+		"repeat":   repeat,
+	})
+	return err
+}
+
+func ViewPresence(instance string, state any) error {
+	_, err := Call("view.presence", map[string]any{
+		"instance": instance,
+		"state":    state,
+	})
 	return err
 }
 

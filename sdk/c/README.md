@@ -1,6 +1,6 @@
 # RefMD C / C++ Single-Header Plugin SDK (`sdk/c/refmd_plugin.h`)
 
-Single-header C11 / C++ SDK with `REFMD_METHOD_*` constants and `refmd_call_method` covering all 34 RefMD host API methods (`../host-api.json`).
+Single-header C11 / C++ SDK with `REFMD_METHOD_*` constants and `refmd_call_method` covering all 46 RefMD host API methods (`../host-api.json`).
 
 Drop `refmd_plugin.h` into your project, define `REFMD_PLUGIN_IMPLEMENTATION` in one source file, and compile with `zig cc` or `wasi-sdk`:
 

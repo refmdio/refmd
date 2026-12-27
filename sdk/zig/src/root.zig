@@ -105,7 +105,7 @@ pub fn callMethod(method: []const u8, params_json: []const u8) ![]u8 {
 }
 
 // ============================================================================
-// Typed / Named Host API wrappers (all 34 methods from sdk/host-api.json)
+// Typed / Named Host API wrappers (all 46 methods from sdk/host-api.json)
 // ============================================================================
 
 pub fn timeNow() ![]u8 {
@@ -152,6 +152,34 @@ pub fn search(params_json: []const u8) ![]u8 {
     return callMethod("search", params_json);
 }
 
+pub fn linksOutgoing(params_json: []const u8) ![]u8 {
+    return callMethod("links.outgoing", params_json);
+}
+
+pub fn linksBacklinks(params_json: []const u8) ![]u8 {
+    return callMethod("links.backlinks", params_json);
+}
+
+pub fn historyList(params_json: []const u8) ![]u8 {
+    return callMethod("history.list", params_json);
+}
+
+pub fn historyGet(params_json: []const u8) ![]u8 {
+    return callMethod("history.get", params_json);
+}
+
+pub fn commentsList(params_json: []const u8) ![]u8 {
+    return callMethod("comments.list", params_json);
+}
+
+pub fn commentsCreate(params_json: []const u8) ![]u8 {
+    return callMethod("comments.create", params_json);
+}
+
+pub fn commentsResolve(params_json: []const u8) ![]u8 {
+    return callMethod("comments.resolve", params_json);
+}
+
 pub fn foldersList(params_json: []const u8) ![]u8 {
     return callMethod("folders.list", params_json);
 }
@@ -196,6 +224,10 @@ pub fn dataSet(params_json: []const u8) ![]u8 {
     return callMethod("data.set", params_json);
 }
 
+pub fn dataPatch(params_json: []const u8) ![]u8 {
+    return callMethod("data.patch", params_json);
+}
+
 pub fn credentialGet(params_json: []const u8) ![]u8 {
     return callMethod("credentials.get", params_json);
 }
@@ -206,6 +238,14 @@ pub fn credentialSet(params_json: []const u8) ![]u8 {
 
 pub fn fetch(params_json: []const u8) ![]u8 {
     return callMethod("network.fetch", params_json);
+}
+
+pub fn networkStream(params_json: []const u8) ![]u8 {
+    return callMethod("network.stream", params_json);
+}
+
+pub fn networkCancel(params_json: []const u8) ![]u8 {
+    return callMethod("network.cancel", params_json);
 }
 
 pub fn settingsGet() ![]u8 {
@@ -236,6 +276,14 @@ pub fn viewUpdate(params_json: []const u8) ![]u8 {
     return callMethod("view.update", params_json);
 }
 
+pub fn viewTimer(params_json: []const u8) ![]u8 {
+    return callMethod("view.timer", params_json);
+}
+
+pub fn viewPresence(params_json: []const u8) ![]u8 {
+    return callMethod("view.presence", params_json);
+}
+
 pub fn notify(params_json: []const u8) ![]u8 {
     return callMethod("notify", params_json);
 }
@@ -248,7 +296,7 @@ pub fn progressClear() ![]u8 {
     return progressSet("{\"label\":\"\",\"current\":null,\"total\":null}");
 }
 
-test "all 34 host API wrappers build valid JSON envelopes" {
+test "all 46 host API wrappers build valid JSON envelopes" {
     const State = struct {
         var count: usize = 0;
         fn mock(payload: []const u8) []u8 {
@@ -272,6 +320,13 @@ test "all 34 host API wrappers build valid JSON envelopes" {
         try documentMove("{\"document\":\"d1\",\"parent\":null}"),
         try documentDelete("{\"document\":\"d1\"}"),
         try search("{\"query\":\"q\"}"),
+        try linksOutgoing("{\"document\":\"d1\"}"),
+        try linksBacklinks("{\"document\":\"d1\"}"),
+        try historyList("{\"document\":\"d1\"}"),
+        try historyGet("{\"document\":\"d1\",\"version\":\"0000000000000001:0\"}"),
+        try commentsList("{\"document\":\"d1\"}"),
+        try commentsCreate("{\"document\":\"d1\",\"text\":\"hi\"}"),
+        try commentsResolve("{\"document\":\"d1\",\"thread\":\"t1\",\"resolved\":true}"),
         try foldersList("{}"),
         try folderCreate("{\"workspace\":\"w1\",\"title\":\"F\"}"),
         try folderRename("{\"folder\":\"f1\",\"title\":\"F2\"}"),
@@ -283,9 +338,12 @@ test "all 34 host API wrappers build valid JSON envelopes" {
         try attachmentDelete("{\"attachment\":\"a1\"}"),
         try dataGet("{\"place\":{\"workspace\":\"w1\"}}"),
         try dataSet("{\"place\":{\"workspace\":\"w1\"},\"value\":1}"),
+        try dataPatch("{\"place\":{\"workspace\":\"w1\"},\"ops\":[]}"),
         try credentialGet("{\"name\":\"tok\"}"),
         try credentialSet("{\"name\":\"tok\",\"value\":\"s\"}"),
         try fetch("{\"url\":\"https://example.com\"}"),
+        try networkStream("{\"url\":\"http://localhost:11434/api/chat\"}"),
+        try networkCancel("{\"stream\":\"stream-1\"}"),
         try settingsGet(),
         try settingsSet("{\"value\":{}}"),
         try workspaceOpen("{\"document\":\"d1\"}"),
@@ -293,12 +351,14 @@ test "all 34 host API wrappers build valid JSON envelopes" {
         try commandsList(),
         try commandsRun("{\"command\":\"new_tab\"}"),
         try viewUpdate("{\"instance\":\"v1\",\"updates\":[]}"),
+        try viewTimer("{\"instance\":\"v1\",\"id\":\"t1\",\"delay_ms\":50,\"repeat\":true}"),
+        try viewPresence("{\"instance\":\"v1\",\"state\":null}"),
         try notify("{\"title\":\"Hi\",\"body\":\"\"}"),
         try progressSet("{\"label\":\"Sync\",\"current\":1,\"total\":2}"),
     };
     defer for (replies) |r| allocator.free(r);
 
-    try std.testing.expectEqual(@as(usize, 34), State.count);
+    try std.testing.expectEqual(@as(usize, 46), State.count);
     for (replies) |r| {
         try std.testing.expect(std.mem.indexOf(u8, r, "\"method\":\"") != null);
         try std.testing.expect(std.mem.indexOf(u8, r, "\"params\":") != null);

@@ -408,6 +408,59 @@ pub fn search(params_json : String) -> String {
   call_method("search", params_json)
 }
 
+///|
+pub fn links_outgoing(document : String) -> String {
+  call_method(
+    "links.outgoing",
+    "{\"document\":\"" + json_escape(document) + "\"}",
+  )
+}
+
+///|
+pub fn links_backlinks(document : String) -> String {
+  call_method(
+    "links.backlinks",
+    "{\"document\":\"" + json_escape(document) + "\"}",
+  )
+}
+
+///|
+pub fn history_list(params_json : String) -> String {
+  call_method("history.list", params_json)
+}
+
+///|
+pub fn history_get(document : String, version : String) -> String {
+  call_method(
+    "history.get",
+    "{\"document\":\"" +
+    json_escape(document) +
+    "\",\"version\":\"" +
+    json_escape(version) +
+    "\"}",
+  )
+}
+
+// Comments
+
+///|
+pub fn comments_list(document : String) -> String {
+  call_method(
+    "comments.list",
+    "{\"document\":\"" + json_escape(document) + "\"}",
+  )
+}
+
+///|
+pub fn comments_create(params_json : String) -> String {
+  call_method("comments.create", params_json)
+}
+
+///|
+pub fn comments_resolve(params_json : String) -> String {
+  call_method("comments.resolve", params_json)
+}
+
 // Folders
 
 ///|
@@ -486,6 +539,11 @@ pub fn data_set(params_json : String) -> String {
 }
 
 ///|
+pub fn data_patch(params_json : String) -> String {
+  call_method("data.patch", params_json)
+}
+
+///|
 pub fn credential_get(name : String) -> String {
   call_method("credentials.get", "{\"name\":\"" + json_escape(name) + "\"}")
 }
@@ -500,6 +558,19 @@ pub fn credential_set(params_json : String) -> String {
 ///|
 pub fn network_fetch(params_json : String) -> String {
   call_method("network.fetch", params_json)
+}
+
+///|
+pub fn network_stream(params_json : String) -> String {
+  call_method("network.stream", params_json)
+}
+
+///|
+pub fn network_cancel(stream : String) -> String {
+  call_method(
+    "network.cancel",
+    "{\"stream\":\"" + json_escape(stream) + "\"}",
+  )
 }
 
 // Settings
@@ -541,6 +612,16 @@ pub fn commands_run(command : String) -> String {
 ///|
 pub fn view_update(params_json : String) -> String {
   call_method("view.update", params_json)
+}
+
+///|
+pub fn view_timer(params_json : String) -> String {
+  call_method("view.timer", params_json)
+}
+
+///|
+pub fn view_presence(params_json : String) -> String {
+  call_method("view.presence", params_json)
 }
 
 ///|

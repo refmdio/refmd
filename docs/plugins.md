@@ -32,8 +32,8 @@ A plugin is one WebAssembly module, which runs unchanged on every platform:
     instantiation.
 - Language-agnostic packing & JSON Schema: authors in any language can use
   `refmd plugin init --lang rust|go|ts|as|zig|c|moonbit`, `refmd plugin pack`,
-  `refmd plugin inspect`, and `refmd plugin schema` against
-  `refmd plugin schema` (source: `crates/plugins/assets/manifest.schema.json`). Language-specific SDK setup,
+  `refmd plugin inspect`, and `refmd plugin schema` against the manifest JSON
+  Schema (source: `priv/static/schemas/plugin-manifest-v1.json`). Language-specific SDK setup,
   starter scaffolding (`refmd plugin init`), and build recipes live in `sdk/README.md`.
 - It carries these custom sections:
 
@@ -119,7 +119,10 @@ A view answer is defined in section 5.1, and a choice in section 6.2.
 | `view.event` | `instance`, `view`, and `event` (section 5.4); `document`, for a view of a document or a part of one | `null`, or a view answer |
 | `view.text` | `instance`, `document`; `text`, when it changed; `selection` | `null`, or a view answer |
 | `view.theme` | `instance`, `theme` | `null`, or a view answer |
-| `view.close` | `instance` | `null` |
+| `view.presence` | `instance`, `view`, `document` (or `null`), and `peers`, an array of `{"peer", "name", "state"}` for collaborators currently viewing the same `(document, plugin, view)` | `null`, or a view answer |
+| `view.close` | `instance` (also auto-cancels active `view.timer` entries and `network.stream` sessions bound to `instance`, and broadcasts `view.presence` departure) | `null` |
+| `network.chunk` | `stream`, `instance` (when bound to a view); `status` and `headers` on the first chunk; `format` (`"sse"`, `"lines"`, or `"bytes"`); and `events` (`[{"event", "data", "id"}]`), `lines` (`[string]`), or `data` (base64) | `null`, or `{"updates"}` when bound to a view `instance` |
+| `network.end` | `stream`, `instance` (when bound to a view); `status` and `headers` if no chunk preceded completion; `reason` (`"eof"`, `"cancelled"`, `"timeout"`, `"limit"`, or `"failed"`), plus `message` on failure | `null`, or `{"updates"}` when bound to a view `instance` |
 | `tree.decorate` | `workspace`, `items`, the documents and folders shown | `{"items"}` (section 6.15) |
 | `process.convert` | `processor`, `document`, `text` | `{"text"}` |
 | `process.import` | `processor`, `name`, `content` (base64) | `{"documents"}` (section 6.7) |
@@ -139,6 +142,13 @@ plugin is answering (section 3).
 | `documents.list` | `workspace`, optional | `[{"workspace", "document", "parent", "path", "title", "type"}]`, where `parent` is the identifier of the document's folder, or `null` at the top of the workspace, and `path` is the folder titles and title joined by `/` | `documents:read`; without it, the documents of the plugin's own types in the workspace given |
 | `documents.query` | `workspace`, optional; `fields`, any of `tags`, `links`, `embeds`, `block_ids`, `headings`, `front_matter`, `tasks`, `created`, `modified`, and `length`; `filter`, optional: `tag`, `folder`, `type`, and `front_matter`, an object of keys and values | The documents of `documents.list`, each with the fields asked for (section 2.6) | As for `documents.list` |
 | `search` | `query`; `workspace`, optional; `limit`, at most 1,000 | `[{"workspace", "document", "title", "path", "excerpt"}]`, best first, as the client's search finds them | `documents:read` |
+| `links.outgoing` | `document` | `[{"document", "title", "path", "text"}]`, resolving both `refmd://items/...` links and `[[Title]]` wikilinks in the workspace (`document`, `title`, and `path` are `null` when unresolved) | `documents:read` |
+| `links.backlinks` | `document` | `[{"workspace", "document", "parent", "path", "title", "type"}]`, non-trashed documents in the workspace linking to `document` via `refmd://items/...` or `[[Title]]` | `documents:read` |
+| `history.list` | `document`; `limit`, optional (`1..=500`, default `100`) | `[{"version", "at", "mine", "author"}]`, newest first (`author` is the voluntarily published profile display name or `null`, never an email address) | `documents:read` |
+| `history.get` | `document`, `version` | `{"document", "version", "at", "mine", "author", "text"}`, reconstructing the document text at `version` | `documents:read` |
+| `comments.list` | `document` | `[{"thread", "resolved", "range", "comments"}]`, where `range` is `{"start", "end"}` in UTF-8 byte offsets or `null`, and `comments` is `[{"comment", "author", "mine", "text", "created", "edited", "deleted"}]` | `documents:read` |
+| `comments.create` | `document`, `text` (non-empty, at most 16 KiB); optional `thread` (to reply) or `range` (`{"start", "end"}` in UTF-8 byte offsets on character boundaries) | `{"thread", "comment"}` | `comments:write`, and `comment` permission in the workspace |
+| `comments.resolve` | `document`, `thread`, `resolved` (boolean) | `{"thread", "resolved"}` | `comments:write`, and `comment` permission in the workspace |
 | `folders.list` | `workspace`, optional | `[{"workspace", "folder", "parent", "path", "title"}]`, with `parent` and `path` as for documents | `documents:read` |
 | `document.get` | `document` | `{"workspace", "document", "title", "type", "text"}` | `documents:read`, or the document is given, or is of one of the plugin's types in the workspace given |
 | `document.create` | `workspace`, `parent` (a folder identifier, optional), `title`, `type` (optional), `text` (optional) | `{"document"}` | `documents:write`; without it, a document of one of the plugin's types at the top of the workspace given |
@@ -154,7 +164,10 @@ plugin is answering (section 3).
 | `attachment.delete` | `attachment` | `{"deleted"}` (boolean); detaches the attachment from its document and deletes unreferenced local cache chunks | As for `document.edit` |
 | `data.get` | `place`: `{"document"}`, `{"workspace"}`, or `{"type_document"}` (section 6.8) | The stored JSON value, or `null` | None, for a workspace the user chose for the plugin, a document in one, or a document given |
 | `data.set` | `place`, `value` | `null` | As for `data.get`, and permission to edit the resource |
+| `data.patch` | `place`, `ops` (up to 1,000 fine-grained CRDT operations; section 6.8) | `null` | As for `data.set` |
 | `view.update` | `instance`, `updates` (section 5.9) | `null` | The instance is a view of the plugin's that is shown |
+| `view.timer` | `instance`, `id` (1..=64 non-control chars), `delay_ms` (`16..=3600000` one-shot, `50..=3600000` when `repeat` is `true`, or `null` to cancel), `repeat` (optional boolean) | `{}` | The instance is a view of the plugin's that is shown |
+| `view.presence` | `instance`, `state` (JSON value at most 4 KiB, or `null` to clear/depart; section 5.9) | `{}` | The instance is a document-bound view of the plugin's that is shown (plus `personal_plugins` permission for personal plugins) |
 | `workspace.open` | `document`, or `view`, the identifier of a view of the plugin's own (section 6.10); `place`, optional: `tab` (the focused tab, the default), `new_tab`, `right` (a pane to the right), `sidebar` or `left` (a sidebar, for a view), or `fullscreen` (section 6.18); `position`, optional: `{"heading"}`, `{"line"}`, or `{"offset"}`, with `select`, an optional `{"start", "end"}` | `null`; the client shows it once the request is answered | A document the plugin may read; only in answer to the user, in `command.run`, `choice.chosen`, `view.event`, or `decoration.activate`, or in the events `workspace.opened` and `folder.opened` |
 | `workspace.tabs` | None | `[{"pane", "document", "view", "title", "active"}]`, for documents the plugin may read and its own views | None |
 | `commands.list` | None | `[{"command", "title"}]`, the client's commands | None |
@@ -162,20 +175,23 @@ plugin is answering (section 3).
 | `settings.get` | None | The plugin's settings on the device, a JSON value | None |
 | `settings.set` | `value` | `null` | None |
 | `network.fetch` | See section 2.5 | See section 2.5 | `network:{origin}` of the URL |
+| `network.stream` | See section 2.5 | `{"stream"}` (delivers `network.chunk` and `network.end`) | `network:{origin}` of the URL |
+| `network.cancel` | `stream` | `{}` | None (cancels the plugin's own active stream; idempotent) |
 | `credentials.get` | `name` | The stored string, or `null` | `credentials` |
 | `credentials.set` | `name`, `value` (a string, or `null` to delete) | `null` | `credentials` |
 | `notify` | `title`, `body` | `null` | `notifications` |
+| `progress.set` | `label` (empty string clears), `current` (optional), `total` (optional) | `null` | None |
 | `time.now` | None | The current time in milliseconds since 1970-01-01T00:00:00Z | None |
 | `time.offset` | None | The offset of the device's local time from UTC now, in minutes east of UTC, such as `540` in Japan | None |
 | `runtime.script` | None | `{"source": string \| null}`, the plugin's own `refmd-script` custom section | None |
 
 ### 2.5 Network requests
 
-`network.fetch` performs one HTTPS request:
+`network.fetch` performs one HTTP(S) request to a granted origin:
 
 | Parameter | Content |
 | --- | --- |
-| `url` | An absolute `https://` URL without user information |
+| `url` | An absolute `https://` URL without user information, or an explicit-port loopback `http://127.0.0.1:<port>`, `http://[::1]:<port>`, or `http://localhost:<port>` URL (`1 <= port <= 65535`) |
 | `method` | `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, or `DELETE` |
 | `headers` | An object of header names and string values, optional |
 | `body` | The request body in base64, optional |
@@ -190,16 +206,53 @@ The result is an object:
 
 The client sends no cookies and no credentials of its own, and sets `Host`,
 `Content-Length`, `Connection`, and `Cookie` itself, ignoring them in
-`headers`. It follows redirects to the same origin, and returns a redirect to
-another origin as its response. Request and response bodies are limited to
-64 MiB each. A failure to connect is the error `failed`, as is a server that
-does not answer within 30 seconds.
+`headers`. Remote plaintext `http://` and portless loopback `http://` URLs are
+always rejected. To prevent DNS-rebinding and SSRF against the client itself:
 
-In the web client, the browser follows every redirect itself before the
-client sees it. When a request ends on another origin, that request was made,
-without cookies and only if the other server allows it by CORS, but its
-answer is withheld: the plugin receives status 302 with the final address as
-`location`, and follows it only with a grant for that origin.
+- `localhost` is pinned directly to loopback addresses (`127.0.0.1` and `::1`)
+  without consulting OS DNS;
+- requests targeting RefMD's own server or web client origin—including across
+  loopback aliases (`localhost`, `127.0.0.1`, `[::1]`) sharing the same
+  port—are refused (`denied`);
+- redirects to the same origin are followed (up to 5 hops), while redirects to
+  another origin are never followed automatically.
+
+Request and response bodies are limited to 64 MiB each. Each `network.fetch`
+call waits up to 30 seconds (clamped to the active plugin request's remaining
+60-second wall-clock deadline); a connection failure or 30-second server
+timeout returns `failed` (or `limit` if the overall 60-second request deadline
+expired).
+
+In the web client, when browser-direct `fetch` / `XmlHttpRequest` is used, the
+browser follows redirects before script code inspects them. When a request ends
+on another origin, no cookies were sent and CORS had to permit it, and its
+body is withheld: the plugin receives status `302` with the final `location`
+header (or `denied` for streams), and can follow it only if granted that origin.
+
+`network.stream` starts a host-managed streaming HTTP(S) response without
+blocking the synchronous Wasm instance:
+
+- It accepts the same `url`, `method`, `headers`, and `body` parameters as
+  `network.fetch` (checked against the same `network:{origin}` grant,
+  loopback/self-origin rules, and `personal_plugins` workspace permission), plus
+  optional `format` (`"auto"`, `"sse"`, `"lines"`, or `"bytes"`) and optional
+  `instance` (an open view instance owned by the plugin). `"auto"` resolves
+  from the response `Content-Type` header (`text/event-stream` → `"sse"`,
+  `application/x-ndjson` / `application/ndjson` / `application/jsonl` →
+  `"lines"`, everything else → `"bytes"`).
+- `network.stream` returns `{"stream": "<id>"}` immediately. As response bytes
+  arrive, the host frames and coalesces them (flushing every 25 ms or 64 KiB)
+  and invokes `refmd_handle` with `network.chunk`, followed by a final
+  `network.end` (`reason`: `"eof"`, `"cancelled"`, `"timeout"`, `"limit"`, or
+  `"failed"`). When bound to `instance`, returning `{"updates": [...]}` from
+  `network.chunk` or `network.end` applies those view updates directly.
+- Each plugin may hold at most 4 concurrent streams; each framed SSE event or
+  line is at most 1 MiB, and cumulative bytes per stream are at most 64 MiB.
+  Streams enforce a 30-second initial response-header timeout, a 60-second idle
+  timeout between chunks, and a 300-second maximum total lifetime. Calling
+  `network.cancel` with `{"stream": "<id>"}`, closing the bound view
+  (`view.close`), or disabling/unloading the plugin aborts the underlying HTTP
+  connection immediately.
 
 ### 2.6 Document metadata
 
@@ -243,9 +296,10 @@ in the engine, independently of the WebAssembly engine.
 
 | Capability | Allows |
 | --- | --- |
-| `documents:read` | Reading the documents of the workspaces the user chooses for the plugin, their metadata, and their attachments |
+| `documents:read` | Reading the documents of the workspaces the user chooses for the plugin, their metadata, link graph, revision history, comment threads, and attachments |
 | `documents:write` | Changing, creating, renaming, moving, and deleting those documents and folders, and adding attachments, within the user's own permissions |
-| `network:{origin}` | HTTPS requests to one origin, such as `https://api.github.com`; an origin is `https://` followed by a host name and an optional port |
+| `comments:write` | Creating comment threads, replying to threads, and resolving or reopening threads on documents in chosen workspaces (or given in the request), within the user's own `comment` permission |
+| `network:{origin}` | HTTP(S) requests (`network.fetch`, `network.stream`) to one origin: `https://` followed by a host name and optional port (e.g. `https://api.github.com`), or explicit-port loopback `http://127.0.0.1:<port>`, `http://[::1]:<port>`, or `http://localhost:<port>` (`1 <= port <= 65535`) for local services on the user's device |
 | `credentials` | Storing and reading the plugin's own secrets on the device |
 | `notifications` | Showing notifications |
 
@@ -298,8 +352,9 @@ OFF) and its per-workspace grants take precedence over personal settings
 `capabilities` lists the capabilities the plugin may ask for, where
 `network:user` stands for origins the user chooses (section 3). For workspace
 plugins, capabilities and allowed servers are granted per workspace; for
-personal plugins, workspace document access (`documents:read` /
-`documents:write`) and network access additionally require the member's role
+personal plugins, workspace document access (`documents:read`,
+`documents:write`, `comments:write`), network access (`network.fetch`,
+`network.stream`), and `view.presence` additionally require the member's role
 to hold `personal_plugins` in that workspace. `format` is
 the version of this specification's views and contributions the plugin is
 written for; this document specifies format 1, and a client refuses to
@@ -496,7 +551,7 @@ markup that is not well formed, and the client draws these elements:
 | Links | `a` | Section 5.8 |
 | Images | `img`, `svg` | Section 5.8 |
 | Menus and popovers | `refmd-menu`, and any element with `popover` | Section 5.4 |
-| Client parts | `refmd-icon`, `refmd-markdown`, `refmd-list`, `refmd-timer`, `refmd-clock` | Section 5.7 |
+| Client parts | `refmd-icon`, `refmd-markdown`, `refmd-list`, `refmd-timer`, `refmd-clock`, `refmd-audio` | Section 5.7 |
 
 Other elements are drawn as their content. `script`, `style`, `iframe`,
 `object`, `embed`, `video`, `audio`, `canvas`, `template`, `noscript`, `link`,
@@ -520,8 +575,9 @@ Elements take these attributes:
   `data-target` (sections 5.4 and 5.8);
 - for controls, `value`, `checked`, `disabled`, `placeholder`, `type`,
   `name`, `rows`, `min`, `max`, `step`, `selected`, and `for`; for links and
-  images, `href`, `src`, `alt`, `width`, and `height`; `open` for `details`
-  and `datetime` for `time`.
+  images, `href`, `src`, `alt`, `width`, and `height`; `attachment`, `loop`,
+  and `controls` for `refmd-audio`; `open` for `details` and `datetime` for
+  `time`.
 
 ### 5.4 Events
 
@@ -549,6 +605,8 @@ What the user does in a view is sent to the plugin as `view.event`, with
 | `wheel` | Scroll/zoom wheel input over the element (coalesced per frame) | Elements whose `data-events` has `wheel` | `{"x", "y", "dx", "dy"}` (element-local coordinates) |
 | `resize` | The element's laid-out dimensions changed (coalesced per frame) | Elements whose `data-events` has `resize` | `{"width", "height"}` |
 | `checkbox` | A GFM task checkbox inside `<refmd-markdown>` was toggled | `refmd-markdown` whose `data-events` has `checkbox` | `{"index", "checked"}` |
+| `play`, `pause`, `ended` | Audio playback started, paused, or reached the end of the track | `refmd-audio` whose `data-events` names them | `null` |
+| `timer` | A view-scoped timer scheduled with `view.timer` fired | `view.timer` (`target` is the timer's `id`) | `{"id", "repeat"}` |
 
 `target` is the element's `id`; an element without one sends nothing.
 `fields` holds the value of every field of the view whose value changed since
@@ -639,6 +697,7 @@ These elements are parts the client draws itself:
 | `refmd-list` | `items`, the name of an array in the data; `template`; `key`, the name of each item's identifier | A long list, drawn as it is scrolled: the client fills `template` with each item it shows, as the variable `item`, so that a list of thousands of items costs only what is visible. Updates add, replace, and remove items by their key (section 5.9). Views that embed a `refmd-list` declare `overflow-y: hidden` on their root container when they want the list itself to own vertical scrolling. |
 | `refmd-timer` | `from` or `until`, a time in milliseconds since 1970-01-01T00:00:00Z; `format`, `strftime` fields | The time elapsed since `from`, or left until `until`, updated by the client every second; it sends `end` when a countdown reaches zero |
 | `refmd-clock` | `format` | The local time, updated by the client |
+| `refmd-audio` | `attachment`, an attachment ID or `./attachments/<id>` path belonging to the view's bound document; `loop`, optional boolean; `data-events="play pause ended"` | A client-drawn audio player bar (play/pause, seek bar, elapsed/duration time, mute, and loop toggle). Plays decrypted attachment bytes (at most 64 MiB) strictly from memory without temporary files (threat model, C4); external URLs and attachments of other documents are refused, and raw HTML `<audio>` remains dropped (C11). |
 
 Regular expressions are those of Rust's `regex` crate, which run in time
 linear in the text, at most 1 KiB long.
@@ -704,6 +763,22 @@ loses nothing; updates draw less, which matters for large views.
 `view.update` applies updates to a view outside of its events, as when a
 background task fetched new data, a `documents.changed` event changed what a
 view of all documents shows, or an event of one view changes another.
+
+`view.timer` schedules or cancels (`delay_ms: null`) short-period or one-shot
+timers scoped to an open view `instance` (at most 16 concurrent timers per
+view; `16..=3,600,000` ms for one-shot, `50..=3,600,000` ms when `repeat` is
+`true`). Repeating ticks coalesce while the plugin is busy so queues cannot
+build up, and all timers of a view are cancelled automatically when the view
+closes.
+
+`view.presence` broadcasts ephemeral per-view collaborator state (such as a
+board cursor or selected card ID, at most 4 KiB of JSON, throttled to 10 Hz,
+or `null` to clear) on document-bound views. Payloads are end-to-end encrypted
+with the document's key via `PresenceV2` over the resource's existing realtime
+channel (zero server inspection) and delivered via the `view.presence` client
+request strictly to peers currently viewing the exact same
+`(document, plugin, view)` tuple. Peer entries expire after 30 seconds without
+refresh and depart automatically when the view closes or switches documents.
 
 ### 5.10 Interactive 2D surfaces
 
@@ -945,10 +1020,34 @@ A plugin stores data in the three places of the
 - the collaborative state of documents of its own types;
 - a plugin data resource of each workspace, shared by the workspace's members.
 
-The host functions `data.get` and `data.set` (section 2.4) read and change a
-JSON value in these places. Changes are encrypted, signed, and synchronized
-like documents, and require the permissions for editing the resource that
-holds them.
+The host functions `data.get`, `data.set`, and `data.patch` (section 2.4) read
+and mutate structured JSON data in these places. Values are stored directly as
+nested mergeable Loro CRDT containers (`LoroMap` for JSON objects,
+`LoroMovableList` for JSON arrays, `LoroText` for text fields spliced via
+`text_splice`, and Loro primitives at scalar leaves), so concurrent edits on
+different devices merge deterministically without clobbering sibling fields.
+Changes are encrypted, signed, and synchronized like documents, and require
+the permissions for editing the resource that holds them.
+
+`data.patch` applies an array `ops` (at most 1,000 operations per call, maximum
+container nesting depth 32), where each operation's `path` is an array of map
+keys (strings) and list indices (non-negative integers):
+
+| `op` | Fields | Effect |
+| --- | --- | --- |
+| `set` | `path`, `value` | Sets the value at `path` (creating intermediate maps as needed; at `[]`, sets the root value) |
+| `merge` | `path`, `value` (JSON object) | Shallow-merges each key of `value` into the map at `path` |
+| `delete` | `path` | Deletes the map entry or removes the list element named by `path` |
+| `list_insert` | `path`, `index`, `value` | Inserts `value` at `index` (`0..=len`) in the `LoroMovableList` at `path` |
+| `list_push` | `path`, `value` | Appends `value` to the `LoroMovableList` at `path` (creating it if absent) |
+| `list_remove` | `path`, `index` | Removes the element at `index` from the list at `path` |
+| `list_move` | `path`, `from`, `to` | Moves an element within the `LoroMovableList` at `path` while preserving its identity |
+| `text_splice` | `path`, `index` (UTF-8 byte offset), `delete` (UTF-8 byte length), `insert` | Splices `LoroText` at `path` for character-level concurrent text merging |
+
+When `data.set` is called with a JSON object over an existing map, the engine
+diffs keys and leaves so unchanged fields are not re-written. Serialized plugin
+data per plugin is limited to 64 KiB on `document` and 8 MiB on `type_document`
+and `workspace`.
 
 The place `type_document` names a document of one of the plugin's own types
 (section 6.11); `document` names any document.
@@ -1019,10 +1118,15 @@ which plugin the document needs (F-EXT-6).
 - The document opens in a tab that shows the view the plugin returns for
   `view.open` with `view`, the type's identifier, `place` `document`, and
   `document`. The view's requests give the plugin the document, which it may
-  read and edit, and whose state it keeps with `data.get` and `data.set` and
-  the place `type_document`, without `documents:read` or `documents:write`.
-  The client asks for the view again when the document changes, as when
-  another device or member changed its data.
+  read and edit, and whose state it keeps with `data.get`, `data.set`, and
+  `data.patch` under the place `type_document`, without `documents:read` or
+  `documents:write`. Official structured document plugins (`org.refmd.canvas`
+  and `org.refmd.bases`) keep their live collaborative graph/view definitions
+  in `type_document` CRDT containers via `data.patch` (including `text_splice`
+  on Canvas card text) while maintaining a synchronized Markdown mirror for
+  **Open as Markdown** and Git synchronization. The client asks for the view
+  again when the document changes, as when another device or member changed its
+  data.
 - A document of a plugin-defined type opens in one pane: where documents
   open as a split view, it opens without one.
 - Without the plugin, or with it turned off, the tab says which plugin and
@@ -1180,7 +1284,10 @@ offers to save it or open it in another application.
 | Memory | 256 MiB per instance | Store limits in Wasmtime | Module memory maximum clamped to 256 MiB and enforced by the browser |
 | CPU & wall-clock time | 2 s CPU per request (including exports); 10 s CPU per `task.run`; 5 s `_initialize()` (desktop); 60 s wall-clock deadline per request | Epoch interruption + wall-clock deadline in Wasmtime | Worker termination timer (paused during host calls) + 60 s wall-clock deadline |
 | Key handling | 100 ms per `editor.key`, after which the editor acts on the key as usual | Measured by the client | Measured by the client |
-| RPC & bulk payloads | 8 MiB view messages; 96 MiB bulk messages (`process.export`/`import`, `attachment.create`, `network.fetch`, `document.create`/`edit`, `data.set`); 128 MiB cumulative host-call payload per request | Checked by the dispatcher | Checked by the dispatcher |
+| RPC & bulk payloads | 8 MiB view messages; 96 MiB bulk messages (`process.export`/`import`, `attachment.create`, `network.fetch`, `network.stream`, `document.create`/`edit`, `data.set`, `data.patch`); 128 MiB cumulative host-call payload per request | Checked by the dispatcher | Checked by the dispatcher |
+| Network & streaming | `network.fetch`: 64 MiB request/response body, 30 s per-fetch timeout (clamped to 60 s request wall-clock deadline), ≤ 5 same-origin redirects; `network.stream`: ≤ 4 concurrent streams/plugin, 1 MiB/item, 64 MiB/stream, 30 s header / 60 s idle / 300 s lifetime | Enforced by native HTTP client & host runtime | Enforced by Worker/Companion bridge & host runtime |
+| Plugin data, comments & media | `data.set`/`data.patch`: 64 KiB on `document`, 8 MiB on `type_document`/`workspace`, ≤ 1,000 ops/patch, nesting depth ≤ 32; `comments.create`: ≤ 16 KiB UTF-8 text; `<refmd-audio>`: ≤ 64 MiB bound-document attachment in memory | Checked by the engine & client | Checked by the engine & client |
+| View timers & presence | `view.timer`: ≤ 16 active timers/view (`16..=3,600,000` ms one-shot, `50..=3,600,000` ms repeat); `view.presence`: ≤ 4 KiB JSON state, 10 Hz outbound throttle, 30 s peer TTL | Enforced by the client | Enforced by the client |
 | Renderer SVG | 4 MiB of SVG; 5,000 SVG elements; nesting depth 64; 20,000 `<use>` expansions | Checked by the sanitizer | Checked by the sanitizer |
 | View answers | 8 MiB of data/output; 50,000 elements (2,000 per `refmd-list` row); 8 actions (title ≤ 120 chars, action label ≤ 64 chars); 256 updates per call; 64 queued updates | Checked by the client | Checked by the client |
 | Templates | 250,000 steps per filling, 32 levels of includes/macros/nesting, 100,000 items per collection | Checked by the client | Checked by the client |
@@ -1245,17 +1352,23 @@ Both desktop and web hosts share the same engine host-function implementation
   encrypted store.
 - **Web:** Each enabled plugin runs in a dedicated Web Worker, blocking on a
   `SharedArrayBuffer` for page/engine host calls (requiring cross-origin
-  isolation). The worker handles `time.now`, `time.offset`, and `network.fetch`
-  (first checking `Permission::PersonalPlugins` via `network.check`, sending no
-  cookies, never using RefMD's Git relay, and refusing same-origin requests).
-  When the optional **RefMD Companion** browser extension (`extension/`) is
-  active on the current origin, validated `network.fetch` calls are bridged via
-  the main thread (`window.postMessage`) to the extension's background worker so
-  plugins can reach non-CORS HTTPS APIs directly from the user's browser;
-  otherwise the worker falls back to browser-direct CORS `XmlHttpRequest`.
-  Official plugins are published at `/plugins/web/{prefix}.wasm`, fetched on
-  demand, verified against their full SHA-384 hash, and cached by the
-  browser/service worker.
+  isolation). The worker and page coordinate `time.now`, `time.offset`,
+  `network.fetch`, and `network.stream` (first checking
+  `Permission::PersonalPlugins` via `network.check`, sending no cookies, never
+  using RefMD's Git relay, and refusing RefMD's own origin and cross-alias
+  loopback ports). When the optional **RefMD Companion** browser extension
+  (`extension/`) is active on the current origin, validated `network.fetch` and
+  `network.stream` calls are bridged via `window.postMessage` to the
+  extension's background service worker so plugins can reach non-CORS HTTPS and
+  explicit-port loopback HTTP (`127.0.0.1:<port>`, `localhost:<port>`) APIs
+  directly from the user's browser; otherwise the client falls back to
+  browser-direct CORS `XmlHttpRequest` / `fetch` `ReadableStream` (note:
+  Chromium MV3 `<all_urls>` does not match bracketed IPv6 `http://[::1]:*`, so
+  `[::1]` uses direct browser `fetch` and requires CORS headers, making
+  `127.0.0.1` or `localhost` preferable for local tools without CORS). Official
+  plugins are published at `/plugins/web/{prefix}.wasm`, fetched on demand,
+  verified against their full SHA-384 hash, and cached by the browser/service
+  worker.
 
 ## 9. Development
 

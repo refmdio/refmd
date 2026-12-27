@@ -123,6 +123,94 @@ pub struct SearchHit {
     pub excerpt: String,
 }
 
+/// One outgoing link returned by `links.outgoing`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutgoingLink {
+    #[serde(default)]
+    pub document: Option<String>,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub text: String,
+}
+
+/// One revision entry returned by `history.list`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocumentRevision {
+    pub version: String,
+    pub at: u64,
+    pub mine: bool,
+    #[serde(default)]
+    pub author: Option<String>,
+}
+
+/// Reconstructed document snapshot returned by `history.get`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocumentSnapshot {
+    pub document: String,
+    pub version: String,
+    pub at: u64,
+    pub mine: bool,
+    #[serde(default)]
+    pub author: Option<String>,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub text: String,
+}
+
+/// One comment inside a [`CommentThread`] returned by `comments.list`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommentEntry {
+    pub comment: String,
+    #[serde(default)]
+    pub author: Option<String>,
+    pub mine: bool,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub text: String,
+    pub created: u64,
+    #[serde(default)]
+    pub edited: Option<u64>,
+    #[serde(default)]
+    pub deleted: bool,
+}
+
+/// One comment thread returned by `comments.list`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommentThread {
+    pub thread: String,
+    pub resolved: bool,
+    #[serde(default)]
+    pub range: Option<SelectionRange>,
+    #[serde(default)]
+    pub comments: Vec<CommentEntry>,
+}
+
+/// Parameters for `comments.create`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CreateComment {
+    pub document: String,
+    pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thread: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub range: Option<SelectionRange>,
+}
+
+/// Result of `comments.create`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreatedComment {
+    pub thread: String,
+    pub comment: String,
+}
+
+/// Result of `comments.resolve`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResolvedCommentThread {
+    pub thread: String,
+    pub resolved: bool,
+}
+
 /// A document's full text and metadata returned by `document.get`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Document {
@@ -263,6 +351,38 @@ pub struct FetchRequest {
     pub body: Option<String>,
 }
 
+/// Framing mode for `network.stream` (section 2.5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StreamFormat {
+    Auto,
+    Sse,
+    Lines,
+    Bytes,
+}
+
+/// Parameters for `network.stream` (section 2.5).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct StreamRequest {
+    pub url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub method: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub format: Option<StreamFormat>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub instance: Option<String>,
+}
+
+/// Handle returned by `network.stream`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartedStream {
+    pub stream: String,
+}
+
 /// Result of `network.fetch` (section 2.5).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FetchResponse {
@@ -401,6 +521,48 @@ pub fn search(query: &SearchQuery) -> Result<Vec<SearchHit>, Error> {
     call("search", query)
 }
 
+pub fn links_outgoing(document: &str) -> Result<Vec<OutgoingLink>, Error> {
+    call("links.outgoing", &json!({ "document": document }))
+}
+
+pub fn links_backlinks(document: &str) -> Result<Vec<DocumentSummary>, Error> {
+    call("links.backlinks", &json!({ "document": document }))
+}
+
+pub fn history_list(document: &str, limit: Option<usize>) -> Result<Vec<DocumentRevision>, Error> {
+    let params = match limit {
+        Some(limit) => json!({ "document": document, "limit": limit }),
+        None => json!({ "document": document }),
+    };
+    call("history.list", &params)
+}
+
+pub fn history_get(document: &str, version: &str) -> Result<DocumentSnapshot, Error> {
+    call(
+        "history.get",
+        &json!({ "document": document, "version": version }),
+    )
+}
+
+pub fn comments_list(document: &str) -> Result<Vec<CommentThread>, Error> {
+    call("comments.list", &json!({ "document": document }))
+}
+
+pub fn comments_create(request: &CreateComment) -> Result<CreatedComment, Error> {
+    call("comments.create", request)
+}
+
+pub fn comments_resolve(
+    document: &str,
+    thread: &str,
+    resolved: bool,
+) -> Result<ResolvedCommentThread, Error> {
+    call(
+        "comments.resolve",
+        &json!({ "document": document, "thread": thread, "resolved": resolved }),
+    )
+}
+
 pub fn document_get(document: &str) -> Result<Document, Error> {
     call("document.get", &json!({ "document": document }))
 }
@@ -520,6 +682,15 @@ pub fn fetch(request: &FetchRequest) -> Result<FetchResponse, Error> {
     call("network.fetch", request)
 }
 
+pub fn network_stream(request: &StreamRequest) -> Result<StartedStream, Error> {
+    call("network.stream", request)
+}
+
+pub fn network_cancel(stream: &str) -> Result<(), Error> {
+    let _: Value = call("network.cancel", &json!({ "stream": stream }))?;
+    Ok(())
+}
+
 pub fn notify(title: &str, body: &str) -> Result<(), Error> {
     let _: Value = call("notify", &json!({ "title": title, "body": body }))?;
     Ok(())
@@ -553,6 +724,37 @@ pub fn view_update(instance: &str, updates: &[Value]) -> Result<(), Error> {
     let _: Value = call(
         "view.update",
         &json!({ "instance": instance, "updates": updates }),
+    )?;
+    Ok(())
+}
+
+/// Schedules or cancels (`delay_ms: None`) a view-scoped timer via `view.timer`.
+pub fn view_timer(
+    instance: &str,
+    id: &str,
+    delay_ms: Option<u64>,
+    repeat: bool,
+) -> Result<(), Error> {
+    let _: Value = call(
+        "view.timer",
+        &json!({
+            "instance": instance,
+            "id": id,
+            "delay_ms": delay_ms,
+            "repeat": repeat,
+        }),
+    )?;
+    Ok(())
+}
+
+/// Broadcasts or clears (`state: None`) ephemeral view-scoped presence via `view.presence`.
+pub fn view_presence<T: Serialize>(instance: &str, state: Option<&T>) -> Result<(), Error> {
+    let _: Value = call(
+        "view.presence",
+        &json!({
+            "instance": instance,
+            "state": state,
+        }),
     )?;
     Ok(())
 }
@@ -614,6 +816,42 @@ mod tests {
         assert_eq!(
             answer,
             json!({ "template": "main", "data": { "count": 3 }, "title": "Counter" })
+        );
+    }
+
+    #[test]
+    fn stream_and_comment_requests_serialize_to_protocol_shape() {
+        let stream = StreamRequest {
+            url: "http://localhost:11434/api/chat".into(),
+            method: Some("POST".into()),
+            headers: BTreeMap::new(),
+            body: Some("e30=".into()),
+            format: Some(StreamFormat::Lines),
+            instance: Some("inst-1".into()),
+        };
+        assert_eq!(
+            serde_json::to_value(&stream).unwrap(),
+            json!({
+                "url": "http://localhost:11434/api/chat",
+                "method": "POST",
+                "body": "e30=",
+                "format": "lines",
+                "instance": "inst-1",
+            })
+        );
+        let comment = CreateComment {
+            document: "ws1.d1".into(),
+            text: "Looks good".into(),
+            thread: None,
+            range: Some(SelectionRange { start: 0, end: 5 }),
+        };
+        assert_eq!(
+            serde_json::to_value(&comment).unwrap(),
+            json!({
+                "document": "ws1.d1",
+                "text": "Looks good",
+                "range": { "start": 0, "end": 5 },
+            })
         );
     }
 }

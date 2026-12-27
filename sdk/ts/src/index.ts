@@ -91,6 +91,59 @@ export interface SearchHit {
   excerpt?: string;
 }
 
+export interface OutgoingLink {
+  document: string | null;
+  title: string | null;
+  path: string | null;
+  text: string;
+}
+
+export interface DocumentRevision {
+  version: string;
+  at: number;
+  mine: boolean;
+  author: string | null;
+}
+
+export interface DocumentSnapshot extends DocumentRevision {
+  document: string;
+  text: string;
+}
+
+export interface CommentEntry {
+  comment: string;
+  author: string | null;
+  mine: boolean;
+  text: string;
+  created: number;
+  edited: number | null;
+  deleted: boolean;
+}
+
+export interface CommentThread {
+  thread: string;
+  resolved: boolean;
+  range: SelectionRange | null;
+  comments: CommentEntry[];
+}
+
+export interface CreateCommentRequest {
+  document: string;
+  text: string;
+  thread?: string | null;
+  range?: SelectionRange | null;
+}
+
+export interface CreatedComment {
+  thread: string;
+  comment: string;
+}
+
+export interface ResolvedCommentThread {
+  thread: string;
+  resolved: boolean;
+}
+
 export interface DocumentContent {
   document: string;
   workspace?: string;
@@ -165,6 +218,17 @@ export interface FetchResponse {
   status: number;
   headers: Record<string, string> | [string, string][];
   body?: string | null;
+}
+
+export type StreamFormat = "auto" | "sse" | "lines" | "bytes";
+
+export interface StreamRequest extends FetchRequest {
+  format?: StreamFormat;
+  instance?: string | null;
+}
+
+export interface StartedStream {
+  stream: string;
 }
 
 export interface SelectionRange {
@@ -282,6 +346,43 @@ export const host = {
       query as unknown as Record<string, unknown>,
     );
   },
+  linksOutgoing(document: string): OutgoingLink[] {
+    return call<OutgoingLink[]>("links.outgoing", { document });
+  },
+  linksBacklinks(document: string): DocumentSummary[] {
+    return call<DocumentSummary[]>("links.backlinks", { document });
+  },
+  historyList(document: string, limit?: number): DocumentRevision[] {
+    return call<DocumentRevision[]>(
+      "history.list",
+      limit !== undefined ? { document, limit } : { document },
+    );
+  },
+  historyGet(document: string, version: string): DocumentSnapshot {
+    return call<DocumentSnapshot>("history.get", { document, version });
+  },
+
+  // Comments
+  commentsList(document: string): CommentThread[] {
+    return call<CommentThread[]>("comments.list", { document });
+  },
+  commentsCreate(request: CreateCommentRequest): CreatedComment {
+    return call<CreatedComment>(
+      "comments.create",
+      request as unknown as Record<string, unknown>,
+    );
+  },
+  commentsResolve(
+    document: string,
+    thread: string,
+    resolved: boolean,
+  ): ResolvedCommentThread {
+    return call<ResolvedCommentThread>("comments.resolve", {
+      document,
+      thread,
+      resolved,
+    });
+  },
 
   // Folders
   foldersList(workspace?: string): FolderSummary[] {
@@ -334,6 +435,9 @@ export const host = {
   dataSet(place: DataPlace, value: unknown): void {
     call("data.set", { place, value });
   },
+  dataPatch(place: DataPlace, ops: Record<string, unknown>[]): void {
+    call("data.patch", { place, ops });
+  },
   credentialGet(name: string): string | null {
     return call<string | null>("credentials.get", { name });
   },
@@ -344,6 +448,12 @@ export const host = {
   // Network
   fetch(request: FetchRequest): FetchResponse {
     return call<FetchResponse>("network.fetch", { ...request });
+  },
+  networkStream(request: StreamRequest): StartedStream {
+    return call<StartedStream>("network.stream", { ...request });
+  },
+  networkCancel(stream: string): void {
+    call("network.cancel", { stream });
   },
 
   // Settings
@@ -371,6 +481,17 @@ export const host = {
   // UI & Progress
   viewUpdate(instance: string, updates: unknown[]): void {
     call("view.update", { instance, updates });
+  },
+  viewTimer(
+    instance: string,
+    id: string,
+    delayMs: number | null,
+    repeat = false,
+  ): void {
+    call("view.timer", { instance, id, delay_ms: delayMs, repeat });
+  },
+  viewPresence(instance: string, state: unknown): void {
+    call("view.presence", { instance, state: state ?? null });
   },
   notify(title: string, body = ""): void {
     call("notify", { title, body });

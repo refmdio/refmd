@@ -35,6 +35,13 @@ int main(void) {
         REFMD_METHOD_DOCUMENT_MOVE,
         REFMD_METHOD_DOCUMENT_DELETE,
         REFMD_METHOD_SEARCH,
+        REFMD_METHOD_LINKS_OUTGOING,
+        REFMD_METHOD_LINKS_BACKLINKS,
+        REFMD_METHOD_HISTORY_LIST,
+        REFMD_METHOD_HISTORY_GET,
+        REFMD_METHOD_COMMENTS_LIST,
+        REFMD_METHOD_COMMENTS_CREATE,
+        REFMD_METHOD_COMMENTS_RESOLVE,
         REFMD_METHOD_FOLDERS_LIST,
         REFMD_METHOD_FOLDER_CREATE,
         REFMD_METHOD_FOLDER_RENAME,
@@ -46,9 +53,12 @@ int main(void) {
         REFMD_METHOD_ATTACHMENT_DELETE,
         REFMD_METHOD_DATA_GET,
         REFMD_METHOD_DATA_SET,
+        REFMD_METHOD_DATA_PATCH,
         REFMD_METHOD_CREDENTIALS_GET,
         REFMD_METHOD_CREDENTIALS_SET,
         REFMD_METHOD_NETWORK_FETCH,
+        REFMD_METHOD_NETWORK_STREAM,
+        REFMD_METHOD_NETWORK_CANCEL,
         REFMD_METHOD_SETTINGS_GET,
         REFMD_METHOD_SETTINGS_SET,
         REFMD_METHOD_WORKSPACE_OPEN,
@@ -56,12 +66,14 @@ int main(void) {
         REFMD_METHOD_COMMANDS_LIST,
         REFMD_METHOD_COMMANDS_RUN,
         REFMD_METHOD_VIEW_UPDATE,
+        REFMD_METHOD_VIEW_TIMER,
+        REFMD_METHOD_VIEW_PRESENCE,
         REFMD_METHOD_NOTIFY,
         REFMD_METHOD_PROGRESS_SET,
     };
 
     size_t n = sizeof(methods) / sizeof(methods[0]);
-    assert(n == 34);
+    assert(n == 46);
 
     for (size_t i = 0; i < n; i++) {
         size_t out_len = 0;
@@ -78,6 +90,6 @@ int main(void) {
     assert(strstr(cleared, "\"progress.set\"") != NULL);
     free(cleared);
 
-    assert(call_count == 35);
+    assert(call_count == 47);
     return 0;
 }

@@ -1,6 +1,6 @@
 # RefMD Zig Plugin SDK (`sdk/zig`)
 
-Zero-dependency `wasm32-wasi` SDK covering all 34 RefMD host API methods (`../host-api.json`).
+Zero-dependency `wasm32-wasi` SDK covering all 46 RefMD host API methods (`../host-api.json`).
 
 Fetch a versioned SDK release tarball directly via `zig fetch --save`:
 
