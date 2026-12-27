@@ -275,7 +275,12 @@ impl PluginView {
         self.ensure_index();
         let live = &self.structural_index.live_ids;
         let live_md = &self.structural_index.live_markdown_keys;
+        let live_audio = &self.structural_index.live_audio_keys;
         let live_details = &self.structural_index.live_details_keys;
+        // Always stop and release removed `<refmd-audio>` players immediately.
+        self.audio_players
+            .borrow_mut()
+            .retain(|key, _| live_audio.contains(key));
         let row_md: HashSet<&String> = self
             .vlists
             .row_owned_markdowns

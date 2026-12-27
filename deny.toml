@@ -68,6 +68,58 @@ allow = ["MPL-2.0"]
 crate = "dtoa-short"
 allow = ["MPL-2.0"]
 
+# Reviewed: Symphonia's pure-Rust in-memory audio container demuxers and codecs,
+# used unmodified via rodio to play decrypted `<refmd-audio attachment="...">`
+# document attachments without temporary files. MPL-2.0 is copyleft per file,
+# and their source remains available from crates.io.
+[[licenses.exceptions]]
+crate = "symphonia"
+allow = ["MPL-2.0"]
+
+[[licenses.exceptions]]
+crate = "symphonia-bundle-flac"
+allow = ["MPL-2.0"]
+
+[[licenses.exceptions]]
+crate = "symphonia-bundle-mp3"
+allow = ["MPL-2.0"]
+
+[[licenses.exceptions]]
+crate = "symphonia-codec-aac"
+allow = ["MPL-2.0"]
+
+[[licenses.exceptions]]
+crate = "symphonia-codec-pcm"
+allow = ["MPL-2.0"]
+
+[[licenses.exceptions]]
+crate = "symphonia-codec-vorbis"
+allow = ["MPL-2.0"]
+
+[[licenses.exceptions]]
+crate = "symphonia-core"
+allow = ["MPL-2.0"]
+
+[[licenses.exceptions]]
+crate = "symphonia-format-isomp4"
+allow = ["MPL-2.0"]
+
+[[licenses.exceptions]]
+crate = "symphonia-format-ogg"
+allow = ["MPL-2.0"]
+
+[[licenses.exceptions]]
+crate = "symphonia-format-riff"
+allow = ["MPL-2.0"]
+
+[[licenses.exceptions]]
+crate = "symphonia-metadata"
+allow = ["MPL-2.0"]
+
+[[licenses.exceptions]]
+crate = "symphonia-utils-xiph"
+allow = ["MPL-2.0"]
+
 # Reviewed: these are the sources of SQLite (public-domain dedication, the
 # "blessing"), SQLCipher (BSD-3-Clause), and LibTomCrypt (public domain or
 # WTFPL), compiled into the client's local database. Both licenses are

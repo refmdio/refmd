@@ -83,6 +83,8 @@ zeroize.workspace = true
 tokio = { workspace = true, features = ["io-util", "sync", "time"] }
 flate2.workspace = true
 tar.workspace = true
+# In-memory audio attachment playback for `<refmd-audio attachment="...">` (zero temp files, C4).
+rodio = { version = "0.23.0", default-features = false, features = ["playback", "flac", "mp3", "mp4", "vorbis", "wav"] }
 
 [dev-dependencies]
 gpui-kit = { version = "1.0.0", default-features = false, features = ["gpui-fast", "test-support"] }
@@ -114,6 +116,8 @@ wasm-bindgen-futures.workspace = true
 web-sys = { workspace = true, features = [
     "AbortController",
     "AbortSignal",
+    "Blob",
+    "BlobPropertyBag",
     "console",
     "CredentialCreationOptions",
     "CredentialRequestOptions",
@@ -126,7 +130,9 @@ web-sys = { workspace = true, features = [
     "File",
     "FileList",
     "Headers",
+    "HtmlAudioElement",
     "HtmlElement",
+    "HtmlMediaElement",
     "History",
     "HtmlFormElement",
     "Location",
@@ -142,6 +148,7 @@ web-sys = { workspace = true, features = [
     "ServiceWorkerContainer",
     "ServiceWorkerUpdateViaCache",
     "SubtleCrypto",
+    "Url",
     "Window",
     "Worker",
     "WorkerOptions",

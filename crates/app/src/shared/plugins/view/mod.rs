@@ -6,6 +6,7 @@
 //! `view.event`; the plugin answers with a whole view or with updates, and
 //! what the user did with elements that keep their identifiers stays.
 
+mod audio;
 mod caches;
 mod controls;
 mod lifecycle;
@@ -40,6 +41,7 @@ use super::markup::{Element, Node};
 use super::template::Templates;
 use crate::shared::theme_style::{PartStyle, States, Stylesheet};
 use crate::shared::theme_values::{Display as CssDisplay, Length};
+pub use audio::{MAX_AUDIO_ATTACHMENT_BYTES, is_audio_attachment_path};
 pub use caches::svg_size;
 use caches::{cached_inline_svg, hash_of, inline_style, marks_regex};
 pub(crate) use caches::{
@@ -222,6 +224,12 @@ pub struct PluginView {
     /// Decoded attachment images belonging to `self.document`, keyed by
     /// normalized relative path (`attachments/<name>`).
     attachment_images: Arc<Mutex<HashMap<String, Arc<Image>>>>,
+    /// Decrypted audio attachment bytes belonging to `self.document`, keyed by
+    /// normalized relative path (`attachments/<name>`), capped at 64 MiB each.
+    attachment_audios: Arc<Mutex<HashMap<String, Arc<[u8]>>>>,
+    /// Active in-memory `<refmd-audio>` players keyed by element ID or `ElementId`.
+    audio_players: RefCell<HashMap<String, audio::AudioPlayerEntry>>,
+    audio_poll_task: Option<Task<()>>,
     /// Incremented whenever `attachment_images` updates so cached markdown
     /// views redraw images.
     attachment_generation: u64,

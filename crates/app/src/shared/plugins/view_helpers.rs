@@ -736,6 +736,7 @@ pub(super) struct StructuralIndex {
     pub(super) drop_kinds: HashSet<String>,
     pub(super) live_ids: HashSet<String>,
     pub(super) live_markdown_keys: HashSet<String>,
+    pub(super) live_audio_keys: HashSet<String>,
     pub(super) live_details_keys: HashSet<String>,
 }
 
@@ -843,6 +844,13 @@ impl StructuralIndex {
                 let eid = element_id_for(view_id, element, path);
                 self.live_markdown_keys.insert(format!("{eid:?}"));
             }
+            if element.tag == "refmd-audio" {
+                let key = element
+                    .id()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("{:?}", element_id_for(view_id, element, path)));
+                self.live_audio_keys.insert(key);
+            }
             if element.tag == "details" {
                 let key = element
                     .id()
@@ -910,6 +918,7 @@ pub(super) fn is_block_tag(tag: &str) -> bool {
             | "hr"
             | "details"
             | "refmd-markdown"
+            | "refmd-audio"
             | "refmd-list"
             | "textarea"
     )

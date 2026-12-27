@@ -234,16 +234,30 @@ impl<B: Hooks> Workbench<B> {
                     lower.rsplit_once('.').map(|(_, ext)| ext),
                     Some("png" | "jpg" | "jpeg" | "gif" | "webp" | "svg")
                 );
-                if !is_image {
+                let is_audio = crate::shared::plugins::view::is_audio_attachment_path(&lower);
+                if !is_image && !is_audio {
                     continue;
                 }
                 let data_reply = source.data(workspace, attachment_id);
                 let target = target.clone();
                 let expected_doc = expected_doc.clone();
                 crate::shared::backend::settle(this, cx, data_reply, move |_, bytes, cx| {
-                    if let Ok(Some(bytes)) = bytes
-                        && let crate::shared::preview::Rendered::Image(image, _, _) =
-                            crate::shared::preview::attached_image(bytes)
+                    let Ok(Some(bytes)) = bytes else {
+                        return;
+                    };
+                    if is_audio {
+                        if bytes.len() <= crate::shared::plugins::view::MAX_AUDIO_ATTACHMENT_BYTES {
+                            let shared_bytes: std::sync::Arc<[u8]> = bytes.into();
+                            target.update(cx, |view, cx| {
+                                if view.document() == Some(expected_doc.as_str()) {
+                                    view.insert_attachment_audio(key, shared_bytes, cx);
+                                }
+                            });
+                        }
+                        return;
+                    }
+                    if let crate::shared::preview::Rendered::Image(image, _, _) =
+                        crate::shared::preview::attached_image(bytes)
                     {
                         target.update(cx, |view, cx| {
                             if view.document() == Some(expected_doc.as_str()) {

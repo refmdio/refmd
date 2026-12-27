@@ -62,12 +62,17 @@ impl PluginView {
             calls.set_view(&instance, Some(&plugin));
         }
         let presence_depart: super::PresenceDepartHook = Rc::default();
+        let attachment_audios: Arc<std::sync::Mutex<HashMap<String, Arc<[u8]>>>> = Arc::default();
         // The plugin forgets the instance once it is gone, and any active
         // `view.presence` session broadcasts an immediate departure.
         cx.on_release({
             let (host, plugin, instance) = (host.clone(), plugin.clone(), instance.clone());
             let presence_depart = presence_depart.clone();
+            let attachment_audios_cleanup = attachment_audios.clone();
             move |_, cx| {
+                if let Ok(mut audios) = attachment_audios_cleanup.lock() {
+                    audios.clear();
+                }
                 if let Some(mut depart) = presence_depart.borrow_mut().take() {
                     depart();
                 }
@@ -158,6 +163,9 @@ impl PluginView {
             presence_ttl_task: None,
             markdowns: RefCell::default(),
             attachment_images: Arc::default(),
+            attachment_audios,
+            audio_players: RefCell::default(),
+            audio_poll_task: None,
             attachment_generation: 0,
             focused_field: None,
             focused_path: None,
@@ -329,13 +337,14 @@ impl PluginView {
         cx.notify();
     }
 
-    /// Clears cached decrypted image attachments (e.g. when this view switches
-    /// to another document) and bumps `attachment_generation` so cached
-    /// `<refmd-markdown>` views immediately drop previous-document images.
+    /// Clears cached decrypted image and audio attachments (e.g. when this view
+    /// switches to another document), stops any playing `<refmd-audio>` tracks,
+    /// and bumps `attachment_generation`.
     fn clear_attachment_images(&mut self) {
         if let Ok(mut map) = self.attachment_images.lock() {
             map.clear();
         }
+        self.clear_attachment_audios();
         self.attachment_generation = self.attachment_generation.wrapping_add(1);
     }
 
@@ -701,6 +710,8 @@ impl PluginView {
         self.peer_presence.clear();
         self.pending_presence_notify = false;
         self.presence_ttl_task = None;
+        self.audio_poll_task = None;
+        self.audio_players.borrow_mut().clear();
         self.session_generation = self.session_generation.wrapping_add(1);
         self.queue.clear();
         self.input_debounce.clear();

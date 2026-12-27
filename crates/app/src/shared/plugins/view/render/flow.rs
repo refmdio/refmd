@@ -228,6 +228,7 @@ impl PluginView {
             "refmd-markdown" => {
                 self.markdown(element, element_id, refinement, rctx.steps, font, cx)
             }
+            "refmd-audio" => self.render_audio(element, element_id, refinement, cx),
             "refmd-list" => {
                 let child_ctx = rctx.child(font, pre, None);
                 self.list(element, element_id, refinement, &child_ctx, cx)

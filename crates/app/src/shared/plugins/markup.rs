@@ -122,6 +122,7 @@ const ELEMENTS: &[&str] = &[
     "refmd-menu",
     "refmd-icon",
     "refmd-markdown",
+    "refmd-audio",
     "refmd-list",
     "refmd-timer",
     "refmd-clock",
@@ -190,6 +191,7 @@ fn takes(tag: &str, attribute: &str) -> bool {
         "time" => &["datetime"],
         "refmd-icon" => &["name", "label"],
         "refmd-markdown" => &["document", "marks", "mark-class"],
+        "refmd-audio" => &["attachment", "loop"],
         "refmd-list" => &["items", "template", "key"],
         "refmd-timer" => &["from", "until", "format"],
         "refmd-clock" => &["format"],
@@ -693,6 +695,10 @@ mod tests {
     )]
     #[case::style("<style>body { display: none }</style><div>ok</div>", "style")]
     #[case::object("<object data=\"x\"></object><div>ok</div>", "object")]
+    #[case::raw_audio(
+        "<audio src=\"https://evil.example/a.mp3\" autoplay></audio><div>ok</div>",
+        "audio"
+    )]
     fn disallowed_elements_are_stripped(#[case] html: &str, #[case] forbidden_tag: &str) {
         let mut report = Vec::new();
         let nodes = parse(html, &mut report);
@@ -713,6 +719,14 @@ mod tests {
     #[case::onerror("<img src=\"x\" onerror=\"alert(1)\">", "onerror")]
     #[case::onload("<div id=\"d\" onload=\"alert(1)\">x</div>", "onload")]
     #[case::srcdoc("<div id=\"d\" srcdoc=\"<script>1</script>\">x</div>", "srcdoc")]
+    #[case::audio_src(
+        "<refmd-audio id=\"a1\" attachment=\"./attachments/a.mp3\" src=\"https://evil.example/a.mp3\"></refmd-audio>",
+        "src"
+    )]
+    #[case::audio_autoplay(
+        "<refmd-audio id=\"a1\" attachment=\"./attachments/a.mp3\" autoplay></refmd-audio>",
+        "autoplay"
+    )]
     #[case::invalid_id("<div id=\"bad id with spaces\">x</div>", "id")]
     fn disallowed_attributes_and_invalid_ids_are_stripped(
         #[case] html: &str,

@@ -1447,3 +1447,173 @@ fn view_presence_throttles_outbound_delivers_peers_and_departs_on_close(cx: &mut
     });
     assert_eq!(sent_states.borrow().last(), Some(&None));
 }
+
+#[gpui_kit::test]
+fn refmd_audio_plays_bound_document_attachments_in_memory_blocks_external_and_clears_on_switch(
+    cx: &mut TestAppContext,
+) {
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
+    cx.update(gpui_kit::init);
+    // Synthesize a valid 8 kHz mono 16-bit PCM WAV (0.5 s = 4000 samples) in memory.
+    let make_wav = || -> Arc<[u8]> {
+        let sample_rate: u32 = 8_000;
+        let num_samples: u32 = 4_000;
+        let data_bytes: u32 = num_samples * 2;
+        let mut buf = Vec::with_capacity(44 + data_bytes as usize);
+        buf.extend_from_slice(b"RIFF");
+        buf.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+        buf.extend_from_slice(b"WAVEfmt ");
+        buf.extend_from_slice(&16u32.to_le_bytes());
+        buf.extend_from_slice(&1u16.to_le_bytes()); // PCM
+        buf.extend_from_slice(&1u16.to_le_bytes()); // 1 channel
+        buf.extend_from_slice(&sample_rate.to_le_bytes());
+        buf.extend_from_slice(&(sample_rate * 2).to_le_bytes());
+        buf.extend_from_slice(&2u16.to_le_bytes());
+        buf.extend_from_slice(&16u16.to_le_bytes());
+        buf.extend_from_slice(b"data");
+        buf.extend_from_slice(&data_bytes.to_le_bytes());
+        buf.resize(44 + data_bytes as usize, 0u8);
+        buf.into()
+    };
+
+    let mut manifest = Manifest::from_json(
+        br#"{
+            "id": "org.example.voice",
+            "name": "Voice Memo",
+            "version": "1.0.0",
+            "publisher": "Test",
+            "format": 1
+        }"#,
+    )
+    .unwrap();
+    let templates: HashMap<String, String> = [(
+        "memo".into(),
+        r#"<div>
+            <refmd-audio id="clip" attachment="./attachments/note.wav" data-events="play pause ended" aria-label="Voice Note"></refmd-audio>
+            <refmd-audio id="evil" attachment="https://evil.example/spy.mp3"></refmd-audio>
+        </div>"#
+            .into(),
+    )]
+    .into_iter()
+    .collect();
+    manifest
+        .set_views(
+            Some(serde_json::to_vec(&templates).unwrap().as_slice()),
+            None,
+        )
+        .unwrap();
+    let host_impl = TestPluginHost::with_manifest(manifest);
+    host_impl.on_request(|_, _, _, _| {
+        Box::pin(async {
+            Ok(json!({
+                "template": "memo",
+                "data": {}
+            }))
+        })
+    });
+    let host: crate::shared::plugins::Host = host_impl.clone();
+
+    // 1. Non-document dialog view refuses attachment audio playback even if bytes are inserted.
+    let (dlg_handle, dlg_view) =
+        crate::shared::open_test_window(Default::default(), cx, |w, cx| {
+            cx.new(|cx| {
+                PluginView::new(
+                    host.clone(),
+                    "org.example.voice",
+                    "memo",
+                    json!({ "template": "memo", "data": {} }),
+                    w,
+                    cx,
+                )
+            })
+        })
+        .unwrap();
+    cx.update(|cx| {
+        dlg_view.update(cx, |v, cx| {
+            v.insert_attachment_audio("attachments/note.wav".into(), make_wav(), cx);
+        });
+    });
+    cx.update_window(dlg_handle, |_, window, cx| window.render_frame(cx))
+        .unwrap();
+    assert!(
+        cx.read(|cx| dlg_view.read(cx).audio_players.borrow().is_empty()),
+        "dialog views must not instantiate attachment audio players"
+    );
+
+    // 2. Document-bound view plays `./attachments/note.wav`, rejects external URL,
+    //    emits `play` and `pause` events, and clears players immediately on document switch.
+    let (doc_handle, doc_view) =
+        crate::shared::open_test_window(Default::default(), cx, |_, cx| {
+            cx.new(|cx| {
+                PluginView::open(
+                    host,
+                    "org.example.voice",
+                    "memo",
+                    "document",
+                    Some("ws1.doc1".into()),
+                    "voice-doc",
+                    cx,
+                )
+            })
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| {
+        doc_view.update(cx, |v, cx| {
+            v.insert_attachment_audio("attachments/note.wav".into(), make_wav(), cx);
+        });
+    });
+    cx.update_window(doc_handle, |_, window, cx| window.render_frame(cx))
+        .unwrap();
+
+    // Only `"clip"` initialized; `"evil"` external URL was blocked and reported!
+    cx.read(|cx| {
+        let v = doc_view.read(cx);
+        let players = v.audio_players.borrow();
+        assert!(players.contains_key("clip"));
+        assert!(!players.contains_key("evil"));
+        let rep = super::plugin_report("org.example.voice");
+        assert!(
+            rep.iter()
+                .any(|line| line.contains("refmd-audio refused non-attachment source")),
+            "expected diagnostic report for external audio source: {rep:?}"
+        );
+    });
+
+    // Click play toggle -> emits `play`, click again -> emits `pause`.
+    cx.update_window(doc_handle, |_, window, cx| {
+        window.click("refmd-audio-toggle-clip", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(doc_handle, |_, window, cx| {
+        window.click("refmd-audio-toggle-clip", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    let audio_events: Vec<String> = host_impl
+        .requests
+        .borrow()
+        .iter()
+        .filter(|r| r.method == "view.event")
+        .filter_map(|r| r.params["event"]["type"].as_str().map(str::to_owned))
+        .collect();
+    assert_eq!(audio_events, vec!["play".to_owned(), "pause".to_owned()]);
+
+    // Switching documents stops & frees all decrypted audio buffers and players immediately (`C4`).
+    cx.update(|cx| {
+        doc_view.update(cx, |v, cx| {
+            v.set_document(Some("ws1.doc2".into()), cx);
+        });
+    });
+    cx.read(|cx| {
+        let v = doc_view.read(cx);
+        assert!(v.audio_players.borrow().is_empty());
+        assert!(v.attachment_audios.lock().unwrap().is_empty());
+    });
+}
