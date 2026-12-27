@@ -95,7 +95,7 @@ defmodule Refmd.Sync.ScopeServer.Storage do
           {{:ok, positions}, undo(state, objects, hooks.reset)}
 
         _ ->
-          reason = if unique_violation?(error), do: :duplicate, else: :invalid
+          reason = classify_postgrex_error(error)
           {{:error, rejection(reason, 0, nil)}, undo(state, objects, hooks.reset)}
       end
 
@@ -198,13 +198,10 @@ defmodule Refmd.Sync.ScopeServer.Storage do
          submission,
          account_view_fn
        ) do
-    views =
-      objects
-      |> referenced_accounts(submission)
-      |> ScopeStore.existing_account_scopes()
-      |> load_account_views(account_view_fn)
-
-    {:ok, views}
+    objects
+    |> referenced_accounts(submission)
+    |> ScopeStore.existing_account_scopes()
+    |> load_account_views(account_view_fn)
   end
 
   defp submission_account_views(
@@ -216,16 +213,22 @@ defmodule Refmd.Sync.ScopeServer.Storage do
        ) do
     case account_view_fn.(principal) do
       {:ok, v} when v != nil ->
-        extras =
+        extras_res =
           objects
           |> referenced_accounts(submission)
           |> Enum.reject(&(&1 == principal))
           |> ScopeStore.existing_account_scopes()
           |> load_account_views(account_view_fn)
 
-        {:ok, [v | extras]}
+        case extras_res do
+          {:ok, extras} -> {:ok, [v | extras]}
+          {:error, _} = err -> err
+        end
 
-      error ->
+      {:ok, nil} ->
+        {:error, :pending_account}
+
+      {:error, _} = error ->
         error
     end
   end
@@ -246,8 +249,9 @@ defmodule Refmd.Sync.ScopeServer.Storage do
     if missing == [] do
       {:ok, []}
     else
-      {:ok,
-       missing |> ScopeStore.existing_account_scopes() |> load_account_views(account_view_fn)}
+      missing
+      |> ScopeStore.existing_account_scopes()
+      |> load_account_views(account_view_fn)
     end
   end
 
@@ -274,16 +278,50 @@ defmodule Refmd.Sync.ScopeServer.Storage do
   end
 
   defp load_account_views(account_ids, account_view_fn) do
-    Enum.flat_map(account_ids, fn acct ->
+    Enum.reduce_while(account_ids, {:ok, []}, fn acct, {:ok, acc} ->
       case account_view_fn.(acct) do
-        {:ok, v} when v != nil -> [v]
-        _ -> []
+        {:ok, v} when v != nil -> {:cont, {:ok, [v | acc]}}
+        {:ok, nil} -> {:cont, {:ok, acc}}
+        {:error, _} = err -> {:halt, err}
       end
     end)
+    |> case do
+      {:ok, views} -> {:ok, Enum.reverse(views)}
+      {:error, _} = err -> err
+    end
   end
 
   defp unique_violation?(%Postgrex.Error{postgres: %{code: :unique_violation}}), do: true
   defp unique_violation?(_), do: false
+
+  defp classify_postgrex_error(error) do
+    cond do
+      unique_violation?(error) -> :duplicate
+      permanent_data_error?(error) -> :invalid
+      true -> :pending
+    end
+  end
+
+  defp permanent_data_error?(%Postgrex.Error{
+         postgres: %{pg_code: <<class::binary-size(2), _::binary>>}
+       })
+       when class in ["22", "23"],
+       do: true
+
+  defp permanent_data_error?(%Postgrex.Error{postgres: %{code: code}})
+       when code in [
+              :check_violation,
+              :foreign_key_violation,
+              :not_null_violation,
+              :exclusion_violation,
+              :data_exception,
+              :invalid_text_representation,
+              :numeric_value_out_of_range,
+              :string_data_right_truncation
+            ],
+       do: true
+
+  defp permanent_data_error?(_), do: false
 
   # Evaluates a submission against the unified FederatedWorkspaceView, creating
   # the view of a new workspace from either a v1 (16) or v2 (32) creation entry.

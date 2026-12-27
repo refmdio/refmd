@@ -35,9 +35,9 @@ defmodule RefmdWeb.FederationController do
   @doc "GET /_refmd/federation/v1/accounts/:account/records?from=0"
   def account_records(conn, %{"account" => encoded} = params) do
     origin = conn.assigns.s2s_origin
-    from_seq = parse_non_neg_int(Map.get(params, "from"), 0)
 
-    with {:ok, <<_::128>> = account} <- Base.url_decode64(encoded, padding: false),
+    with {:ok, from_seq} <- fetch_non_neg_int(params, "from", 0),
+         {:ok, <<_::128>> = account} <- Base.url_decode64(encoded, padding: false),
          true <- Objects.exists?(:account, account),
          true <- Accounts.records_visible_to_peer?(account, origin) do
       json(conn, %{
@@ -45,6 +45,9 @@ defmodule RefmdWeb.FederationController do
         records: Accounts.export_account_records_b64(account, from_seq)
       })
     else
+      :invalid_int ->
+        conn |> put_status(400) |> json(%{error: "bad_request"})
+
       _ ->
         conn |> put_status(404) |> json(%{error: "not_found"})
     end
@@ -113,10 +116,10 @@ defmodule RefmdWeb.FederationController do
   @doc "POST /_refmd/federation/v1/workspaces/:workspace/missing (bounded causal backfill)"
   def missing_entries(conn, %{"workspace" => encoded} = params) do
     origin = conn.assigns.s2s_origin
-    limit = parse_non_neg_int(Map.get(params, "limit"), 100)
     raw_heads = Map.get(params, "known_heads", [])
 
-    with {:ok, <<_::128>> = workspace} <- Base.url_decode64(encoded, padding: false),
+    with {:ok, limit} <- fetch_non_neg_int(params, "limit", 100),
+         {:ok, <<_::128>> = workspace} <- Base.url_decode64(encoded, padding: false),
          true <- Sync.authorized_peer?(workspace, origin),
          {:ok, known_heads} <- Codec.decode_b64_list(raw_heads, max: 64, exact_bytes: 48),
          {:ok, payload} <- Sync.export_missing(workspace, known_heads, limit) do
@@ -136,9 +139,9 @@ defmodule RefmdWeb.FederationController do
   @doc "GET /_refmd/federation/v1/workspaces/:workspace/state?after=0"
   def workspace_state(conn, %{"workspace" => encoded} = params) do
     origin = conn.assigns.s2s_origin
-    after_pos = parse_non_neg_int(Map.get(params, "after"), 0)
 
-    with {:ok, <<_::128>> = workspace} <- Base.url_decode64(encoded, padding: false),
+    with {:ok, after_pos} <- fetch_non_neg_int(params, "after", 0),
+         {:ok, <<_::128>> = workspace} <- Base.url_decode64(encoded, padding: false),
          true <- Sync.authorized_peer?(workspace, origin),
          {:ok, payload} <- Sync.export_state(workspace, after: after_pos) do
       json(conn, payload)
@@ -204,14 +207,22 @@ defmodule RefmdWeb.FederationController do
     end
   end
 
-  defp parse_non_neg_int(val, _default) when is_integer(val) and val >= 0, do: val
+  defp fetch_non_neg_int(params, key, default) do
+    case Map.get(params, key) do
+      nil ->
+        {:ok, default}
 
-  defp parse_non_neg_int(val, default) when is_binary(val) do
-    case Integer.parse(val) do
-      {n, ""} when n >= 0 -> n
-      _ -> default
+      val when is_integer(val) and val >= 0 ->
+        {:ok, val}
+
+      val when is_binary(val) ->
+        case Integer.parse(val) do
+          {n, ""} when n >= 0 -> {:ok, n}
+          _ -> :invalid_int
+        end
+
+      _ ->
+        :invalid_int
     end
   end
-
-  defp parse_non_neg_int(_, default), do: default
 end
