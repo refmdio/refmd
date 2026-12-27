@@ -251,6 +251,17 @@ pub struct PasskeyInfo {
     pub last_used_at: Option<String>,
 }
 
+/// Metadata for one server-enabled OpenID Connect identity provider.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OidcProviderInfo {
+    /// Identity strategy identifier (`"oidc"` or `"oidc:<slug>"`).
+    pub id: String,
+    /// Auth/link route slug (`"oidc"` or `"<slug>"`).
+    pub slug: String,
+    /// Optional human-readable display name.
+    pub name: Option<String>,
+}
+
 /// The signed-in user's configured and server-enabled sign-in methods.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuthMethods {
@@ -263,6 +274,8 @@ pub struct AuthMethods {
     #[serde(default)]
     pub linked_providers: Vec<String>,
     pub oidc_provider: Option<String>,
+    #[serde(default)]
+    pub oidc_providers: Vec<OidcProviderInfo>,
 }
 
 /// Preview of workspaces affected when deleting the user's account.

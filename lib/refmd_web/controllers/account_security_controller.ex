@@ -15,10 +15,25 @@ defmodule RefmdWeb.AccountSecurityController do
     user = conn.assigns.current_user
     passkeys = Passkeys.list_for_user(user)
 
+    oidc_providers =
+      Enum.map(Methods.enabled_oidc_providers(), fn provider ->
+        %{
+          id: if(provider.id == "oidc", do: "oidc", else: "oidc:" <> provider.id),
+          slug: provider.id,
+          name: provider.name
+        }
+      end)
+
     oidc_provider =
       case Methods.oidc_provider() do
-        %{name: name} when is_binary(name) -> name
-        _ -> nil
+        %{name: name} when is_binary(name) ->
+          name
+
+        _ ->
+          Enum.find_value(oidc_providers, fn
+            %{name: name} when is_binary(name) -> name
+            _ -> nil
+          end)
       end
 
     json(conn, %{
@@ -28,7 +43,8 @@ defmodule RefmdWeb.AccountSecurityController do
       passkeys: passkeys,
       methods: Enum.map(Methods.enabled(), &Atom.to_string/1),
       linked_providers: Methods.linked_providers(user),
-      oidc_provider: oidc_provider
+      oidc_provider: oidc_provider,
+      oidc_providers: oidc_providers
     })
   end
 

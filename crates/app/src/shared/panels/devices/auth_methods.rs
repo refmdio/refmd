@@ -644,14 +644,32 @@ impl<B: Manage> AccountPanel<B> {
     ) -> Option<AnyElement> {
         let theme = cx.theme().clone();
         let muted = theme.muted_foreground;
-        let external_providers: Vec<(&str, String)> = ["oidc", "github"]
-            .into_iter()
-            .filter(|provider| info.methods.iter().any(|m| m == provider))
-            .map(|provider| {
-                let label = provider_display_name(provider, info.oidc_provider.as_deref());
-                (provider, label)
-            })
-            .collect();
+        // Each entry is `(strategy_id, link_slug, display_label)`.
+        let mut external_providers: Vec<(String, String, String)> = Vec::new();
+        if info.methods.iter().any(|m| m == "oidc") {
+            if info.oidc_providers.is_empty() {
+                external_providers.push((
+                    "oidc".to_owned(),
+                    "oidc".to_owned(),
+                    provider_display_name(info, "oidc"),
+                ));
+            } else {
+                for p in &info.oidc_providers {
+                    let label = p
+                        .name
+                        .clone()
+                        .unwrap_or_else(|| provider_display_name(info, &p.id));
+                    external_providers.push((p.id.clone(), p.slug.clone(), label));
+                }
+            }
+        }
+        if info.methods.iter().any(|m| m == "github") {
+            external_providers.push((
+                "github".to_owned(),
+                "github".to_owned(),
+                provider_display_name(info, "github"),
+            ));
+        }
 
         if info.linked_providers.is_empty() && external_providers.is_empty() {
             return None;
@@ -660,7 +678,7 @@ impl<B: Manage> AccountPanel<B> {
         let mut rows: Vec<AnyElement> = Vec::new();
         for (idx, provider) in info.linked_providers.iter().enumerate() {
             let provider_id = provider.clone();
-            let label = provider_display_name(provider.as_str(), info.oidc_provider.as_deref());
+            let label = provider_display_name(info, provider.as_str());
             let display = label.clone();
             rows.push(
                 h_flex()
@@ -690,11 +708,11 @@ impl<B: Manage> AccountPanel<B> {
             );
         }
 
-        for (idx, (provider, label)) in external_providers.iter().enumerate() {
-            if info.linked_providers.iter().any(|p| p == provider) {
+        for (idx, (provider_id, link_slug, label)) in external_providers.iter().enumerate() {
+            if info.linked_providers.iter().any(|p| p == provider_id) {
                 continue;
             }
-            if let Some(url) = self.backend.link_provider_url(provider) {
+            if let Some(url) = self.backend.link_provider_url(link_slug) {
                 rows.push(
                     h_flex()
                         .id(("linkable-provider", idx))
@@ -1098,12 +1116,28 @@ impl<B: Manage> AccountPanel<B> {
     }
 }
 
-fn provider_display_name(provider: &str, oidc_provider: Option<&str>) -> String {
+fn provider_display_name(info: &AuthMethods, provider: &str) -> String {
+    if let Some(found) = info.oidc_providers.iter().find(|p| p.id == provider)
+        && let Some(name) = &found.name
+    {
+        return name.clone();
+    }
     match provider {
         "github" => tr("account.method_github").to_string(),
-        "oidc" => oidc_provider
+        "oidc" => info
+            .oidc_provider
+            .as_deref()
             .map(str::to_owned)
             .unwrap_or_else(|| tr("account.method_oidc").to_string()),
-        other => other.to_owned(),
+        other => other
+            .strip_prefix("oidc:")
+            .map(|slug| {
+                let mut chars = slug.chars();
+                match chars.next() {
+                    Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+                    None => slug.to_owned(),
+                }
+            })
+            .unwrap_or_else(|| other.to_owned()),
     }
 }

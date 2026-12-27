@@ -38,10 +38,39 @@ defmodule Refmd.Accounts.MethodsTest do
         ],
         fn ->
           assert Methods.enabled?(:oidc)
-          assert %{client_id: "c"} = Methods.oidc_config()
+          assert %{client_id: "c"} = Refmd.Accounts.Config.oidc_config()
+          assert [%{id: "oidc"}] = Methods.enabled_oidc_providers()
 
           assert build_conn() |> get("/login") |> html_response(200) =~
                    "Sign in with your organization"
+
+          with_env(
+            :oidc_providers,
+            %{
+              "okta" => %{
+                client_id: "ok-c",
+                client_secret: "ok-s",
+                base_url: "https://okta.example",
+                redirect_uri: "https://refmd.example/auth/user/okta/callback",
+                name: "Okta SSO"
+              },
+              "google_ws" => %{
+                client_id: "g-c",
+                client_secret: "g-s",
+                base_url: "https://accounts.google.com",
+                redirect_uri: "https://refmd.example/auth/user/google_ws/callback",
+                name: "Corp Google"
+              }
+            },
+            fn ->
+              login_html = build_conn() |> get("/login") |> html_response(200)
+              assert login_html =~ ~s(href="/auth/user/oidc")
+              assert login_html =~ ~s(href="/auth/user/okta")
+              assert login_html =~ "Sign in with Okta SSO"
+              assert login_html =~ ~s(href="/auth/user/google_ws")
+              assert login_html =~ "Sign in with Corp Google"
+            end
+          )
         end
       )
     end)

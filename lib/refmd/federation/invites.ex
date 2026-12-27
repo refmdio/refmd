@@ -228,33 +228,38 @@ defmodule Refmd.Federation.Invites do
     expires_at = DateTime.from_unix!(verified.expires, :millisecond)
     id = Ecto.UUID.bingenerate()
 
-    Repo.insert_all(
-      "federated_invites",
-      [
-        %{
-          id: id,
-          invite_hash: verified.invite_hash,
-          workspace: verified.workspace,
-          invitee_account: verified.invitee_account,
-          inviter_account: verified.inviter_account,
-          inviter_server: inviter_server,
-          role: verified.role,
-          raw_invite: raw_invite,
-          expires_at: expires_at,
-          status: "pending",
-          inserted_at: now,
-          updated_at: now
-        }
-      ],
-      on_conflict: :nothing,
-      conflict_target: [:invite_hash]
-    )
+    {inserted, _} =
+      Repo.insert_all(
+        "federated_invites",
+        [
+          %{
+            id: id,
+            invite_hash: verified.invite_hash,
+            workspace: verified.workspace,
+            invitee_account: verified.invitee_account,
+            inviter_account: verified.inviter_account,
+            inviter_server: inviter_server,
+            role: verified.role,
+            raw_invite: raw_invite,
+            expires_at: expires_at,
+            status: "pending",
+            inserted_at: now,
+            updated_at: now
+          }
+        ],
+        on_conflict: :nothing,
+        conflict_target: [:invite_hash]
+      )
 
     Phoenix.PubSub.broadcast(
       Refmd.PubSub,
       topic(verified.invitee_account),
       {:federated_invite_received, verified.workspace}
     )
+
+    if inserted > 0 do
+      Refmd.Push.notify_account(verified.invitee_account)
+    end
 
     {:ok, Map.put(verified, :id, Ecto.UUID.cast!(id))}
   end

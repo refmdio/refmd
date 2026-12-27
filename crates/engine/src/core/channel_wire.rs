@@ -371,6 +371,21 @@ pub fn parse_auth_methods(json: &serde_json::Value) -> refmd_model::AuthMethods 
             .unwrap_or_default(),
         linked_providers,
         oidc_provider: json["oidc_provider"].as_str().map(str::to_owned),
+        oidc_providers: json["oidc_providers"]
+            .as_array()
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|v| {
+                        Some(refmd_model::OidcProviderInfo {
+                            id: v["id"].as_str()?.to_owned(),
+                            slug: v["slug"].as_str()?.to_owned(),
+                            name: v["name"].as_str().map(str::to_owned),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
     }
 }
 

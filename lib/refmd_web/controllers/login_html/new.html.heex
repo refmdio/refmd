@@ -48,9 +48,9 @@
       <span>{gettext("Sign in with a passkey")}</span>
     </.button>
 
-    <.button :if={:oidc in @methods} href="/auth/user/oidc">
+    <.button :for={provider <- @oidc_providers} href={"/auth/user/#{provider.id}"}>
       <svg
-        :if={@oidc_provider.icon == :google}
+        :if={provider.icon == :google}
         class="provider-icon"
         viewBox="0 0 24 24"
         aria-hidden="true"
@@ -73,7 +73,7 @@
         />
       </svg>
       <svg
-        :if={@oidc_provider.icon != :google}
+        :if={provider.icon != :google}
         class="provider-icon"
         viewBox="0 0 24 24"
         fill="none"
@@ -92,8 +92,8 @@
         <path d="M10 18h4" />
       </svg>
       <span>
-        <%= if @oidc_provider.name do %>
-          {gettext("Sign in with %{provider}", provider: @oidc_provider.name)}
+        <%= if provider.name do %>
+          {gettext("Sign in with %{provider}", provider: provider.name)}
         <% else %>
           {gettext("Sign in with your organization")}
         <% end %>

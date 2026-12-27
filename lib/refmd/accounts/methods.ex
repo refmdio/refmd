@@ -12,8 +12,8 @@ defmodule Refmd.Accounts.Methods do
   defdelegate enabled(), to: Config
   defdelegate enabled?(method), to: Config
   defdelegate registration(), to: Config
-  defdelegate oidc_config(), to: Config
   defdelegate oidc_provider(), to: Config
+  defdelegate enabled_oidc_providers(), to: Config
 
   @doc "The external OAuth/OIDC strategies linked to `user` (e.g. `[\"github\", \"oidc\"]`)."
   @spec linked_providers(User.t()) :: [String.t()]

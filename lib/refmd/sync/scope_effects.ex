@@ -144,10 +144,23 @@ defmodule Refmd.Sync.ScopeEffects do
         |> Enum.uniq()
         |> Events.memberships_changed()
       end
+
+      admitted
+      |> Enum.filter(
+        &(&1.object_type in [ObjectType.notification(), ObjectType.notification_v2()] and
+            is_binary(&1.recipient_account))
+      )
+      |> Enum.map(& &1.recipient_account)
+      |> Enum.uniq()
+      |> Enum.each(&Refmd.Push.notify_account/1)
     end
 
     if state.kind == :account do
       notify_security_changes(state.id, objects)
+
+      if Enum.any?(objects, fn {type, _} -> type == ObjectType.enrollment_request() end) do
+        Refmd.Push.notify_account(state.id)
+      end
     end
 
     if state.kind == :account and

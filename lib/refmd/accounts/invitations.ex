@@ -130,11 +130,13 @@ defmodule Refmd.Accounts.Invitations do
   def accept(email, account) do
     now = DateTime.utc_now()
 
-    from(i in Invitation,
-      where: fragment("? = ?::citext", i.email, ^email) and is_nil(i.accepted_account)
-    )
-    |> Repo.all()
-    |> Enum.each(fn invitation ->
+    invitations =
+      from(i in Invitation,
+        where: fragment("? = ?::citext", i.email, ^email) and is_nil(i.accepted_account)
+      )
+      |> Repo.all()
+
+    Enum.each(invitations, fn invitation ->
       invitation =
         invitation
         |> change(accepted_account: account, accepted_at: now)
@@ -142,6 +144,11 @@ defmodule Refmd.Accounts.Invitations do
 
       announce(invitation)
     end)
+
+    if invitations != [] do
+      Phoenix.PubSub.broadcast(Refmd.PubSub, topic(account), :invitations)
+      Refmd.Push.notify_account(account)
+    end
   end
 
   @doc "Tells the devices of the workspace's managers about an accepted invitation."
@@ -217,9 +224,13 @@ defmodule Refmd.Accounts.Invitations do
          {:ok, invitation} <- invite(email, inviter_account, workspace, grant) do
       case Refmd.Accounts.get_user_by_email(email) do
         {:ok, %{account_id: <<_::128>> = invitee, confirmed_at: %DateTime{}}} ->
-          if invitation.accepted_account,
-            do: announce(invitation),
-            else: accept(email, invitee)
+          if invitation.accepted_account do
+            announce(invitation)
+            Phoenix.PubSub.broadcast(Refmd.PubSub, topic(invitee), :invitations)
+            Refmd.Push.notify_account(invitee)
+          else
+            accept(email, invitee)
+          end
 
         _ ->
           _ = deliver_invitation_email(email, register_url_fun)

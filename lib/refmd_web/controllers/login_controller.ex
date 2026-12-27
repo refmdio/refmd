@@ -20,6 +20,7 @@ defmodule RefmdWeb.LoginController do
     |> render(:new,
       methods: Methods.enabled(),
       oidc_provider: Methods.oidc_provider(),
+      oidc_providers: Methods.enabled_oidc_providers(),
       email: params["email"] || "",
       page_title: gettext("Sign in")
     )

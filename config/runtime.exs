@@ -420,6 +420,20 @@ if config_env() == :prod and
     config :refmd, :publication_url, publication_url
   end
 
+  # Optional VAPID keys for Web Push wakeup alerts (RFC 8030 / RFC 8292).
+  if vapid_public = System.get_env("REFMD_VAPID_PUBLIC_KEY") || System.get_env("VAPID_PUBLIC_KEY") do
+    config :refmd, :vapid_public_key, vapid_public
+  end
+
+  if vapid_private =
+       System.get_env("REFMD_VAPID_PRIVATE_KEY") || System.get_env("VAPID_PRIVATE_KEY") do
+    config :refmd, :vapid_private_key, vapid_private
+  end
+
+  if vapid_subject = System.get_env("REFMD_VAPID_SUBJECT") || System.get_env("VAPID_SUBJECT") do
+    config :refmd, :vapid_subject, vapid_subject
+  end
+
   # The sender of login codes and invitations.
   if sender = System.get_env("REFMD_MAIL_FROM") do
     config :refmd, :mail_sender, {"RefMD", sender}

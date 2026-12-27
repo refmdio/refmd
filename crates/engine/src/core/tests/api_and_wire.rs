@@ -159,7 +159,11 @@ fn api_client_account_security_and_session_endpoints() {
                     }],
                     "methods": ["password", "passkey"],
                     "linked_providers": ["github"],
-                    "oidc_provider": "okta"
+                    "oidc_provider": "okta",
+                    "oidc_providers": [
+                        {"id": "oidc", "slug": "oidc", "name": "Okta"},
+                        {"id": "oidc:corp", "slug": "corp", "name": "Corp SSO"}
+                    ]
                 }),
             ),
             MockTransport::status(200),
@@ -207,6 +211,10 @@ fn api_client_account_security_and_session_endpoints() {
         assert_eq!(auth.passkeys.len(), 1);
         assert_eq!(auth.linked_providers, vec!["github"]);
         assert_eq!(auth.oidc_provider.as_deref(), Some("okta"));
+        assert_eq!(auth.oidc_providers.len(), 2);
+        assert_eq!(auth.oidc_providers[1].id, "oidc:corp");
+        assert_eq!(auth.oidc_providers[1].slug, "corp");
+        assert_eq!(auth.oidc_providers[1].name.as_deref(), Some("Corp SSO"));
 
         api_client::set_password(&transport, Some("old"), Some("123456"), "new", "new")
             .await
