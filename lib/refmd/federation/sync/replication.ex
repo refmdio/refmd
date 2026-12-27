@@ -95,13 +95,12 @@ defmodule Refmd.Federation.Sync.Replication do
     with :ok <- import_accounts_payload(accounts_list, origin_server, :join),
          {:ok, decoded_objects} <- decode_typed_objects(objects_list, @max_join_objects * 2),
          :ok <- apply_imported_objects(workspace, decoded_objects, origin_server, importing: true) do
-      Peers.register_peer(workspace, origin_server)
+      allowed_peers =
+        Enum.filter(peers_list, fn peer ->
+          is_binary(peer) and peer != Config.server_name() and Config.peer_allowed?(peer)
+        end)
 
-      Enum.each(peers_list, fn peer ->
-        if is_binary(peer) and peer != Config.server_name() and Config.peer_allowed?(peer) do
-          Peers.register_peer(workspace, peer)
-        end
-      end)
+      Peers.register_peers(workspace, [origin_server | allowed_peers])
 
       if Map.get(payload, "truncated") == true do
         case Map.get(payload, "next_after") do
@@ -109,8 +108,7 @@ defmodule Refmd.Federation.Sync.Replication do
             fetch_remaining_join_state(workspace, origin_server, next_after, 0)
 
           _ ->
-            schedule_backfill(workspace, origin_server)
-            :ok
+            {:error, :invalid_join_state}
         end
       else
         :ok
@@ -120,9 +118,11 @@ defmodule Refmd.Federation.Sync.Replication do
 
   def import_join_state(_workspace, _origin, _payload), do: {:error, :invalid_join_state}
 
-  defp fetch_remaining_join_state(_workspace, _origin_server, _cursor, page)
-       when page >= @max_state_pages,
-       do: :ok
+  defp fetch_remaining_join_state(workspace, origin_server, _cursor, page)
+       when page >= @max_state_pages do
+    schedule_backfill(workspace, origin_server)
+    {:error, :state_truncated}
+  end
 
   defp fetch_remaining_join_state(workspace, origin_server, cursor, page) do
     ws_b64 = Base.url_encode64(workspace, padding: false)
@@ -142,6 +142,9 @@ defmodule Refmd.Federation.Sync.Replication do
       case {Map.get(page_payload, "truncated"), Map.get(page_payload, "next_after")} do
         {true, next_after} when is_integer(next_after) and next_after > cursor ->
           fetch_remaining_join_state(workspace, origin_server, next_after, page + 1)
+
+        {true, _} ->
+          {:error, :invalid_join_state}
 
         _ ->
           :ok
@@ -338,24 +341,26 @@ defmodule Refmd.Federation.Sync.Replication do
         missing_hashes =
           Protocol.federated_workspace_view_missing_entries(view, known_heads, capped_limit)
 
-        {objects, accts_set} = collect_missing_entries(workspace, missing_hashes)
+        {objects, accts_set, halted?} = collect_missing_entries(workspace, missing_hashes)
         accounts = accts_set |> MapSet.to_list() |> export_accounts()
+        truncated? = halted? or length(missing_hashes) >= capped_limit
 
-        {:ok, %{"objects" => objects, "accounts" => accounts}}
+        {:ok, %{"objects" => objects, "accounts" => accounts, "truncated" => truncated?}}
 
       _ ->
         {:error, :not_found}
     end
   end
 
-  defp collect_missing_entries(_workspace, []), do: {[], MapSet.new()}
+  defp collect_missing_entries(_workspace, []), do: {[], MapSet.new(), false}
 
   defp collect_missing_entries(workspace, missing_hashes) do
     by_hash = Objects.workspace_entries_by_hashes(workspace, missing_hashes)
 
-    {objs, _bytes, accts_set} =
-      Enum.reduce_while(missing_hashes, {[], 0, MapSet.new()}, fn hash,
-                                                                  {acc, bytes_so_far, accts_acc} ->
+    {objs, _bytes, accts_set, halted?} =
+      Enum.reduce_while(missing_hashes, {[], 0, MapSet.new(), false}, fn hash,
+                                                                         {acc, bytes_so_far,
+                                                                          accts_acc, _halted} ->
         case Map.get(by_hash, hash) do
           {type, bytes, accts}
           when bytes_so_far + byte_size(bytes) <= @max_backfill_bytes ->
@@ -367,22 +372,28 @@ defmodule Refmd.Federation.Sync.Replication do
 
             {:cont,
              {[entry | acc], bytes_so_far + byte_size(bytes),
-              MapSet.union(accts_acc, MapSet.new(accts || []))}}
+              MapSet.union(accts_acc, MapSet.new(accts || [])), false}}
 
           _ ->
-            {:halt, {acc, bytes_so_far, accts_acc}}
+            {:halt, {acc, bytes_so_far, accts_acc, true}}
         end
       end)
 
-    {Enum.reverse(objs), accts_set}
+    {Enum.reverse(objs), accts_set, halted?}
   end
 
+  defp export_accounts([]), do: []
+
   defp export_accounts(account_ids) do
+    records_by_account = Accounts.export_accounts_records_b64(account_ids)
+    remote_servers = Accounts.remote_home_servers(account_ids)
+    self_server = Config.server_name()
+
     Enum.map(account_ids, fn id ->
       %{
         "account" => Base.url_encode64(id, padding: false),
-        "home_server" => account_home_server(id),
-        "records" => Accounts.export_account_records_b64(id)
+        "home_server" => account_home_server(id, remote_servers, self_server),
+        "records" => Map.get(records_by_account, id, [])
       }
     end)
   end
@@ -395,7 +406,7 @@ defmodule Refmd.Federation.Sync.Replication do
   defp do_backfill_pages(workspace, _peer_server, page, any_auth?)
        when page >= @max_backfill_pages do
     reconcile_after_backfill(workspace, any_auth?)
-    :ok
+    {:error, :backfill_incomplete}
   end
 
   defp do_backfill_pages(workspace, peer_server, page, any_auth?) do
@@ -413,31 +424,38 @@ defmodule Refmd.Federation.Sync.Replication do
              deadline_ms: 10_000,
              body_limit: @max_backfill_bytes
            ),
-         {:ok, %{"objects" => objs, "accounts" => accts}} <- JSON.decode(body),
+         {:ok, %{"objects" => objs, "accounts" => accts} = resp} <- JSON.decode(body),
          :ok <- import_accounts_payload(accts, peer_server, {:workspace, workspace}),
          {:ok, decoded} <- decode_typed_objects(objs, @max_backfill_limit),
          :ok <- apply_imported_objects(workspace, decoded, peer_server, importing: true) do
       auth_types = ObjectType.authorization_types()
       next_any_auth? = any_auth? or Enum.any?(decoded, fn {type, _} -> type in auth_types end)
+      truncated? = Map.get(resp, "truncated")
 
       if decoded == [] do
         reconcile_after_backfill(workspace, next_any_auth?)
-        :ok
+        if truncated? == true, do: {:error, :backfill_incomplete}, else: :ok
       else
         case Scopes.view(:workspace, workspace) do
           {:ok, updated_view} when updated_view != nil ->
             new_heads = Protocol.federated_workspace_view_state(updated_view).heads
 
-            if MapSet.new(new_heads) == MapSet.new(heads) do
-              reconcile_after_backfill(workspace, next_any_auth?)
-              :ok
-            else
-              do_backfill_pages(workspace, peer_server, page + 1, next_any_auth?)
+            cond do
+              MapSet.new(new_heads) == MapSet.new(heads) ->
+                reconcile_after_backfill(workspace, next_any_auth?)
+                if truncated? == true, do: {:error, :backfill_incomplete}, else: :ok
+
+              truncated? == false ->
+                reconcile_after_backfill(workspace, next_any_auth?)
+                :ok
+
+              true ->
+                do_backfill_pages(workspace, peer_server, page + 1, next_any_auth?)
             end
 
           _ ->
             reconcile_after_backfill(workspace, next_any_auth?)
-            :ok
+            if truncated? == true, do: {:error, :backfill_incomplete}, else: :ok
         end
       end
     else
@@ -550,14 +568,14 @@ defmodule Refmd.Federation.Sync.Replication do
     end)
   end
 
-  defp account_home_server(account) do
+  defp account_home_server(account, remote_servers, self_server) do
     case Scopes.view(:account, account) do
       {:ok, view} when view != nil ->
-        Protocol.account_view_home_server(view) || Accounts.remote_home_server(account) ||
-          Config.server_name()
+        Protocol.account_view_home_server(view) || Map.get(remote_servers, account) ||
+          self_server
 
       _ ->
-        Accounts.remote_home_server(account) || Config.server_name()
+        Map.get(remote_servers, account) || self_server
     end
   end
 end

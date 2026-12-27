@@ -8,7 +8,6 @@ defmodule Refmd.Accounts.Invitations do
   it.
   """
 
-  import Ecto.Changeset
   import Ecto.Query
 
   alias Refmd.Accounts.Invitation
@@ -49,18 +48,32 @@ defmodule Refmd.Accounts.Invitations do
   def accepted_for(account) do
     workspaces = Enum.filter(Memberships.list(account), &Memberships.manager?(&1, account))
 
-    from(i in Invitation,
-      where: i.workspace in ^workspaces and not is_nil(i.accepted_account)
-    )
-    |> Repo.all()
-    |> Enum.reject(fn invitation ->
-      if Memberships.member?(invitation.workspace, invitation.accepted_account) do
-        forget(invitation)
-        true
+    invitations =
+      if workspaces == [] do
+        []
       else
-        false
+        from(i in Invitation,
+          where: i.workspace in ^workspaces and not is_nil(i.accepted_account)
+        )
+        |> Repo.all()
       end
-    end)
+
+    members_by_ws =
+      invitations
+      |> Enum.map(& &1.workspace)
+      |> Enum.uniq()
+      |> Map.new(&{&1, Memberships.member_set(&1)})
+
+    {already_members, pending} =
+      Enum.split_with(invitations, fn invitation ->
+        MapSet.member?(
+          Map.get(members_by_ws, invitation.workspace, MapSet.new()),
+          invitation.accepted_account
+        )
+      end)
+
+    forget_all(already_members)
+    pending
   end
 
   @doc """
@@ -70,10 +83,11 @@ defmodule Refmd.Accounts.Invitations do
   """
   def waiting_count(account) do
     from(i in Invitation,
-      where: i.accepted_account == ^account and not is_nil(i.grant)
+      where: i.accepted_account == ^account and not is_nil(i.grant),
+      select: i.workspace
     )
     |> Repo.all()
-    |> Enum.count(&(not Memberships.member?(&1.workspace, account)))
+    |> Enum.count(&(not Memberships.member?(&1, account)))
   end
 
   @doc """
@@ -81,19 +95,27 @@ defmodule Refmd.Accounts.Invitations do
   Invitations whose accounts became members are forgotten.
   """
   def held(workspace) do
-    from(i in Invitation,
-      where: i.workspace == ^workspace and not is_nil(i.grant),
-      order_by: [desc: i.inserted_at]
-    )
-    |> Repo.all()
-    |> Enum.reject(fn invitation ->
-      member? =
-        invitation.accepted_account != nil and
-          Memberships.member?(workspace, invitation.accepted_account)
+    invitations =
+      from(i in Invitation,
+        where: i.workspace == ^workspace and not is_nil(i.grant),
+        order_by: [desc: i.inserted_at]
+      )
+      |> Repo.all()
 
-      if member?, do: forget(invitation)
-      member?
-    end)
+    if invitations == [] do
+      []
+    else
+      members = Memberships.member_set(workspace)
+
+      {already_members, active} =
+        Enum.split_with(invitations, fn invitation ->
+          invitation.accepted_account != nil and
+            MapSet.member?(members, invitation.accepted_account)
+        end)
+
+      forget_all(already_members)
+      active
+    end
   end
 
   @doc """
@@ -101,21 +123,40 @@ defmodule Refmd.Accounts.Invitations do
   or its inviter, has acted on.
   """
   def dismiss(account, email, workspace) do
-    from(i in Invitation,
-      where: fragment("? = ?::citext", i.email, ^email) and i.workspace == ^workspace
-    )
-    |> Repo.all()
-    |> Enum.filter(&(&1.inviter_account == account or Memberships.manager?(workspace, account)))
-    |> Enum.each(&forget/1)
+    invitations =
+      from(i in Invitation,
+        where: fragment("? = ?::citext", i.email, ^email) and i.workspace == ^workspace
+      )
+      |> Repo.all()
+
+    if invitations != [] do
+      is_manager? = Memberships.manager?(workspace, account)
+
+      invitations
+      |> Enum.filter(&(&1.inviter_account == account or is_manager?))
+      |> forget_all()
+    end
+
+    :ok
   end
 
-  # Deletes an invitation, which another channel may have deleted already,
-  # and tells the invitee's devices.
-  defp forget(invitation) do
-    from(i in Invitation, where: i.id == ^invitation.id) |> Repo.delete_all()
+  # Deletes invitations in a single query, which another channel may have deleted
+  # already, and notifies each affected invitee account once.
+  defp forget(%Invitation{} = invitation), do: forget_all([invitation])
 
-    if invitation.accepted_account,
-      do: Phoenix.PubSub.broadcast(Refmd.PubSub, topic(invitation.accepted_account), :invitations)
+  defp forget_all([]), do: :ok
+
+  defp forget_all(invitations) do
+    ids = Enum.map(invitations, & &1.id)
+    from(i in Invitation, where: i.id in ^ids) |> Repo.delete_all()
+
+    invitations
+    |> Enum.map(& &1.accepted_account)
+    |> Enum.reject(&is_nil/1)
+    |> Enum.uniq()
+    |> Enum.each(&Phoenix.PubSub.broadcast(Refmd.PubSub, topic(&1), :invitations))
+
+    :ok
   end
 
   @doc """
@@ -123,7 +164,7 @@ defmodule Refmd.Accounts.Invitations do
   the devices of every member who may add members to each workspace.
   """
   def accept(email, account) do
-    now = DateTime.utc_now()
+    now = DateTime.utc_now() |> DateTime.truncate(:second)
 
     invitations =
       from(i in Invitation,
@@ -131,16 +172,28 @@ defmodule Refmd.Accounts.Invitations do
       )
       |> Repo.all()
 
-    Enum.each(invitations, fn invitation ->
-      invitation =
-        invitation
-        |> change(accepted_account: account, accepted_at: now)
-        |> Repo.update!()
-
-      announce(invitation)
-    end)
-
     if invitations != [] do
+      ids = Enum.map(invitations, & &1.id)
+
+      from(i in Invitation, where: i.id in ^ids)
+      |> Repo.update_all(set: [accepted_account: account, accepted_at: now])
+
+      managers_by_ws =
+        invitations
+        |> Enum.map(& &1.workspace)
+        |> Enum.uniq()
+        |> Map.new(&{&1, Memberships.managers(&1)})
+
+      Enum.each(invitations, fn invitation ->
+        updated = %{invitation | accepted_account: account, accepted_at: now}
+
+        managers_by_ws
+        |> Map.get(updated.workspace, [])
+        |> Enum.each(fn manager ->
+          Phoenix.PubSub.broadcast(Refmd.PubSub, topic(manager), {:invitation_accepted, updated})
+        end)
+      end)
+
       Phoenix.PubSub.broadcast(Refmd.PubSub, topic(account), :invitations)
       Refmd.Push.notify_account(account)
     end
@@ -268,8 +321,6 @@ defmodule Refmd.Accounts.Invitations do
   def delete_workspace(workspace) do
     from(i in Invitation, where: i.workspace == ^workspace)
     |> Repo.all()
-    |> Enum.each(&forget/1)
-
-    :ok
+    |> forget_all()
   end
 end

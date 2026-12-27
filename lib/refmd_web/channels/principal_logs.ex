@@ -29,7 +29,7 @@ defmodule RefmdWeb.PrincipalLogs do
     assign(
       socket,
       :record_counts,
-      Map.merge(counts, Map.new(new, &{&1, Objects.account_record_count(&1)}))
+      Map.merge(counts, Objects.account_record_counts(new))
     )
   end
 

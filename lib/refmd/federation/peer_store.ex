@@ -25,14 +25,26 @@ defmodule Refmd.Federation.PeerStore do
   @doc "Registers `server_name` as a participating peer of `workspace`."
   @spec register_peer(binary(), String.t()) :: :ok
   def register_peer(<<_::128>> = workspace, server_name) when is_binary(server_name) do
-    server = String.downcase(String.trim(server_name))
+    register_peers(workspace, [server_name])
+  end
 
-    if server != Config.server_name() and Protocol.validate_server_name(server) do
+  @doc "Batch-registers multiple participating peer server names for `workspace` in one upsert."
+  @spec register_peers(binary(), [String.t()]) :: :ok
+  def register_peers(<<_::128>> = workspace, server_names) when is_list(server_names) do
+    self_server = Config.server_name()
+
+    valid_servers =
+      server_names
+      |> Enum.filter(&is_binary/1)
+      |> Enum.map(&String.downcase(String.trim(&1)))
+      |> Enum.filter(&(&1 != self_server and Protocol.validate_server_name(&1)))
+      |> Enum.uniq()
+
+    if valid_servers != [] do
       now = DateTime.utc_now()
 
-      Repo.insert_all(
-        "workspace_federation_peers",
-        [
+      rows =
+        Enum.map(valid_servers, fn server ->
           %{
             workspace: workspace,
             server_name: server,
@@ -41,7 +53,11 @@ defmodule Refmd.Federation.PeerStore do
             inserted_at: now,
             updated_at: now
           }
-        ],
+        end)
+
+      Repo.insert_all(
+        "workspace_federation_peers",
+        rows,
         on_conflict: {:replace, [:last_seen_at, :updated_at]},
         conflict_target: [:workspace, :server_name]
       )
@@ -72,7 +88,8 @@ defmodule Refmd.Federation.PeerStore do
       when view != nil do
     state = Protocol.federated_workspace_view_state(view)
     member_ids = Enum.map(state.members, &elem(&1, 0))
-    remote_member_ids = Enum.reject(member_ids, &Accounts.local_account?/1)
+    local_ids = Accounts.local_account_ids(member_ids)
+    remote_member_ids = Enum.reject(member_ids, &MapSet.member?(local_ids, &1))
     self_server = Config.server_name()
 
     from_view = Protocol.federated_workspace_view_participating_servers(view)
@@ -95,7 +112,7 @@ defmodule Refmd.Federation.PeerStore do
       |> Enum.reject(&(&1 == self_server or not Protocol.validate_server_name(&1)))
       |> Enum.uniq()
 
-    Enum.each(active_remote_peers, &register_peer(workspace, &1))
+    register_peers(workspace, active_remote_peers)
 
     if active_remote_peers == [] do
       from(p in "workspace_federation_peers", where: p.workspace == ^workspace)

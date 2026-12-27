@@ -100,6 +100,34 @@ defmodule Refmd.Sync.Objects do
     |> Repo.one()
   end
 
+  @doc "Batch-fetches stored account record counts keyed by account ID in one query."
+  @spec account_record_counts([binary()]) :: %{optional(binary()) => non_neg_integer()}
+  def account_record_counts([]), do: %{}
+
+  def account_record_counts(accounts) when is_list(accounts) do
+    unique =
+      accounts
+      |> Enum.filter(&(is_binary(&1) and byte_size(&1) == 16))
+      |> Enum.uniq()
+
+    if unique == [] do
+      %{}
+    else
+      counts =
+        from(o in "objects",
+          where:
+            o.scope_kind == "account" and o.scope_id in ^unique and
+              o.object_type == ^ObjectType.account_record(),
+          group_by: o.scope_id,
+          select: {o.scope_id, count()}
+        )
+        |> Repo.all()
+        |> Map.new()
+
+      Map.new(unique, &{&1, Map.get(counts, &1, 0)})
+    end
+  end
+
   @doc "Stored account records for `account` from sequence offset `from`."
   def account_records(account, from \\ 0) do
     from(o in "objects",
@@ -116,11 +144,53 @@ defmodule Refmd.Sync.Objects do
     end)
   end
 
+  @doc "Batch-fetches stored account records for `accounts` in position order."
+  @spec accounts_records_map([binary()]) :: %{
+          optional(binary()) => [{integer(), integer(), integer(), binary()}]
+        }
+  def accounts_records_map([]), do: %{}
+
+  def accounts_records_map(accounts) when is_list(accounts) do
+    unique =
+      accounts
+      |> Enum.filter(&(is_binary(&1) and byte_size(&1) == 16))
+      |> Enum.uniq()
+
+    if unique == [] do
+      %{}
+    else
+      grouped =
+        from(o in "objects",
+          where:
+            o.scope_kind == "account" and o.scope_id in ^unique and
+              o.object_type == ^ObjectType.account_record(),
+          order_by: [asc: o.scope_id, asc: o.position],
+          select: {o.scope_id, o.position, o.stored_at, o.object_type, o.bytes}
+        )
+        |> Repo.all()
+        |> Enum.group_by(&elem(&1, 0), fn {_acct, pos, stored, type, bytes} ->
+          {pos, to_unix_ms(stored), type, bytes}
+        end)
+
+      Map.new(unique, &{&1, Map.get(grouped, &1, [])})
+    end
+  end
+
   @doc "Encodes an account's stored account-record log as a complete `ObjectBatch`."
   def account_log_batch(account) do
     account
     |> account_records()
     |> Codec.encode_batch(true)
+  end
+
+  @doc "Batch-encodes complete `ObjectBatch` account logs for `accounts` in one query."
+  @spec account_log_batches([binary()]) :: %{optional(binary()) => binary()}
+  def account_log_batches([]), do: %{}
+
+  def account_log_batches(accounts) when is_list(accounts) do
+    accounts
+    |> accounts_records_map()
+    |> Map.new(fn {acct, records} -> {acct, Codec.encode_batch(records, true)} end)
   end
 
   @doc """
@@ -275,6 +345,8 @@ defmodule Refmd.Sync.Objects do
   Looks up non-deleted workspace objects matching `hashes` (including legacy v1
   authorization entries whose `entry_hash` column is `NULL`).
   """
+  def workspace_entries_by_hashes(<<_::128>>, []), do: %{}
+
   def workspace_entries_by_hashes(<<_::128>> = workspace, hashes) when is_list(hashes) do
     by_hash =
       from(o in "objects",

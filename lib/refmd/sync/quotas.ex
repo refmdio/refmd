@@ -99,10 +99,22 @@ defmodule Refmd.Sync.Quotas do
   @doc "Explicitly sets the account to which `workspace`'s quota is attributed."
   @spec reassign_creator(binary(), binary() | nil) :: :ok
   def reassign_creator(workspace, new_creator) do
-    from(s in "scopes",
-      where: s.kind == "workspace" and s.scope_id == ^workspace
-    )
-    |> Repo.update_all(set: [creator: new_creator])
+    reassign_creators([{workspace, new_creator}])
+  end
+
+  @doc "Batch-updates `scopes.creator` grouped by target creator account."
+  @spec reassign_creators([{binary(), binary() | nil}]) :: :ok
+  def reassign_creators([]), do: :ok
+
+  def reassign_creators(assignments) when is_list(assignments) do
+    assignments
+    |> Enum.group_by(&elem(&1, 1), &elem(&1, 0))
+    |> Enum.each(fn {new_creator, workspaces} ->
+      from(s in "scopes",
+        where: s.kind == "workspace" and s.scope_id in ^Enum.uniq(workspaces)
+      )
+      |> Repo.update_all(set: [creator: new_creator])
+    end)
 
     :ok
   end

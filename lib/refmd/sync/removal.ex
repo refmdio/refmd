@@ -131,11 +131,13 @@ defmodule Refmd.Sync.Removal do
         true
       )
 
-    accounts =
+    account_ids =
       tail
       |> Enum.flat_map(fn {_, _, _, _, ids} -> ids || [] end)
       |> Enum.uniq()
-      |> Enum.map(&{&1, Objects.account_log_batch(&1)})
+
+    batches = Objects.account_log_batches(account_ids)
+    accounts = Enum.map(account_ids, &{&1, Map.fetch!(batches, &1)})
 
     {entries, accounts}
   end

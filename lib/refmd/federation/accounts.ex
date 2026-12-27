@@ -130,14 +130,16 @@ defmodule Refmd.Federation.Accounts do
     if local_account?(account) do
       true
     else
-      workspaces =
-        from(p in "workspace_federation_peers",
-          where: p.server_name == ^origin,
-          select: p.workspace
-        )
-        |> Repo.all()
-
-      Enum.any?(workspaces, &Objects.workspace_principal?(&1, account))
+      from(o in "objects",
+        join: p in "workspace_federation_peers",
+        on: p.workspace == o.scope_id and p.server_name == ^origin,
+        where:
+          o.scope_kind == "workspace" and o.object_type in [16, 32] and
+            fragment("? @> ?", o.account_ids, type(^[account], {:array, :binary})),
+        select: 1,
+        limit: 1
+      )
+      |> Repo.exists?()
     end
   end
 
@@ -342,6 +344,32 @@ defmodule Refmd.Federation.Accounts do
     end
   end
 
+  @doc "Batch-fetches cached remote home servers for non-local accounts in `account_ids`."
+  @spec remote_home_servers([binary()]) :: %{optional(binary()) => String.t()}
+  def remote_home_servers([]), do: %{}
+
+  def remote_home_servers(account_ids) when is_list(account_ids) do
+    local_ids = Refmd.Accounts.local_account_ids(account_ids)
+
+    remote_candidates =
+      account_ids
+      |> Enum.filter(
+        &(is_binary(&1) and byte_size(&1) == 16 and not MapSet.member?(local_ids, &1))
+      )
+      |> Enum.uniq()
+
+    if remote_candidates == [] do
+      %{}
+    else
+      from(r in "remote_accounts",
+        where: r.account_id in ^remote_candidates,
+        select: {r.account_id, r.home_server}
+      )
+      |> Repo.all()
+      |> Map.new()
+    end
+  end
+
   @doc "Returns up to 256 base64-encoded `AccountRecord` binaries for `account` from offset `from`."
   @spec export_account_records_b64(binary(), non_neg_integer()) :: [String.t()]
   def export_account_records_b64(<<_::128>> = account, from \\ 0) do
@@ -349,6 +377,23 @@ defmodule Refmd.Federation.Accounts do
     |> Objects.account_records(from)
     |> Enum.take(@max_export_records)
     |> Enum.map(fn {_pos, _stored, _type, bytes} -> Base.encode64(bytes) end)
+  end
+
+  @doc "Batch-exports up to 256 base64-encoded `AccountRecord` binaries per account in one query."
+  @spec export_accounts_records_b64([binary()]) :: %{optional(binary()) => [String.t()]}
+  def export_accounts_records_b64([]), do: %{}
+
+  def export_accounts_records_b64(account_ids) when is_list(account_ids) do
+    account_ids
+    |> Objects.accounts_records_map()
+    |> Map.new(fn {acct, records} ->
+      b64s =
+        records
+        |> Enum.take(@max_export_records)
+        |> Enum.map(fn {_pos, _stored, _type, bytes} -> Base.encode64(bytes) end)
+
+      {acct, b64s}
+    end)
   end
 
   defp check_remote_resolve_rate(nil, _server), do: :ok

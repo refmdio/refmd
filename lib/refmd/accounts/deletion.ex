@@ -206,14 +206,12 @@ defmodule Refmd.Accounts.Deletion do
 
     (shared_workspaces ++ attributed)
     |> Enum.uniq()
-    |> Enum.each(fn workspace ->
+    |> Enum.map(fn workspace ->
       remaining_owners = Memberships.owners(workspace) -- [account]
-
-      case remaining_owners do
-        [] -> Quotas.reassign_creator(workspace, nil)
-        owners -> Quotas.reassign_creator(workspace, Enum.min(owners))
-      end
+      new_creator = if remaining_owners == [], do: nil, else: Enum.min(remaining_owners)
+      {workspace, new_creator}
     end)
+    |> Quotas.reassign_creators()
   end
 
   defp cleanup_account_scope(account), do: Retention.cleanup_account_scope(account)

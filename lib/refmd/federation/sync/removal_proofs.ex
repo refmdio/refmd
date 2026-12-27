@@ -115,11 +115,13 @@ defmodule Refmd.Federation.Sync.RemovalProofs do
   end
 
   defp encode_accounts_json(account_ids) do
+    batches = Objects.account_log_batches(account_ids)
+
     account_ids
     |> Enum.map(fn id ->
       %{
         "account" => Base.url_encode64(id, padding: false),
-        "records" => Base.encode64(Objects.account_log_batch(id))
+        "records" => Base.encode64(Map.fetch!(batches, id))
       }
     end)
     |> JSON.encode!()

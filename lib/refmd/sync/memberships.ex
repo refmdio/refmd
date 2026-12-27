@@ -34,15 +34,24 @@ defmodule Refmd.Sync.Memberships do
   @doc "Whether the latest state of `workspace` has `account` as a member."
   @spec member?(binary(), binary()) :: boolean()
   def member?(workspace, account) do
+    MapSet.member?(member_set(workspace), account)
+  end
+
+  @doc "The `MapSet` of active members of `workspace` in its latest state."
+  @spec member_set(binary()) :: MapSet.t(binary())
+  def member_set(workspace) do
     case Scopes.view(:workspace, workspace) do
       {:ok, view} when view != nil ->
         state = Protocol.federated_workspace_view_state(view)
 
-        not state.deleted and
-          Enum.any?(state.members, fn {member, _role, _permissions} -> member == account end)
+        if state.deleted do
+          MapSet.new()
+        else
+          MapSet.new(state.members, fn {member, _role, _permissions} -> member end)
+        end
 
       _ ->
-        false
+        MapSet.new()
     end
   end
 

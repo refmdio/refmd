@@ -13,6 +13,7 @@ defmodule Refmd.Federation.Sync.Peers do
 
   defdelegate delete_workspace(workspace), to: PeerStore
   defdelegate register_peer(workspace, server_name), to: PeerStore
+  defdelegate register_peers(workspace, server_names), to: PeerStore
   defdelegate list_peers(workspace), to: PeerStore
   defdelegate reconcile_peers_and_leave(workspace, view, opts \\ []), to: PeerStore
   defdelegate delete_expired_records(now), to: State
@@ -48,7 +49,8 @@ defmodule Refmd.Federation.Sync.Peers do
 
             true ->
               member_ids = Enum.map(state.members, &elem(&1, 0))
-              remote_member_ids = Enum.reject(member_ids, &Accounts.local_account?/1)
+              local_ids = Accounts.local_account_ids(member_ids)
+              remote_member_ids = Enum.reject(member_ids, &MapSet.member?(local_ids, &1))
 
               remote_member_ids != [] and
                 from(r in "remote_accounts",

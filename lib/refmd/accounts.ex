@@ -230,6 +230,25 @@ defmodule Refmd.Accounts do
 
   def local_account?(_), do: false
 
+  @doc "Returns the `MapSet` of 16-byte `account_ids` belonging to local users."
+  @spec local_account_ids([binary()]) :: MapSet.t(binary())
+  def local_account_ids([]), do: MapSet.new()
+
+  def local_account_ids(account_ids) when is_list(account_ids) do
+    valid =
+      account_ids
+      |> Enum.filter(&(is_binary(&1) and byte_size(&1) == 16))
+      |> Enum.uniq()
+
+    if valid == [] do
+      MapSet.new()
+    else
+      from(u in User, where: u.account_id in ^valid, select: u.account_id)
+      |> Repo.all()
+      |> MapSet.new()
+    end
+  end
+
   @doc "Whether `email` has an invitation that no account has accepted yet."
   @spec pending_invitation?(String.t()) :: boolean()
   def pending_invitation?(email) when is_binary(email) do
