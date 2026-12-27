@@ -11,7 +11,8 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, WindowExt as _, h_flex,
+    v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -176,8 +177,25 @@ pub struct Workbench<B: Hooks> {
     features_loaded: bool,
     startup_daily_note_pending: bool,
     /// How many invitations wait for this account, shown while it has no
-    /// workspace.
+    /// workspace or before full invitation items are fetched.
     waiting_invitations: u32,
+    /// Unread notification count cached from `Backend::notifications`.
+    pub(crate) unread_notification_count: usize,
+    /// Pending Stage-1 federated workspace invitations.
+    pub(crate) federated_invites: Vec<refmd_model::FederatedInviteItem>,
+    /// Pending email workspace invitations received by this account.
+    pub(crate) received_invitations: Vec<refmd_model::ReceivedInvitationItem>,
+    /// Invitation ID currently being accepted or declined.
+    pub(crate) invitation_busy: Option<String>,
+    /// Workspace accepted via Stage-1 federated invitation, awaiting initial sync.
+    pub(crate) pending_accepted_workspace: Option<ItemId>,
+    pub(crate) seen_notification_ids: std::collections::BTreeSet<String>,
+    pub(crate) seen_invitation_keys: std::collections::BTreeSet<String>,
+    pub(crate) seen_waiting_invitations: u32,
+    pub(crate) notifications_initialized: bool,
+    pub(crate) online_invitations_initialized: bool,
+    pub(crate) waiting_invitations_initialized: bool,
+    pub(crate) notifications_panel: Option<WeakEntity<notifications::NotificationsPanel<B>>>,
     _events: Option<Task<()>>,
     pub subscriptions: Vec<Subscription>,
     /// Keyed subscriptions for transient dialogs/panels so reopening replaces
@@ -353,6 +371,18 @@ impl<B: Hooks> Workbench<B> {
             features_loaded: false,
             startup_daily_note_pending: true,
             waiting_invitations: 0,
+            unread_notification_count: 0,
+            federated_invites: Vec::new(),
+            received_invitations: Vec::new(),
+            invitation_busy: None,
+            pending_accepted_workspace: None,
+            seen_notification_ids: std::collections::BTreeSet::new(),
+            seen_invitation_keys: std::collections::BTreeSet::new(),
+            seen_waiting_invitations: 0,
+            notifications_initialized: false,
+            online_invitations_initialized: false,
+            waiting_invitations_initialized: false,
+            notifications_panel: None,
             _events: events,
             subscriptions,
             panel_subscriptions: std::collections::HashMap::new(),
@@ -403,6 +433,8 @@ impl<B: Hooks> Workbench<B> {
         }
         workbench.refresh_lists(cx);
         if !workbench.is_guest() {
+            workbench.refresh_notifications(cx);
+            workbench.refresh_invitations(cx);
             let sync_backend = workbench.backend.clone();
             super::appearance::Appearance::set_sync_callback(
                 Rc::new(move |json| {
@@ -774,6 +806,7 @@ impl<B: Hooks> Workbench<B> {
             return view;
         }
         let this = cx.entity().downgrade();
+        let pending_invites = self.pending_invitations_count();
         let (title, description, button): (
             SharedString,
             SharedString,
@@ -781,7 +814,7 @@ impl<B: Hooks> Workbench<B> {
         ) = if self.workspaces.is_empty() {
             (
                 tr("workbench.no_workspaces"),
-                if self.waiting_invitations > 0 {
+                if pending_invites > 0 {
                     tr("workbench.invited_hint")
                 } else {
                     tr("workbench.no_workspaces_hint")
@@ -801,6 +834,9 @@ impl<B: Hooks> Workbench<B> {
                 None,
             )
         };
+        let empty_invites = (self.workspaces.is_empty() && !self.is_guest())
+            .then(|| self.render_empty_invitations(cx))
+            .flatten();
         v_flex()
             .size_full()
             .items_center()
@@ -819,6 +855,9 @@ impl<B: Hooks> Workbench<B> {
                     .test_support()
                     .child(Label::new(description).text_color(cx.theme().muted_foreground)),
             )
+            .when_some(empty_invites, |this_element, cards| {
+                this_element.child(cards)
+            })
             .when_some(button, |this_element, (label, workspace)| {
                 this_element.child(
                     Button::new("empty-action")
@@ -838,5 +877,217 @@ impl<B: Hooks> Workbench<B> {
                 )
             })
             .into_any_element()
+    }
+
+    /// Number of pending workspace invitations (Stage-1 federated + email).
+    pub fn pending_invitations_count(&self) -> usize {
+        if self.is_guest() {
+            return 0;
+        }
+        self.federated_invites.len()
+            + self
+                .received_invitations
+                .len()
+                .max(self.waiting_invitations as usize)
+    }
+
+    /// Total unread notifications, including pending incoming workspace invitations.
+    pub fn unread_notifications(&self) -> usize {
+        if self.is_guest() {
+            return 0;
+        }
+        self.unread_notification_count + self.pending_invitations_count()
+    }
+
+    /// Opens the shared notifications dialog and returns its panel entity.
+    pub fn open_shared_notifications(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<notifications::NotificationsPanel<B>> {
+        notifications::open_notifications_dialog(
+            self,
+            |_| {},
+            |this, window, cx| this.open_account(window, cx),
+            window,
+            cx,
+        )
+    }
+
+    /// Shared status/footer Bell button showing the live unread count on both
+    /// Desktop and Web.
+    pub fn notifications_status_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        let unread = self.unread_notifications();
+        Button::new("open-notifications")
+            .ghost()
+            .small()
+            .icon(IconName::Bell)
+            .label(if unread == 0 {
+                tr("notifications.title").to_string()
+            } else {
+                tr_with(
+                    "notifications.button_unread",
+                    &[("count", &unread.to_string())],
+                )
+                .to_string()
+            })
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.open_shared_notifications(window, cx);
+            }))
+            .into_any_element()
+    }
+
+    fn render_empty_invitations(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.federated_invites.is_empty() && self.received_invitations.is_empty() {
+            return None;
+        }
+        let muted = cx.theme().muted_foreground;
+        let border = cx.theme().border;
+        let connected = self.backend.connected();
+        let busy = self.invitation_busy.is_some();
+
+        let mut rows: Vec<AnyElement> = Vec::new();
+        for inv in &self.federated_invites {
+            let ws_name = notifications::invitation_workspace_label(
+                &inv.workspace,
+                inv.preview_name.as_deref(),
+                &self.workspaces,
+            );
+            let subtitle = tr_with(
+                "invitations.from_server",
+                &[("server", &inv.inviter_server)],
+            );
+            let id_accept = inv.id.clone();
+            let id_decline = inv.id.clone();
+            let raw = inv.invite.clone();
+            rows.push(
+                h_flex()
+                    .id(ElementId::Name(
+                        format!("empty-federated-invite-{}", inv.id).into(),
+                    ))
+                    .w_full()
+                    .justify_between()
+                    .items_center()
+                    .gap_3()
+                    .px_3()
+                    .py_2()
+                    .rounded(cx.theme().radius)
+                    .border_1()
+                    .border_color(border)
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                Label::new(ws_name)
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD),
+                            )
+                            .child(Label::new(subtitle).text_xs().text_color(muted)),
+                    )
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                Button::new(ElementId::Name(
+                                    format!("empty-accept-invite-{}", inv.id).into(),
+                                ))
+                                .primary()
+                                .small()
+                                .label(tr("invitations.accept"))
+                                .disabled(!connected || busy)
+                                .on_click(cx.listener(
+                                    move |this, _, window, cx| {
+                                        this.accept_federated_invitation(
+                                            id_accept.clone(),
+                                            raw.clone(),
+                                            window,
+                                            cx,
+                                        )
+                                    },
+                                )),
+                            )
+                            .child(
+                                Button::new(ElementId::Name(
+                                    format!("empty-decline-invite-{}", inv.id).into(),
+                                ))
+                                .ghost()
+                                .small()
+                                .label(tr("invitations.decline"))
+                                .disabled(!connected || busy)
+                                .on_click(cx.listener(
+                                    move |this, _, window, cx| {
+                                        this.decline_federated_invitation(
+                                            id_decline.clone(),
+                                            window,
+                                            cx,
+                                        )
+                                    },
+                                )),
+                            ),
+                    )
+                    .into_any_element(),
+            );
+        }
+        for inv in &self.received_invitations {
+            let ws_name =
+                notifications::invitation_workspace_label(&inv.workspace, None, &self.workspaces);
+            let status = if inv.accepted {
+                tr("invitations.waiting_for_member")
+            } else {
+                tr("invitations.pending")
+            };
+            let id_decline = inv.id.clone();
+            rows.push(
+                h_flex()
+                    .id(ElementId::Name(
+                        format!("empty-received-invite-{}", inv.id).into(),
+                    ))
+                    .w_full()
+                    .justify_between()
+                    .items_center()
+                    .gap_3()
+                    .px_3()
+                    .py_2()
+                    .rounded(cx.theme().radius)
+                    .border_1()
+                    .border_color(border)
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                Label::new(ws_name)
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD),
+                            )
+                            .child(Label::new(status).text_xs().text_color(muted)),
+                    )
+                    .child(
+                        Button::new(ElementId::Name(
+                            format!("empty-decline-email-invite-{}", inv.id).into(),
+                        ))
+                        .ghost()
+                        .small()
+                        .label(tr("invitations.decline"))
+                        .disabled(!connected || busy)
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.decline_received_invitation(id_decline.clone(), window, cx)
+                            },
+                        )),
+                    )
+                    .into_any_element(),
+            );
+        }
+        Some(
+            v_flex()
+                .w(rems(24.))
+                .max_w_full()
+                .gap_2()
+                .children(rows)
+                .into_any_element(),
+        )
     }
 }

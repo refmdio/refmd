@@ -92,29 +92,15 @@ pub fn open_notifications<T: Transport>(
     window: &mut Window,
     cx: &mut Context<Bench<T>>,
 ) {
-    crate::shared::notifications::open_notifications_dialog(
-        this,
-        |_| {},
-        |this, window, cx| this.open_account(window, cx),
-        window,
-        cx,
-    );
+    this.open_shared_notifications(window, cx);
 }
 
-/// Bell button in the web client's status bar.
+/// Bell button in the web client's status bar, sharing the live unread count.
 pub fn status_actions<T: Transport>(
-    _workbench: &Bench<T>,
+    workbench: &Bench<T>,
     cx: &mut Context<Bench<T>>,
 ) -> Vec<AnyElement> {
-    vec![
-        Button::new("open-notifications")
-            .ghost()
-            .small()
-            .icon(gpui_kit::component::IconName::Bell)
-            .label(tr("notifications.title"))
-            .on_click(cx.listener(|this, _, window, cx| open_notifications(this, window, cx)))
-            .into_any_element(),
-    ]
+    vec![workbench.notifications_status_button(cx)]
 }
 
 /// The guest display-name popover and Comments command for a share link.

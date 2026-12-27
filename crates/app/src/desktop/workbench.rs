@@ -1,9 +1,7 @@
 //! The desktop's additions to the shared workbench: preview, attachments,
 //! desktop file pickers, plugin background tasks, updater, and preferences.
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::PopupMenu;
-use gpui_kit::component::{IconName, Sizable as _};
 use gpui_kit::*;
 #[cfg(test)]
 use refmd_engine::Changes;
@@ -26,8 +24,6 @@ pub struct Panels {
     pub preferences: Option<Entity<super::preferences::PreferencesPanel>>,
     /// Latest update detected by the background check, if any.
     pub available_update: Option<super::updater::UpdateInfo>,
-    /// When the unread notifications were last counted, and how many.
-    pub unread: std::cell::Cell<(Option<std::time::Instant>, usize)>,
     /// Plugins' background tasks and notifications.
     _plugin_tasks: Task<()>,
 }
@@ -147,7 +143,6 @@ impl Hooks for Backend {
         Panels {
             preferences: None,
             available_update: None,
-            unread: Default::default(),
             _plugin_tasks: plugin_tasks,
         }
     }
@@ -436,26 +431,7 @@ impl Hooks for Backend {
     }
 
     fn status_actions(workbench: &Workbench, cx: &mut Context<Workbench>) -> Vec<AnyElement> {
-        let unread = workbench.unread_notifications();
-        vec![
-            Button::new("open-notifications")
-                .ghost()
-                .small()
-                .icon(IconName::Bell)
-                .label(if unread == 0 {
-                    tr("notifications.title").to_string()
-                } else {
-                    tr_with(
-                        "notifications.button_unread",
-                        &[("count", &unread.to_string())],
-                    )
-                    .to_string()
-                })
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.open_notifications(window, cx);
-                }))
-                .into_any_element(),
-        ]
+        vec![workbench.notifications_status_button(cx)]
     }
 
     fn settings_pages(

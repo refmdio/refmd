@@ -536,6 +536,7 @@ pub(crate) async fn handle<H: SyncHost>(
         ScopeEvent::FederatedInviteReceived(workspace) => {
             host.emit_changed(Changes {
                 workspaces: BTreeSet::from([workspace]),
+                account_messages: true,
                 ..Changes::default()
             });
         }

@@ -3,7 +3,7 @@
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::menu::PopupMenuItem;
-use gpui_kit::component::{Disableable as _, Icon, IconName, Selectable as _, h_flex, v_flex};
+use gpui_kit::component::{Icon, IconName, Selectable as _, h_flex, v_flex};
 
 use super::super::*;
 use super::mobile_icon_button;

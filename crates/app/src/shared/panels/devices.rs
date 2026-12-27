@@ -32,6 +32,8 @@ use crate::shared::manage::{
 use crate::shared::model::{ItemId, WorkspaceItem};
 
 pub enum AccountEvent {
+    /// Pending invitations were accepted or declined in the account panel.
+    InvitationsChanged,
     /// Every device was signed out; this one must sign in again.
     SignedOutEverywhere,
     /// The user confirmed resetting their cryptographic identity from an

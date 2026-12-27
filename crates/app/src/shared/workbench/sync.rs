@@ -5,10 +5,11 @@ use std::collections::BTreeMap;
 use gpui_kit::*;
 
 use super::{
-    Hooks, Place, Workbench, WorkbenchEvent, default_workspace, notify, workspace_display_name,
+    Hooks, Place, Workbench, WorkbenchEvent, default_workspace, notifications, notify,
+    workspace_display_name,
 };
-use crate::i18n::tr_with;
-use crate::shared::backend::settle;
+use crate::i18n::{tr, tr_with};
+use crate::shared::backend::{settle, settle_in};
 use crate::shared::model::{BackendEvent, ItemId, Status};
 
 impl<B: Hooks> Workbench<B> {
@@ -46,6 +47,9 @@ impl<B: Hooks> Workbench<B> {
                 self.status = status;
                 if self.status == Status::Online {
                     self.try_claim_pending_handle(window, cx);
+                    if !self.is_guest() {
+                        self.refresh_invitations(cx);
+                    }
                 }
                 cx.notify();
             }
@@ -67,8 +71,14 @@ impl<B: Hooks> Workbench<B> {
                     self.refresh_lists(cx);
                     self.documents_changed(documents, true, window, cx);
                     self.close_tabs_of_lost_workspaces(workspaces, window, cx);
+                    if !self.is_guest() && (account || !workspaces.is_empty()) {
+                        self.refresh_notifications(cx);
+                    }
                     if account {
                         self.load_synced_settings(window, cx);
+                        if !self.is_guest() {
+                            self.refresh_invitations(cx);
+                        }
                     }
                 }
                 B::changed(self, &event, window, cx);
@@ -169,6 +179,242 @@ impl<B: Hooks> Workbench<B> {
         load_gen
     }
 
+    /// Reads the account's notifications, updates the unread count, and
+    /// delivers platform notifications for newly arrived unread items even
+    /// while the notifications dialog is closed.
+    pub(crate) fn refresh_notifications(&mut self, cx: &mut Context<Self>) {
+        if self.is_guest() {
+            return;
+        }
+        let reply = self.backend.notifications();
+        settle(self, cx, reply, |this, result, cx| {
+            let Ok(items) = result else {
+                return;
+            };
+            if this.notifications_initialized {
+                for item in &items {
+                    if !item.read && this.seen_notification_ids.insert(item.id.clone()) {
+                        let body = notifications::describe_notification(item);
+                        this.backend.send_platform_notification("RefMD", &body);
+                    }
+                }
+            } else {
+                for item in &items {
+                    this.seen_notification_ids.insert(item.id.clone());
+                }
+                this.notifications_initialized = true;
+            }
+            let next_unread = items.iter().filter(|item| !item.read).count();
+            let changed = this.unread_notification_count != next_unread;
+            this.unread_notification_count = next_unread;
+            if let Some(panel) = this
+                .notifications_panel
+                .as_ref()
+                .and_then(WeakEntity::upgrade)
+            {
+                panel.update(cx, |panel, cx| panel.refresh(cx));
+            }
+            if changed {
+                cx.notify();
+            }
+        });
+    }
+
+    /// Reads pending incoming workspace invitations (Stage-1 federated + email
+    /// invitations + channel waiting count), delivers platform notifications
+    /// when new invitations arrive in real time, and refreshes any open
+    /// notifications dialog.
+    pub(crate) fn refresh_invitations(&mut self, cx: &mut Context<Self>) {
+        if self.is_guest() {
+            return;
+        }
+        let was_connected = self.backend.connected();
+        let waiting = self.backend.waiting_invitations();
+        let federated = self.backend.federated_invites();
+        let received = self.backend.received_invitations();
+        let combined = Box::pin(async move {
+            let (w, f, r) = futures::future::join3(waiting, federated, received).await;
+            Ok((w.unwrap_or(0), f.unwrap_or_default(), r.unwrap_or_default()))
+        });
+        settle(self, cx, combined, move |this, result, cx| {
+            let Ok((waiting_count, federated_invites, received_invitations)) = result else {
+                return;
+            };
+            let mut notified_email_item = false;
+            if was_connected {
+                if this.online_invitations_initialized {
+                    for inv in &federated_invites {
+                        if this.seen_invitation_keys.insert(format!("fed:{}", inv.id)) {
+                            let body =
+                                notifications::describe_federated_invite(inv, &this.workspaces);
+                            this.backend.send_platform_notification("RefMD", &body);
+                        }
+                    }
+                    for inv in &received_invitations {
+                        if this
+                            .seen_invitation_keys
+                            .insert(format!("email:{}", inv.id))
+                        {
+                            let body =
+                                notifications::describe_received_invitation(inv, &this.workspaces);
+                            this.backend.send_platform_notification("RefMD", &body);
+                            notified_email_item = true;
+                        }
+                    }
+                } else {
+                    for inv in &federated_invites {
+                        this.seen_invitation_keys.insert(format!("fed:{}", inv.id));
+                    }
+                    for inv in &received_invitations {
+                        this.seen_invitation_keys
+                            .insert(format!("email:{}", inv.id));
+                    }
+                    this.online_invitations_initialized = true;
+                }
+            }
+            if this.waiting_invitations_initialized {
+                if waiting_count > this.seen_waiting_invitations
+                    && received_invitations.is_empty()
+                    && !notified_email_item
+                {
+                    let delta = (waiting_count - this.seen_waiting_invitations) as usize;
+                    let body = crate::i18n::count("notifications.invitations_waiting", delta);
+                    this.backend.send_platform_notification("RefMD", &body);
+                }
+            } else {
+                this.waiting_invitations_initialized = true;
+            }
+            this.seen_waiting_invitations = waiting_count;
+            let changed = this.waiting_invitations != waiting_count
+                || this.federated_invites != federated_invites
+                || this.received_invitations != received_invitations;
+            this.waiting_invitations = waiting_count;
+            if was_connected || !federated_invites.is_empty() {
+                this.federated_invites = federated_invites;
+            }
+            if was_connected || !received_invitations.is_empty() {
+                this.received_invitations = received_invitations;
+            }
+            if let Some(panel) = this
+                .notifications_panel
+                .as_ref()
+                .and_then(WeakEntity::upgrade)
+            {
+                panel.update(cx, |panel, cx| panel.refresh(cx));
+            }
+            if changed {
+                cx.notify();
+            }
+        });
+    }
+
+    /// Accepts a pending Stage-1 federated workspace invitation from the
+    /// sidebar, workspace switcher, or empty screen.
+    pub fn accept_federated_invitation(
+        &mut self,
+        id: String,
+        invite: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.invitation_busy.is_some() || !self.backend.connected() {
+            return;
+        }
+        self.invitation_busy = Some(id.clone());
+        cx.notify();
+        let reply = self.backend.accept_federated_invite(id.clone(), invite);
+        settle_in(self, window, cx, reply, move |this, result, window, cx| {
+            this.invitation_busy = None;
+            match result {
+                Ok(workspace) => {
+                    this.federated_invites.retain(|inv| inv.id != id);
+                    notify(window, tr("invitations.accepted"), cx);
+                    if let Some(account) = &this.panels.account {
+                        account.update(cx, |panel, _| panel.mark_needs_refresh());
+                    }
+                    this.pending_accepted_workspace = Some(workspace);
+                    if this.workspaces.iter().any(|w| w.workspace == workspace) {
+                        this.pending_accepted_workspace = None;
+                        this.select_workspace_in(workspace, window, cx);
+                    }
+                    this.refresh_invitations(cx);
+                    this.refresh_lists(cx);
+                }
+                Err(error) => {
+                    notify(window, error, cx);
+                    cx.notify();
+                }
+            }
+        });
+    }
+
+    /// Declines a pending Stage-1 federated workspace invitation.
+    pub fn decline_federated_invitation(
+        &mut self,
+        id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.invitation_busy.is_some() || !self.backend.connected() {
+            return;
+        }
+        self.invitation_busy = Some(id.clone());
+        cx.notify();
+        let reply = self.backend.decline_federated_invite(id.clone());
+        settle_in(self, window, cx, reply, move |this, result, window, cx| {
+            this.invitation_busy = None;
+            match result {
+                Ok(()) => {
+                    this.federated_invites.retain(|inv| inv.id != id);
+                    notify(window, tr("invitations.declined"), cx);
+                    if let Some(account) = &this.panels.account {
+                        account.update(cx, |panel, _| panel.mark_needs_refresh());
+                    }
+                    this.refresh_invitations(cx);
+                    cx.notify();
+                }
+                Err(error) => {
+                    notify(window, error, cx);
+                    cx.notify();
+                }
+            }
+        });
+    }
+
+    /// Declines a pending email workspace invitation received by this account.
+    pub fn decline_received_invitation(
+        &mut self,
+        id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.invitation_busy.is_some() || !self.backend.connected() {
+            return;
+        }
+        self.invitation_busy = Some(id.clone());
+        cx.notify();
+        let reply = self.backend.decline_invitation(id.clone());
+        settle_in(self, window, cx, reply, move |this, result, window, cx| {
+            this.invitation_busy = None;
+            match result {
+                Ok(()) => {
+                    this.received_invitations.retain(|inv| inv.id != id);
+                    this.waiting_invitations = this.waiting_invitations.saturating_sub(1);
+                    notify(window, tr("invitations.declined"), cx);
+                    if let Some(account) = &this.panels.account {
+                        account.update(cx, |panel, _| panel.mark_needs_refresh());
+                    }
+                    this.refresh_invitations(cx);
+                    cx.notify();
+                }
+                Err(error) => {
+                    notify(window, error, cx);
+                    cx.notify();
+                }
+            }
+        });
+    }
+
     /// Reads the workspace and document lists again.
     pub fn refresh_lists(&mut self, cx: &mut Context<Self>) {
         self.refresh_lists_inner(None, true, cx);
@@ -187,13 +433,16 @@ impl<B: Hooks> Workbench<B> {
             };
             this.workspaces = workspaces;
             this.lists_loaded = true;
-            // Without a workspace, say whether one is about to come.
-            if this.workspaces.is_empty() {
-                let reply = this.backend.waiting_invitations();
-                settle(this, cx, reply, |this, result, cx| {
-                    this.waiting_invitations = result.unwrap_or(0);
-                    cx.notify();
-                });
+            // Without a workspace, check whether invitations wait for this account.
+            if this.workspaces.is_empty() && !this.is_guest() {
+                this.refresh_invitations(cx);
+            }
+            let accepted_workspace = this
+                .pending_accepted_workspace
+                .filter(|ws| this.workspaces.iter().any(|w| w.workspace == *ws));
+            if accepted_workspace.is_some() {
+                this.pending_accepted_workspace = None;
+                this.workspace_chosen = true;
             }
             // A role or a device's scope may have changed what may be edited.
             this.sync_editability(cx);
@@ -213,9 +462,13 @@ impl<B: Hooks> Workbench<B> {
                         .filter(|ws| this.workspaces.iter().any(|w| w.workspace == *ws))
                 })
                 .flatten();
-            let needs_default = previous
-                .is_none_or(|selected| !this.workspaces.iter().any(|w| w.workspace == selected));
-            let preferred = route_workspace.or_else(|| default_workspace(&this.workspaces));
+            let needs_default = accepted_workspace.is_some()
+                || previous.is_none_or(|selected| {
+                    !this.workspaces.iter().any(|w| w.workspace == selected)
+                });
+            let preferred = accepted_workspace
+                .or(route_workspace)
+                .or_else(|| default_workspace(&this.workspaces));
             if route_workspace.is_some() {
                 this.workspace_chosen = true;
             }

@@ -49,6 +49,9 @@ pub struct WebBackend<T: Transport> {
     guest: Rc<RefCell<Option<refmd_model::Guest>>>,
     /// Progress channel for the active import, if any.
     import_progress: RefCell<Option<crate::shared::transfer::ImportProgressSink>>,
+    /// Platform notifications recorded during native tests.
+    #[cfg(test)]
+    platform_notifications: RefCell<Vec<(String, String)>>,
     /// Lazily started Web Git transport worker (zero-knowledge relay).
     #[cfg(target_arch = "wasm32")]
     git_relay: crate::web::git_sync::SharedGitRelay,
@@ -103,6 +106,8 @@ impl<T: Transport> WebBackend<T> {
             plugin_admin: RefCell::new(None),
             guest: Rc::new(RefCell::new(None)),
             import_progress: RefCell::new(None),
+            #[cfg(test)]
+            platform_notifications: RefCell::new(Vec::new()),
             #[cfg(target_arch = "wasm32")]
             git_relay: Rc::new(RefCell::new(None)),
         }
@@ -192,6 +197,12 @@ impl<T: Transport> WebBackend<T> {
     /// Lets the workbench offer the choice of language.
     pub fn set_language_store(&self, store: LanguageStore) {
         self.language.set(Some(store));
+    }
+
+    /// Drains platform notifications recorded in native tests.
+    #[cfg(test)]
+    pub fn take_platform_notifications(&self) -> Vec<(String, String)> {
+        std::mem::take(&mut *self.platform_notifications.borrow_mut())
     }
 
     /// Passes on a report of the worker that the interface shows.

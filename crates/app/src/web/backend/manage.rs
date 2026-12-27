@@ -13,7 +13,11 @@ impl<T: Transport> Manage for WebBackend<T> {
     fn send_platform_notification(&self, title: &str, body: &str) {
         #[cfg(target_arch = "wasm32")]
         crate::web::notifications::send_browser_notification(title, body);
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(test)]
+        self.platform_notifications
+            .borrow_mut()
+            .push((title.to_owned(), body.to_owned()));
+        #[cfg(all(not(target_arch = "wasm32"), not(test)))]
         let _ = (title, body);
     }
 

@@ -208,15 +208,21 @@ impl<B: Hooks> Workbench<B> {
         }
         let backend = self.backend.clone();
         let panel = cx.new(|cx| AccountPanel::new(backend, window, cx));
-        let subscription = cx.subscribe_in(&panel, window, |_, _, event, window, cx| {
-            window.close_all_dialogs(cx);
-            match event {
-                AccountEvent::SignedOutEverywhere => cx.emit(WorkbenchEvent::SignedOut),
-                AccountEvent::ResetAccount(name) => {
-                    cx.emit(WorkbenchEvent::ResetAccount(name.clone()))
+        let subscription =
+            cx.subscribe_in(&panel, window, |this, _, event, window, cx| match event {
+                AccountEvent::InvitationsChanged => {
+                    this.refresh_invitations(cx);
+                    this.refresh_lists(cx);
                 }
-            }
-        });
+                AccountEvent::SignedOutEverywhere => {
+                    window.close_all_dialogs(cx);
+                    cx.emit(WorkbenchEvent::SignedOut);
+                }
+                AccountEvent::ResetAccount(name) => {
+                    window.close_all_dialogs(cx);
+                    cx.emit(WorkbenchEvent::ResetAccount(name.clone()));
+                }
+            });
         self.replace_subscription("account", subscription);
         self.panels.account = Some(panel.clone());
         panel

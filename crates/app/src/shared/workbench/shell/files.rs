@@ -2,8 +2,11 @@
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
-use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, h_flex, v_flex,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -874,6 +877,7 @@ impl<B: Hooks> Workbench<B> {
             crate::i18n::count("count.folders", folders),
         );
 
+        let pending_invites = self.pending_invitations_count();
         let title_control: AnyElement = if self.is_guest() {
             h_flex()
                 .w_full()
@@ -905,6 +909,20 @@ impl<B: Hooks> Workbench<B> {
                                 .truncate()
                                 .child(name.clone()),
                         )
+                        .when(pending_invites > 0, |row| {
+                            row.child(
+                                div()
+                                    .id("workspace-menu-invite-badge")
+                                    .flex_none()
+                                    .px_1p5()
+                                    .rounded_full()
+                                    .bg(theme.primary)
+                                    .text_color(theme.primary_foreground)
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(pending_invites.to_string()),
+                            )
+                        })
                         .child(
                             Icon::new(Lucide::ChevronDown)
                                 .with_size(px(18.))
@@ -914,55 +932,7 @@ impl<B: Hooks> Workbench<B> {
                 .tooltip(tr("workbench.workspace_menu"))
                 .accessibility_label(tr_with("shell.workspace_named", &[("name", &name)]))
                 .dropdown_menu_with_anchor(Anchor::TopLeft, move |popup, _, cx| {
-                    let Some(workbench) = this.upgrade() else {
-                        return popup;
-                    };
-                    let (workspaces, selected) = {
-                        let workbench = workbench.read(cx);
-                        (workbench.workspaces.clone(), workbench.workspace)
-                    };
-                    let mut popup = popup;
-                    for workspace in &workspaces {
-                        let id = workspace.workspace;
-                        let this = this.clone();
-                        let display = workspace_display_name(workspace, &workspaces);
-                        let label = match workspace.pending {
-                            true => format!("{display} ({})", tr("workbench.not_synced")),
-                            false => display.to_string(),
-                        };
-                        popup = popup.item(
-                            PopupMenuItem::new(label)
-                                .checked(selected == Some(id))
-                                .on_click(move |_, window, cx| {
-                                    this.update(cx, |this, cx| {
-                                        this.select_workspace_in(id, window, cx)
-                                    })
-                                    .ok();
-                                }),
-                        );
-                    }
-                    let (new_workspace, manage) = (this.clone(), this.clone());
-                    popup = popup.separator().item(
-                        PopupMenuItem::new(tr("workbench.new_workspace")).on_click(
-                            move |_, window, cx| {
-                                new_workspace
-                                    .update(cx, |this, cx| this.new_workspace(window, cx))
-                                    .ok();
-                            },
-                        ),
-                    );
-                    if selected.is_some() {
-                        popup = popup.item(PopupMenuItem::new(tr("workspace.settings")).on_click(
-                            move |_, window, cx| {
-                                manage
-                                    .update(cx, |this, cx| {
-                                        this.open_workspace_dialog(None, window, cx);
-                                    })
-                                    .ok();
-                            },
-                        ));
-                    }
-                    popup
+                    Self::build_workspace_dropdown_menu(&this, popup, cx)
                 })
                 .into_any_element()
         };
@@ -1032,6 +1002,304 @@ impl<B: Hooks> Workbench<B> {
             .into_any_element()
     }
 
+    /// Builds the workspace switcher dropdown menu, including any pending
+    /// workspace invitations for quick one-click acceptance or review.
+    fn build_workspace_dropdown_menu(
+        this: &WeakEntity<Self>,
+        popup: PopupMenu,
+        cx: &App,
+    ) -> PopupMenu {
+        let Some(workbench) = this.upgrade() else {
+            return popup;
+        };
+        let (workspaces, selected, federated_invites, pending_invites) = {
+            let workbench = workbench.read(cx);
+            (
+                workbench.workspaces.clone(),
+                workbench.workspace,
+                workbench.federated_invites.clone(),
+                workbench.pending_invitations_count(),
+            )
+        };
+        let mut popup = popup;
+        for workspace in &workspaces {
+            let id = workspace.workspace;
+            let this = this.clone();
+            let display = workspace_display_name(workspace, &workspaces);
+            let label = match workspace.pending {
+                true => format!("{display} ({})", tr("workbench.not_synced")),
+                false => display.to_string(),
+            };
+            popup = popup.item(
+                PopupMenuItem::new(label)
+                    .checked(selected == Some(id))
+                    .on_click(move |_, window, cx| {
+                        this.update(cx, |this, cx| this.select_workspace_in(id, window, cx))
+                            .ok();
+                    }),
+            );
+        }
+        if pending_invites > 0 {
+            if !workspaces.is_empty() {
+                popup = popup.separator();
+            }
+            for inv in &federated_invites {
+                let ws_title = crate::shared::notifications::invitation_workspace_label(
+                    &inv.workspace,
+                    inv.preview_name.as_deref(),
+                    &workspaces,
+                );
+                let id = inv.id.clone();
+                let raw = inv.invite.clone();
+                let accept_this = this.clone();
+                popup = popup.item(
+                    PopupMenuItem::new(tr_with(
+                        "invitations.menu_accept",
+                        &[("workspace", &ws_title)],
+                    ))
+                    .on_click(move |_, window, cx| {
+                        accept_this
+                            .update(cx, |this, cx| {
+                                this.accept_federated_invitation(
+                                    id.clone(),
+                                    raw.clone(),
+                                    window,
+                                    cx,
+                                )
+                            })
+                            .ok();
+                    }),
+                );
+            }
+            let review_this = this.clone();
+            popup = popup.item(
+                PopupMenuItem::new(tr_with(
+                    "invitations.menu_review_ellipsis",
+                    &[("count", &pending_invites.to_string())],
+                ))
+                .on_click(move |_, window, cx| {
+                    review_this
+                        .update(cx, |this, cx| {
+                            this.open_shared_notifications(window, cx);
+                        })
+                        .ok();
+                }),
+            );
+        }
+        let (new_workspace, manage) = (this.clone(), this.clone());
+        popup = popup
+            .separator()
+            .item(PopupMenuItem::new(tr("workbench.new_workspace")).on_click(
+                move |_, window, cx| {
+                    new_workspace
+                        .update(cx, |this, cx| this.new_workspace(window, cx))
+                        .ok();
+                },
+            ));
+        if selected.is_some() {
+            popup = popup.item(PopupMenuItem::new(tr("workspace.settings")).on_click(
+                move |_, window, cx| {
+                    manage
+                        .update(cx, |this, cx| {
+                            this.open_workspace_dialog(None, window, cx);
+                        })
+                        .ok();
+                },
+            ));
+        }
+        popup
+    }
+
+    /// Pending incoming workspace invitations strip rendered at the foot of the
+    /// left sidebar above the workspace switcher, offering direct Accept /
+    /// Decline commands where workspaces live.
+    pub(super) fn render_sidebar_invitations(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.is_guest()
+            || (self.federated_invites.is_empty() && self.received_invitations.is_empty())
+        {
+            return None;
+        }
+        let theme = cx.theme().clone();
+        let muted = theme.muted_foreground;
+        let connected = self.backend.connected();
+        let busy = self.invitation_busy.is_some();
+
+        let mut rows: Vec<AnyElement> = Vec::new();
+        for inv in self.federated_invites.iter().take(3) {
+            let ws_title = crate::shared::notifications::invitation_workspace_label(
+                &inv.workspace,
+                inv.preview_name.as_deref(),
+                &self.workspaces,
+            );
+            let subtitle = tr_with(
+                "invitations.from_server",
+                &[("server", &inv.inviter_server)],
+            );
+            let id_accept = inv.id.clone();
+            let id_decline = inv.id.clone();
+            let raw = inv.invite.clone();
+            rows.push(
+                v_flex()
+                    .id(ElementId::Name(
+                        format!("sidebar-federated-invite-{}", inv.id).into(),
+                    ))
+                    .role(Role::Group)
+                    .aria_label(SharedString::from(format!("{ws_title} ({subtitle})")))
+                    .w_full()
+                    .gap_1()
+                    .p_1p5()
+                    .rounded(theme.radius)
+                    .border_1()
+                    .border_color(theme.sidebar_border)
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .min_w_0()
+                            .child(
+                                Label::new(ws_title)
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD),
+                            )
+                            .child(Label::new(subtitle).text_xs().text_color(muted)),
+                    )
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .justify_end()
+                            .gap_1()
+                            .child(
+                                Button::new(ElementId::Name(
+                                    format!("sidebar-accept-invite-{}", inv.id).into(),
+                                ))
+                                .primary()
+                                .xsmall()
+                                .label(tr("invitations.accept"))
+                                .disabled(!connected || busy)
+                                .on_click(cx.listener(
+                                    move |this, _, window, cx| {
+                                        this.accept_federated_invitation(
+                                            id_accept.clone(),
+                                            raw.clone(),
+                                            window,
+                                            cx,
+                                        )
+                                    },
+                                )),
+                            )
+                            .child(
+                                Button::new(ElementId::Name(
+                                    format!("sidebar-decline-invite-{}", inv.id).into(),
+                                ))
+                                .ghost()
+                                .xsmall()
+                                .label(tr("invitations.decline"))
+                                .disabled(!connected || busy)
+                                .on_click(cx.listener(
+                                    move |this, _, window, cx| {
+                                        this.decline_federated_invitation(
+                                            id_decline.clone(),
+                                            window,
+                                            cx,
+                                        )
+                                    },
+                                )),
+                            ),
+                    )
+                    .into_any_element(),
+            );
+        }
+
+        let remaining_slots = 3usize.saturating_sub(rows.len());
+        for inv in self.received_invitations.iter().take(remaining_slots) {
+            let ws_title = crate::shared::notifications::invitation_workspace_label(
+                &inv.workspace,
+                None,
+                &self.workspaces,
+            );
+            let status = if inv.accepted {
+                tr("invitations.waiting_for_member")
+            } else {
+                tr("invitations.pending")
+            };
+            let id_decline = inv.id.clone();
+            rows.push(
+                h_flex()
+                    .id(ElementId::Name(
+                        format!("sidebar-received-invite-{}", inv.id).into(),
+                    ))
+                    .role(Role::Group)
+                    .aria_label(SharedString::from(format!("{ws_title} ({status})")))
+                    .w_full()
+                    .justify_between()
+                    .items_center()
+                    .gap_1p5()
+                    .p_1p5()
+                    .rounded(theme.radius)
+                    .border_1()
+                    .border_color(theme.sidebar_border)
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                Label::new(ws_title)
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD),
+                            )
+                            .child(Label::new(status).text_xs().text_color(muted)),
+                    )
+                    .child(
+                        Button::new(ElementId::Name(
+                            format!("sidebar-decline-email-invite-{}", inv.id).into(),
+                        ))
+                        .ghost()
+                        .xsmall()
+                        .label(tr("invitations.decline"))
+                        .disabled(!connected || busy)
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.decline_received_invitation(id_decline.clone(), window, cx)
+                            },
+                        )),
+                    )
+                    .into_any_element(),
+            );
+        }
+
+        let total = self.federated_invites.len() + self.received_invitations.len();
+        if total > rows.len() {
+            rows.push(
+                Button::new("sidebar-review-more-invitations")
+                    .ghost()
+                    .xsmall()
+                    .w_full()
+                    .label(tr_with(
+                        "invitations.menu_review_ellipsis",
+                        &[("count", &total.to_string())],
+                    ))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_shared_notifications(window, cx);
+                    }))
+                    .into_any_element(),
+            );
+        }
+
+        Some(
+            v_flex()
+                .id("sidebar-invitations")
+                .test_support()
+                .w_full()
+                .flex_none()
+                .px_2()
+                .py_2()
+                .gap_1p5()
+                .border_t_1()
+                .border_color(theme.sidebar_border)
+                .children(rows)
+                .into_any_element(),
+        )
+    }
+
     /// The foot of the left sidebar: the workspace switcher, with the
     /// workspace's commands in its menu, and the settings.
     pub(super) fn render_workspace_profile(
@@ -1040,6 +1308,7 @@ impl<B: Hooks> Workbench<B> {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let this = cx.entity().downgrade();
+        let pending_invites = self.pending_invitations_count();
         let name = self
             .workspace
             .and_then(|workspace| {
@@ -1059,69 +1328,33 @@ impl<B: Hooks> Workbench<B> {
                 h_flex()
                     .w_full()
                     .min_w_0()
+                    .items_center()
                     .gap_2()
                     .child(
                         Icon::new(Lucide::ChevronsUpDown)
                             .xsmall()
                             .text_color(cx.theme().muted_foreground),
                     )
-                    .child(div().truncate().child(name.clone())),
+                    .child(div().flex_1().min_w_0().truncate().child(name.clone()))
+                    .when(pending_invites > 0, |row| {
+                        row.child(
+                            div()
+                                .id("workspace-menu-invite-badge")
+                                .flex_none()
+                                .px_1p5()
+                                .rounded_full()
+                                .bg(cx.theme().primary)
+                                .text_color(cx.theme().primary_foreground)
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(pending_invites.to_string()),
+                        )
+                    }),
             )
             .tooltip(tr("workbench.workspace_menu"))
             .accessibility_label(tr_with("shell.workspace_named", &[("name", &name)]))
             .dropdown_menu_with_anchor(Anchor::BottomLeft, move |popup, _, cx| {
-                let Some(workbench) = this.upgrade() else {
-                    return popup;
-                };
-                let (workspaces, selected) = {
-                    let workbench = workbench.read(cx);
-                    (workbench.workspaces.clone(), workbench.workspace)
-                };
-                let mut popup = popup;
-                for workspace in &workspaces {
-                    let id = workspace.workspace;
-                    let this = this.clone();
-                    let display = workspace_display_name(workspace, &workspaces);
-                    // A workspace the server has not stored yet says so.
-                    let label = match workspace.pending {
-                        true => format!("{display} ({})", tr("workbench.not_synced")),
-                        false => display.to_string(),
-                    };
-                    popup = popup.item(
-                        PopupMenuItem::new(label)
-                            .checked(selected == Some(id))
-                            .on_click(move |_, window, cx| {
-                                this.update(cx, |this, cx| {
-                                    this.select_workspace_in(id, window, cx)
-                                })
-                                .ok();
-                            }),
-                    );
-                }
-                // The workspaces, then creating one and the selected one's
-                // dialog, as settings are kept in theirs.
-                let (new_workspace, manage) = (this.clone(), this.clone());
-                popup = popup.separator().item(
-                    PopupMenuItem::new(tr("workbench.new_workspace")).on_click(
-                        move |_, window, cx| {
-                            new_workspace
-                                .update(cx, |this, cx| this.new_workspace(window, cx))
-                                .ok();
-                        },
-                    ),
-                );
-                if selected.is_some() {
-                    popup = popup.item(PopupMenuItem::new(tr("workspace.settings")).on_click(
-                        move |_, window, cx| {
-                            manage
-                                .update(cx, |this, cx| {
-                                    this.open_workspace_dialog(None, window, cx);
-                                })
-                                .ok();
-                        },
-                    ));
-                }
-                popup
+                Self::build_workspace_dropdown_menu(&this, popup, cx)
             });
         let left_control: AnyElement = if self.is_guest() {
             h_flex()

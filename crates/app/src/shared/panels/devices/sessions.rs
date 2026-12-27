@@ -29,8 +29,9 @@ impl<B: Manage> AccountPanel<B> {
     fn decline_received_invitation(&mut self, id: String, cx: &mut Context<Self>) {
         let reply = self.backend.decline_invitation(id);
         settle(self, cx, reply, |this, result, cx| {
-            if let Err(error) = result {
-                this.error = Some(error.into());
+            match result {
+                Ok(()) => cx.emit(super::AccountEvent::InvitationsChanged),
+                Err(error) => this.error = Some(error.into()),
             }
             this.refresh(cx);
         });
@@ -80,6 +81,7 @@ impl<B: Manage> AccountPanel<B> {
             match result {
                 Ok(_) => {
                     this.federated_invite_status = Some((tr("invitations.accepted"), false));
+                    cx.emit(super::AccountEvent::InvitationsChanged);
                 }
                 Err(error) => {
                     this.federated_invite_status = Some((error.into(), true));
@@ -98,8 +100,9 @@ impl<B: Manage> AccountPanel<B> {
         let reply = self.backend.decline_federated_invite(id);
         settle(self, cx, reply, |this, result, cx| {
             this.federated_invite_busy = None;
-            if let Err(error) = result {
-                this.federated_invite_status = Some((error.into(), true));
+            match result {
+                Ok(()) => cx.emit(super::AccountEvent::InvitationsChanged),
+                Err(error) => this.federated_invite_status = Some((error.into(), true)),
             }
             this.refresh(cx);
         });

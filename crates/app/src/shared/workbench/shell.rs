@@ -1366,6 +1366,9 @@ impl<B: Hooks> Workbench<B> {
             .themed(&chain(&["window", "sidebar"]), cx)
             .children(header)
             .child(div().flex_1().min_h_0().child(body))
+            .when_some(self.render_sidebar_invitations(cx), |this, strip| {
+                this.child(strip)
+            })
             .children(mobile_pill)
             .when(!full, |this| {
                 this.child(self.render_workspace_profile(inset_bottom, cx))

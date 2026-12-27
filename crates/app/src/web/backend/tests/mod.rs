@@ -46,6 +46,10 @@ struct Worker {
     texts: BTreeMap<(String, String), String>,
     requests: Vec<Call>,
     settings: BTreeMap<String, String>,
+    waiting_invitations: u32,
+    notifications: Vec<refmd_model::NotificationItem>,
+    federated_invites: Vec<refmd_model::FederatedInviteItem>,
+    received_invitations: Vec<refmd_model::ReceivedInvitationItem>,
     next: u8,
 }
 
@@ -333,6 +337,57 @@ impl Worker {
                 url: Some("https://refmd.example/s/link".into()),
             },
             Call::SkippedObjects => Answer::SkippedObjects { count: 2 },
+            Call::WaitingInvitations => Answer::WaitingInvitations {
+                count: self.waiting_invitations,
+            },
+            Call::Notifications => Answer::Notifications {
+                items: self.notifications.clone(),
+            },
+            Call::MarkNotificationsRead { ids } => {
+                for item in &mut self.notifications {
+                    if ids.contains(&item.id) {
+                        item.read = true;
+                    }
+                }
+                Answer::Done
+            }
+            Call::FederatedInvites => Answer::FederatedInvites {
+                invites: self.federated_invites.clone(),
+            },
+            Call::AcceptFederatedInvite { id, .. } => {
+                let Some(pos) = self.federated_invites.iter().position(|inv| inv.id == id) else {
+                    return Err("invitation_not_found".to_owned());
+                };
+                let inv = self.federated_invites.remove(pos);
+                let ws_id = inv.workspace.clone();
+                if !self.workspaces.iter().any(|w| w.id == ws_id) {
+                    self.workspaces.push(Workspace {
+                        id: ws_id.clone(),
+                        name: inv.preview_name.or_else(|| Some("Federated Team".into())),
+                        pending: false,
+                        can_edit: true,
+                        personal: false,
+                        permissions: refmd_model::Permission::bits_of(
+                            &refmd_model::Permission::ALL,
+                        ),
+                        owned_by_other: true,
+                        owner_name: Some("Alice".into()),
+                    });
+                }
+                Answer::FederatedInviteAccepted { workspace: ws_id }
+            }
+            Call::DeclineFederatedInvite { id } => {
+                self.federated_invites.retain(|inv| inv.id != id);
+                Answer::Done
+            }
+            Call::ReceivedInvitations => Answer::ReceivedInvitations {
+                invitations: self.received_invitations.clone(),
+            },
+            Call::DeclineInvitation { id } => {
+                self.received_invitations.retain(|inv| inv.id != id);
+                self.waiting_invitations = self.waiting_invitations.saturating_sub(1);
+                Answer::Done
+            }
             other => return Err(format!("unsupported request: {other:?}")),
         })
     }
@@ -2400,4 +2455,194 @@ fn web_images_retries_in_flight_missing_attachment_when_sync_arrives(cx: &mut Te
         images.ready(attachment),
         "in-flight missing attachment must retry and render once sync invalidation arrived"
     );
+}
+
+#[gpui_kit::test]
+fn incoming_workspace_invitations_surface_in_notifications_badge_sidebar_and_workspace_switcher(
+    cx: &mut TestAppContext,
+) {
+    use gpui_kit::ElementId;
+
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+        crate::bind_keys(cx);
+    });
+
+    let personal_ws = encode_id(&[0x11; 16]);
+    let fed_ws_1 = encode_id(&[0x22; 16]);
+    let fed_ws_2 = encode_id(&[0x33; 16]);
+    let email_ws = encode_id(&[0x44; 16]);
+
+    let worker = Rc::new(Memory(RefCell::new(Worker {
+        workspaces: vec![Workspace {
+            id: personal_ws.clone(),
+            name: Some("Personal".into()),
+            pending: false,
+            can_edit: true,
+            personal: true,
+            permissions: refmd_model::Permission::bits_of(&refmd_model::Permission::ALL),
+            owned_by_other: false,
+            owner_name: None,
+        }],
+        // Pre-existing invitation at launch must populate unread count without
+        // firing a spurious OS/browser startup notification.
+        federated_invites: vec![refmd_model::FederatedInviteItem {
+            id: "fed-1".into(),
+            invite_hash: "hash-1".into(),
+            workspace: fed_ws_1.clone(),
+            inviter_account: encode_id(&[0xaa; 16]),
+            inviter_server: "alpha.example".into(),
+            role: encode_id(&[0x08; 16]),
+            invite: "invite-b64-1".into(),
+            preview_name: Some("Alpha Engineering".into()),
+            expires_at: "2027-01-01T00:00:00Z".into(),
+            received_at: "2026-12-27T00:00:00Z".into(),
+        }],
+        ..Worker::default()
+    })));
+    let backend = Rc::new(WebBackend::new(
+        worker.clone(),
+        "https://refmd.example",
+        Status::Online,
+    ));
+    let (handle, workbench) = {
+        let backend = backend.clone();
+        crate::shared::open_test_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend, window, cx))
+        })
+        .expect("open test window")
+    };
+    cx.run_until_parked();
+
+    // 1. Pre-existing federated invitation increments unread count, shows sidebar
+    //    strip + workspace switcher badge, and fires zero startup OS notifications.
+    assert_eq!(cx.read(|cx| workbench.read(cx).unread_notifications()), 1);
+    assert!(
+        backend.take_platform_notifications().is_empty(),
+        "pre-existing invitations at startup must not spam platform notifications"
+    );
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("sidebar-invitations").is_some());
+        assert_eq!(
+            window.find("open-notifications").label(),
+            Some("Notifications (1)")
+        );
+    })
+    .unwrap();
+
+    // 2. Real-time arrival of a new federated invitation AND an email invitation
+    //    via WorkerMessage::Changed { account_messages: true } fires platform
+    //    notifications and increments unread count to 3.
+    {
+        let mut w = worker.0.borrow_mut();
+        w.federated_invites.push(refmd_model::FederatedInviteItem {
+            id: "fed-2".into(),
+            invite_hash: "hash-2".into(),
+            workspace: fed_ws_2.clone(),
+            inviter_account: encode_id(&[0xbb; 16]),
+            inviter_server: "beta.example".into(),
+            role: encode_id(&[0x08; 16]),
+            invite: "invite-b64-2".into(),
+            preview_name: Some("Beta Design".into()),
+            expires_at: "2027-01-01T00:00:00Z".into(),
+            received_at: "2026-12-27T01:00:00Z".into(),
+        });
+        w.waiting_invitations = 1;
+        w.received_invitations
+            .push(refmd_model::ReceivedInvitationItem {
+                id: "email-1".into(),
+                workspace: email_ws.clone(),
+                accepted: false,
+                inserted_at: "2026-12-27T01:05:00Z".into(),
+            });
+    }
+    backend.report(WorkerMessage::Changed {
+        workspaces: vec![fed_ws_2.clone()],
+        documents: Vec::new(),
+        accounts: Vec::new(),
+        account_messages: true,
+    });
+    cx.run_until_parked();
+
+    assert_eq!(cx.read(|cx| workbench.read(cx).unread_notifications()), 3);
+    let delivered = backend.take_platform_notifications();
+    assert_eq!(delivered.len(), 2, "got: {delivered:?}");
+    assert!(
+        delivered
+            .iter()
+            .any(|(t, b)| t == "RefMD" && b.contains("Beta Design") && b.contains("beta.example")),
+        "expected federated invite platform notification, got: {delivered:?}"
+    );
+    assert!(
+        delivered
+            .iter()
+            .any(|(t, b)| t == "RefMD" && b.contains("Invited to")),
+        "expected email invite platform notification, got: {delivered:?}"
+    );
+
+    // 3. Accept `fed-1` directly from the sidebar invitation strip: the invite
+    //    is accepted, the newly joined workspace is selected, and unread drops to 2.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(ElementId::Name("sidebar-accept-invite-fed-1".into()), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    assert_eq!(
+        cx.read(|cx| workbench.read(cx).selected_workspace()),
+        ItemId::decode(&fed_ws_1)
+    );
+    assert_eq!(cx.read(|cx| workbench.read(cx).unread_notifications()), 2);
+
+    // 4. Open NotificationsPanel: both remaining invitations (`fed-2` and `email-1`)
+    //    are listed with inline Accept / Decline actions. Decline `email-1` and
+    //    accept `fed-2` directly from NotificationsPanel!
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("open-notifications", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(
+            ElementId::Name("notification-decline-email-invite-email-1".into()),
+            cx,
+        );
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(cx.read(|cx| workbench.read(cx).unread_notifications()), 1);
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(
+            ElementId::Name("notification-accept-invite-fed-2".into()),
+            cx,
+        );
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    assert_eq!(
+        cx.read(|cx| workbench.read(cx).selected_workspace()),
+        ItemId::decode(&fed_ws_2)
+    );
+    assert_eq!(cx.read(|cx| workbench.read(cx).unread_notifications()), 0);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("sidebar-invitations").is_none(),
+            "sidebar invitations strip disappears once all invitations are resolved"
+        );
+        assert_eq!(
+            window.find("open-notifications").label(),
+            Some("Notifications")
+        );
+    })
+    .unwrap();
 }
