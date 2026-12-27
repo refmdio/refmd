@@ -2,9 +2,6 @@
 //! the ribbon's commands, the sidebars' views, and the kinds of attachments.
 //! Both clients embed them beside their other icons.
 
-#[cfg(not(target_arch = "wasm32"))]
-use std::borrow::Cow;
-
 macro_rules! app_icons {
     ($($name:ident),* $(,)?) => {
         gpui_kit::assets::icon_assets!(pub AppIcons, [$($name),*]);
@@ -144,34 +141,6 @@ app_icons!(
     X,
 );
 
-/// The desktop client's icons: the application's, then GPUI Kit's own set.
-#[cfg(not(target_arch = "wasm32"))]
-pub struct DesktopAssets;
-
-#[cfg(not(target_arch = "wasm32"))]
-impl gpui_kit::AssetSource for DesktopAssets {
-    fn load(&self, path: &str) -> gpui_kit::Result<Option<Cow<'static, [u8]>>> {
-        if let Some(icon) = crate::shared::plugins::icon::load(path) {
-            return Ok(Some(icon));
-        }
-        match AppIcons.load(path)? {
-            Some(icon) => Ok(Some(icon)),
-            // The component icons, then the whole catalog, which plugins'
-            // views name icons from (plugins, section 5.7).
-            None => match gpui_kit::assets::Assets.load(path) {
-                Ok(Some(icon)) => Ok(Some(icon)),
-                _ => gpui_kit::assets::AllAssets.load(path),
-            },
-        }
-    }
-
-    fn list(&self, path: &str) -> gpui_kit::Result<Vec<gpui_kit::SharedString>> {
-        let mut names = AppIcons.list(path)?;
-        names.extend(gpui_kit::assets::Assets.list(path)?);
-        Ok(names)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use gpui_kit::AssetSource as _;
@@ -181,8 +150,9 @@ mod tests {
     fn the_application_icons_are_embedded() {
         for icon in super::APP_ICONS {
             let path = icon.path();
+            #[cfg(not(target_arch = "wasm32"))]
             assert!(
-                super::DesktopAssets.load(&path).unwrap().is_some(),
+                crate::DesktopAssets.load(&path).unwrap().is_some(),
                 "{path}"
             );
             assert!(super::AppIcons.load(&path).unwrap().is_some(), "{path}");

@@ -62,6 +62,8 @@ regex.workspace = true
 # line-native code blocks in RenderedEditor. Desktop uses syntect's full
 # default syntax set; Web embeds a curated subset built in `build.rs`.
 syntect = { workspace = true, features = ["parsing", "regex-fancy"] }
+# Perf support utilities (only linked when `perf-harness` is enabled on Desktop or Web).
+refmd-perf-support = { path = "../../test/perf/support", optional = true }
 
 # The desktop client: sessions, local storage, synchronization, and the
 # official renderer plugins in Wasmtime.
@@ -81,9 +83,6 @@ zeroize.workspace = true
 tokio = { workspace = true, features = ["io-util", "sync", "time"] }
 flate2.workspace = true
 tar.workspace = true
-
-# Perf support utilities (only linked when `perf-harness` is enabled or in tests).
-refmd-perf-support = { path = "../../test/perf/support", optional = true }
 
 [dev-dependencies]
 gpui-kit = { version = "1.0.0", default-features = false, features = ["gpui-fast", "test-support"] }

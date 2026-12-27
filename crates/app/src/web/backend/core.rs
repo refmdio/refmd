@@ -224,19 +224,14 @@ impl<T: Transport> Backend for WebBackend<T> {
             return Box::pin(futures::future::ready(Ok(Vec::new())));
         }
         self.ask(Call::Forks, |answer| match answer {
-            Answer::Forks { forks } => Some(
-                forks
-                    .iter()
-                    .filter_map(crate::shared::forks::ForkItem::from_web)
-                    .collect(),
-            ),
+            Answer::Forks { forks } => Some(forks.iter().filter_map(fork_from_web).collect()),
             _ => None,
         })
     }
 
     fn dismiss_fork(&self, scope: crate::shared::forks::ForkScope) -> Reply<()> {
         self.done(Call::DismissFork {
-            scope: scope.to_web(),
+            scope: fork_scope_to_web(scope),
         })
     }
 
@@ -248,7 +243,7 @@ impl<T: Transport> Backend for WebBackend<T> {
             Answer::FederationWarnings { warnings } => Some(
                 warnings
                     .iter()
-                    .filter_map(crate::shared::forks::FederationWarningItem::from_web)
+                    .filter_map(federation_warning_from_web)
                     .collect(),
             ),
             _ => None,
@@ -419,4 +414,46 @@ pub(super) fn document_items(documents: Vec<refmd_model::Document>) -> Vec<Docum
             })
         })
         .collect()
+}
+
+fn federation_warning_from_web(
+    warning: &refmd_model::FederationWarning,
+) -> Option<crate::shared::forks::FederationWarningItem> {
+    Some(crate::shared::forks::FederationWarningItem {
+        workspace: ItemId::decode(&warning.workspace)?,
+        warning_kind: warning.warning_kind.clone(),
+        detail: warning.detail.clone(),
+        recorded_at: warning.recorded_at,
+    })
+}
+
+fn fork_from_web(fork: &refmd_model::Fork) -> Option<crate::shared::forks::ForkItem> {
+    use crate::shared::forks::{ForkEvidence, ForkItem, ForkScope};
+    let scope = match &fork.scope {
+        refmd_model::ForkScope::Workspace { id } => ForkScope::Workspace(ItemId::decode(id)?),
+        refmd_model::ForkScope::Account { id, own } => ForkScope::Account {
+            account: ItemId::decode(id)?,
+            own: *own,
+        },
+    };
+    let evidence = match fork.evidence {
+        refmd_model::ForkEvidence::SecondEntry => ForkEvidence::SecondEntry(fork.sequence),
+        refmd_model::ForkEvidence::OtherHistory => ForkEvidence::OtherHistory(fork.sequence),
+        refmd_model::ForkEvidence::ConflictingObject => ForkEvidence::ConflictingObject,
+        refmd_model::ForkEvidence::SecondRecord => ForkEvidence::SecondRecord(fork.sequence),
+    };
+    Some(ForkItem { scope, evidence })
+}
+
+fn fork_scope_to_web(scope: crate::shared::forks::ForkScope) -> refmd_model::ForkScope {
+    use crate::shared::forks::ForkScope;
+    match scope {
+        ForkScope::Workspace(workspace) => refmd_model::ForkScope::Workspace {
+            id: workspace.encode(),
+        },
+        ForkScope::Account { account, own } => refmd_model::ForkScope::Account {
+            id: account.encode(),
+            own,
+        },
+    }
 }

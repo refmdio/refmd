@@ -5,8 +5,6 @@
 use crate::shared::backend::{Backend, Reply};
 use crate::shared::model::{DocumentItem, ItemId};
 
-#[cfg(not(target_arch = "wasm32"))]
-pub use refmd_model::DayRange;
 pub use refmd_model::{
     AccountDeletionPreview, AccountUsage, AuthMethods, FederatedHandleInfo, FederatedInviteItem,
     ReceivedInvitationItem, Retention, SessionItem, ShareLevel, WorkspaceAttachmentItem,

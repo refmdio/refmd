@@ -1056,3 +1056,5 @@ fn extract_to_new_note_preserves_source_text_when_set_text_fails(cx: &mut TestAp
         "source document in backend must not be overwritten on failed extraction"
     );
 }
+
+mod sync;

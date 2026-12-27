@@ -12,6 +12,8 @@ pub(crate) mod backend;
 pub(crate) mod fonts_manifest;
 #[cfg(any(target_arch = "wasm32", test))]
 pub(crate) mod opening;
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) mod route;
 
 #[cfg(target_arch = "wasm32")]
 pub(crate) mod appearance;

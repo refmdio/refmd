@@ -63,56 +63,6 @@ pub struct FederationWarningItem {
     pub recorded_at: u64,
 }
 
-impl FederationWarningItem {
-    /// A federation warning as the web client's worker reports it.
-    #[cfg(any(target_arch = "wasm32", test))]
-    pub fn from_web(warning: &refmd_model::FederationWarning) -> Option<Self> {
-        Some(Self {
-            workspace: ItemId::decode(&warning.workspace)?,
-            warning_kind: warning.warning_kind.clone(),
-            detail: warning.detail.clone(),
-            recorded_at: warning.recorded_at,
-        })
-    }
-}
-
-impl ForkItem {
-    /// A fork as the web client's worker reports it.
-    #[cfg(any(target_arch = "wasm32", test))]
-    pub fn from_web(fork: &refmd_model::Fork) -> Option<Self> {
-        let scope = match &fork.scope {
-            refmd_model::ForkScope::Workspace { id } => ForkScope::Workspace(ItemId::decode(id)?),
-            refmd_model::ForkScope::Account { id, own } => ForkScope::Account {
-                account: ItemId::decode(id)?,
-                own: *own,
-            },
-        };
-        let evidence = match fork.evidence {
-            refmd_model::ForkEvidence::SecondEntry => ForkEvidence::SecondEntry(fork.sequence),
-            refmd_model::ForkEvidence::OtherHistory => ForkEvidence::OtherHistory(fork.sequence),
-            refmd_model::ForkEvidence::ConflictingObject => ForkEvidence::ConflictingObject,
-            refmd_model::ForkEvidence::SecondRecord => ForkEvidence::SecondRecord(fork.sequence),
-        };
-        Some(Self { scope, evidence })
-    }
-}
-
-impl ForkScope {
-    /// The scope as the web client's worker names it.
-    #[cfg(any(target_arch = "wasm32", test))]
-    pub fn to_web(self) -> refmd_model::ForkScope {
-        match self {
-            Self::Workspace(workspace) => refmd_model::ForkScope::Workspace {
-                id: workspace.encode(),
-            },
-            Self::Account { account, own } => refmd_model::ForkScope::Account {
-                id: account.encode(),
-                own,
-            },
-        }
-    }
-}
-
 /// What the user reads about a fork: where, what was observed, and what is
 /// held back until it is dismissed.
 pub fn describe(fork: &ForkItem, names: &BTreeMap<ItemId, SharedString>) -> [SharedString; 3] {

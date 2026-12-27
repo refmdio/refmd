@@ -731,3 +731,5 @@ fn editor_ext_paste_handled_and_unhandled_fallback(cx: &mut gpui_kit::TestAppCon
         "expected unhandled paste fallback, got: {after_fallback:?}"
     );
 }
+
+mod manager;

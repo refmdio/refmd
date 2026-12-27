@@ -557,7 +557,7 @@ fn finish_import<B: Hooks + Transfer>(
 }
 
 /// What a plugin cannot read, as a reason in the import's report.
-const UNREAD: &str = "not Markdown, and no plugin reads it";
+pub(crate) const UNREAD: &str = "not Markdown, and no plugin reads it";
 
 /// Files of an import that plugins read, with the formats the user chose.
 struct PluginImport {
@@ -578,7 +578,6 @@ fn extension_of(name: &str) -> Option<String> {
 
 /// Returns the set of lowercase file extensions accepted by enabled import
 /// plugins (used by both desktop and web transfer backends).
-#[cfg(any(target_arch = "wasm32", test))]
 pub fn plugin_import_extensions(
     host: Option<&crate::shared::plugins::Host>,
 ) -> std::collections::BTreeSet<String> {
@@ -593,7 +592,6 @@ pub fn plugin_import_extensions(
 }
 
 /// Whether `name` has an extension handled by an enabled import plugin.
-#[cfg(any(target_arch = "wasm32", test))]
 pub fn is_plugin_import_file(name: &str, extensions: &std::collections::BTreeSet<String>) -> bool {
     extension_of(name).is_some_and(|ext| extensions.contains(&ext))
 }

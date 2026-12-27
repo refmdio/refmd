@@ -11,9 +11,9 @@ pub(crate) mod shared;
 #[cfg(test)]
 pub(crate) mod testing;
 
-pub use shared::icons::AppIcons;
 #[cfg(not(target_arch = "wasm32"))]
-pub use shared::icons::DesktopAssets;
+pub use desktop::assets::DesktopAssets;
+pub use shared::icons::AppIcons;
 pub use shared::plugins::icon::load as load_plugin_icon;
 
 // The interface's messages, one catalog per language (locales/<tag>.yml),

@@ -340,7 +340,14 @@ fn fetch_https(initial_url: &str, accept: &str) -> Result<Vec<u8>, String> {
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
-    crate::shared::text::sha256_hex(bytes)
+    use sha2::{Digest as _, Sha256};
+    let digest = Sha256::digest(bytes);
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(hex, "{byte:02x}");
+    }
+    hex
 }
 
 /// Compares a GitHub release tag against the running package version and build SHA.
