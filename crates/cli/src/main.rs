@@ -456,8 +456,17 @@ fn run_device_command(context: &Context, command: DeviceCommand) -> Result<Repor
 
 fn run_sync_command(context: &Context) -> Result<Report, CliError> {
     let mut online = context.open_online(&context.profile()?)?;
-    let warnings = online.sync()?;
-    let pending = online.lock()?.scopes_with_outbox()?.len();
+    run_sync_with(&mut online)
+}
+
+fn run_sync_with(remote: &mut dyn Remote) -> Result<Report, CliError> {
+    let warnings = remote.sync()?;
+    let pending = remote.lock()?.scopes_with_outbox()?.len();
+    if pending > 0 {
+        return Err(CliError::failure(format!(
+            "synchronization incomplete: {pending} scope(s) still have unsent changes"
+        )));
+    }
     let mut report = Report {
         text: "Synchronized".into(),
         json: json!({ "synchronized": true, "waiting_scopes": pending }),
@@ -1072,5 +1081,26 @@ mod tests {
             mcp_device_allowed(false, false, true).unwrap_err().kind,
             ErrorKind::SignedOut
         );
+    }
+
+    #[test]
+    fn run_sync_with_fails_when_outbox_scopes_remain_pending() {
+        let mut engine = refmd_engine::Engine::open(
+            refmd_engine::store::Store::open_in_memory(
+                &refmd_engine::store::DatabaseKey::generate().unwrap(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        engine.create_account(1).unwrap();
+        engine.create_workspace("Notes", 2).unwrap();
+        assert!(
+            !engine.scopes_with_outbox().unwrap().is_empty(),
+            "creating a workspace should enqueue outbox work"
+        );
+        let mut remote = remote::Offline::new(engine);
+        let err = run_sync_with(&mut remote)
+            .expect_err("sync must fail when outbox scopes remain pending");
+        assert_eq!(err.kind, ErrorKind::Failure);
     }
 }

@@ -17,7 +17,7 @@ use refmd_git::pkt::{self, Packet, Reader};
 use refmd_git::protocol::{Auth, Depth, Remote};
 use refmd_git::sync::{
     Outcome, SyncMode, SyncOptions, config as resolve_config, inspect_workspace,
-    resolve_document_conflict, synchronize, synchronize_with,
+    resolve_document_conflict, synchronize, synchronize_with, try_inspect_workspace,
 };
 use refmd_git::tree;
 use serde_json::{Value, json};
@@ -759,6 +759,7 @@ struct MockHost {
     now_time: Option<i64>,
     remote: InMemoryRemote,
     fail_documents_call: bool,
+    fail_data_get_call: bool,
 }
 
 impl MockHost {
@@ -776,6 +777,7 @@ impl MockHost {
             now_time: Some(1_700_001_000),
             remote: InMemoryRemote::default(),
             fail_documents_call: false,
+            fail_data_get_call: false,
         }
     }
 
@@ -954,6 +956,9 @@ impl Host for MockHost {
     }
 
     fn data_get<'a>(&'a mut self, workspace: &'a str) -> HostFuture<'a, Value> {
+        if self.fail_data_get_call {
+            return Box::pin(async { Err(GitError::Host("data store unavailable".into())) });
+        }
         let val = self.data.get(workspace).cloned().unwrap_or(Value::Null);
         Box::pin(async move { Ok(val) })
     }
@@ -2400,4 +2405,107 @@ fn sync_inspect_workspace_matrix() {
     let failed = block_on(inspect_workspace(&mut host, None, &state, "ws"));
     assert_eq!(failed.tracked_count, 0);
     assert!(failed.changes.is_empty());
+}
+
+#[test]
+fn sync_fails_with_corrupt_when_remote_tree_references_missing_blob() {
+    let mut host = MockHost::new("ws");
+    host.set_config(Config {
+        url: "https://example.test/org/repo.git".into(),
+        branch: "main".into(),
+        ..Config::default()
+    });
+    host.remote.commit_text(
+        "main",
+        &[("Missing.md", "missing body\n")],
+        "add missing blob doc",
+        1_700_000_100,
+    );
+    let missing_blob = object::hash(Kind::Blob, b"missing body\n");
+    host.remote.store.remove(&missing_blob);
+
+    let err = block_on(synchronize(&mut host, &Settings::default(), "ws"))
+        .expect_err("missing blob referenced by remote tree must fail sync with Corrupt");
+    assert!(
+        matches!(&err, GitError::Corrupt(msg) if msg.contains("missing")),
+        "expected Corrupt missing blob error, got: {err:?}"
+    );
+}
+
+#[test]
+fn sync_preserves_present_non_utf8_markdown_blob() {
+    let mut host = MockHost::new("ws");
+    host.set_config(Config {
+        url: "https://example.test/org/repo.git".into(),
+        branch: "main".into(),
+        ..Config::default()
+    });
+    host.remote.commit_bytes(
+        "main",
+        &[("Good.md", b"hello\n"), ("Binary.md", b"\xff\xfe\xfd")],
+        "add utf8 and binary md",
+        1_700_000_100,
+    );
+
+    let outcome = block_on(synchronize(&mut host, &Settings::default(), "ws"))
+        .expect("present non-UTF-8 blob should be preserved rather than failing sync");
+    assert_eq!(outcome.created, 1);
+    assert!(host.doc_by_path("Good").is_some());
+    assert!(host.doc_by_path("Binary").is_none());
+}
+
+#[test]
+fn inspect_workspace_does_not_report_false_deletion_on_document_text_error_and_config_rejects_corrupt_state()
+ {
+    let mut host = MockHost::new("ws");
+    let doc_id = host.add_doc(None, "Tracked", "body\n");
+    let mut state = State::default();
+    state.files.insert(
+        "Tracked.md".into(),
+        FileState {
+            blob: object::hash(Kind::Blob, b"body\n").to_hex(),
+            document: doc_id.clone(),
+            location: "Tracked".into(),
+        },
+    );
+
+    // Simulate `host.document_text` failing for a tracked document.
+    host.texts.remove(&doc_id);
+    let try_err = block_on(try_inspect_workspace(&mut host, None, &state, "ws"))
+        .expect_err("try_inspect_workspace must propagate document_text error");
+    assert!(matches!(try_err, GitError::Host(_)), "{try_err:?}");
+
+    let inspection = block_on(inspect_workspace(&mut host, None, &state, "ws"));
+    assert!(
+        !inspection.changes.iter().any(|c| c.kind == "D"),
+        "document_text failure must never produce a false D deletion: {:?}",
+        inspection.changes
+    );
+
+    // `synchronize` must propagate `document_text` failure as Err(GitError::Host).
+    host.set_config(Config {
+        url: "https://example.test/org/repo.git".into(),
+        branch: "main".into(),
+        ..Config::default()
+    });
+    let sync_err = block_on(synchronize(&mut host, &Settings::default(), "ws"))
+        .expect_err("document_text failure must fail sync");
+    assert!(matches!(sync_err, GitError::Host(_)), "{sync_err:?}");
+
+    // `config` must fail with Corrupt on malformed non-null JSON rather than
+    // silently replacing baseline state with Data::default().
+    host.data
+        .insert("ws".into(), json!({ "config": 123, "state": "corrupt" }));
+    let corrupt_err = block_on(resolve_config(&mut host, &Settings::default(), "ws"))
+        .expect_err("corrupt JSON in data_get must fail with Corrupt");
+    assert!(
+        matches!(corrupt_err, GitError::Corrupt(_)),
+        "expected Corrupt error, got: {corrupt_err:?}"
+    );
+
+    // `config` must propagate `data_get` host failures.
+    host.fail_data_get_call = true;
+    let host_err = block_on(resolve_config(&mut host, &Settings::default(), "ws"))
+        .expect_err("data_get failure must propagate Host error");
+    assert!(matches!(host_err, GitError::Host(_)), "{host_err:?}");
 }

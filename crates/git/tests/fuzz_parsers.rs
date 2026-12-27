@@ -302,10 +302,8 @@ proptest! {
         branch in "[a-zA-Z0-9/_-]{1,24}",
     ) {
         let mut remote = Remote::new("https://example.test/org/repo.git", Auth::None);
-        let mut host = MockHost::new(vec![adv_body, fetch_body.clone()]);
-        if let Ok((Some(tip), session)) = block_on_ready(remote.branch(&mut host, &branch)) {
-            let _ = block_on_ready(remote.fetch(&mut host, &session, tip, Depth::One));
-        }
+        let mut host = MockHost::new(vec![adv_body]);
+        let _ = block_on_ready(remote.branch(&mut host, &branch));
 
         let mut v2_adv = Vec::new();
         refmd_git::pkt::line(&mut v2_adv, "version 2");

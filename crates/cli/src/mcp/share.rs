@@ -135,7 +135,9 @@ fn handle_request(
             Ok(call_tool(session, timeout, name, &args))
         }
         "resources/list" => {
-            let _ = session.sync_session(timeout);
+            session
+                .sync_session(timeout)
+                .map_err(|error| (INTERNAL_ERROR, error.to_string()))?;
             let items = session
                 .engine()
                 .documents()
@@ -161,7 +163,9 @@ fn handle_request(
             let id_str = uri
                 .strip_prefix("refmd-share://document/")
                 .ok_or((INVALID_PARAMS, "unsupported resource uri".to_owned()))?;
-            let _ = session.sync_session(timeout);
+            session
+                .sync_session(timeout)
+                .map_err(|error| (INTERNAL_ERROR, error.to_string()))?;
             let item = resolve_document(session.engine(), Some(id_str))
                 .map_err(|error| (INVALID_PARAMS, error.to_string()))?;
             let text = session
@@ -591,6 +595,78 @@ mod tests {
             )
             .unwrap()["error"]["code"],
             INVALID_PARAMS
+        );
+    }
+
+    #[test]
+    fn share_mcp_resources_propagate_sync_session_errors() {
+        struct FailingGuestSession {
+            inner: LocalGuest,
+        }
+
+        impl GuestSession for FailingGuestSession {
+            fn engine(&self) -> &GuestEngine {
+                self.inner.engine()
+            }
+
+            fn engine_mut(&mut self) -> &mut GuestEngine {
+                self.inner.engine_mut()
+            }
+
+            fn sync_session(&mut self, _timeout: Duration) -> Result<(), CliError> {
+                Err(CliError::failure("share link revoked"))
+            }
+        }
+
+        let (_owner, mut guest) = make_guest("view");
+        let timeout = Duration::from_secs(5);
+        let initial_list = handle_value(
+            &mut guest,
+            timeout,
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "resources/list" }),
+        )
+        .unwrap();
+        let uri = initial_list["result"]["resources"][0]["uri"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        let mut failing = FailingGuestSession { inner: guest };
+
+        let list_reply = handle_value(
+            &mut failing,
+            timeout,
+            json!({ "jsonrpc": "2.0", "id": 2, "method": "resources/list" }),
+        )
+        .unwrap();
+        assert!(
+            list_reply.get("error").is_some() && list_reply.get("result").is_none(),
+            "resources/list must return error on sync_session failure: {list_reply}"
+        );
+        assert!(
+            list_reply["error"]["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains("share link revoked"),
+            "{list_reply}"
+        );
+
+        let read_reply = handle_value(
+            &mut failing,
+            timeout,
+            json!({ "jsonrpc": "2.0", "id": 3, "method": "resources/read", "params": { "uri": uri } }),
+        )
+        .unwrap();
+        assert!(
+            read_reply.get("error").is_some() && read_reply.get("result").is_none(),
+            "resources/read must return error on sync_session failure: {read_reply}"
+        );
+        assert!(
+            read_reply["error"]["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains("share link revoked"),
+            "{read_reply}"
         );
     }
 }

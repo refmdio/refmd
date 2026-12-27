@@ -13,11 +13,6 @@ use crate::error::{CliError, ErrorKind};
 /// been sent, once the session has caught up.
 const POLL: Duration = Duration::from_millis(50);
 
-/// How long changes may stay queued after the server refused one before a
-/// synchronization gives up waiting for them; the server keeps refusing
-/// changes that refer to states it has not stored, until they arrive.
-const SETTLE: Duration = Duration::from_millis(500);
-
 /// The local engine, and the server it synchronizes with, if any.
 pub trait Remote {
     /// The engine of the signed-in account.
@@ -258,23 +253,9 @@ impl Remote for Online {
         self.session.changed();
         let deadline = Instant::now() + self.timeout;
         let mut warnings = Vec::new();
-        // After the server refuses a change, the queue is watched until it
-        // stops shrinking.
-        let mut settling: Option<(usize, Instant)> = None;
         loop {
-            if self.caught_up {
-                let waiting = self.waiting()?;
-                if waiting == 0 {
-                    return Ok(warnings);
-                }
-                if let Some((count, since)) = settling {
-                    if count != waiting {
-                        settling = Some((waiting, Instant::now()));
-                    } else if since.elapsed() >= SETTLE {
-                        warnings.push(format!("{waiting} change(s) wait for the server"));
-                        return Ok(warnings);
-                    }
-                }
+            if self.caught_up && self.waiting()? == 0 {
+                return Ok(warnings);
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
@@ -335,8 +316,9 @@ impl Remote for Online {
                     }
                 }
                 Ok(Some(SessionEvent::Rejected(reason))) => {
-                    warnings.push(format!("the server refused a change: {reason}"));
-                    settling = Some((self.waiting()?, Instant::now()));
+                    return Err(CliError::failure(format!(
+                        "the server refused a change: {reason}"
+                    )));
                 }
                 Ok(Some(SessionEvent::Warning(message))) => warnings.push(message),
                 // Other events, such as local changes, need no action here.
@@ -519,5 +501,73 @@ mod tests {
         let rev = super::TerminalStatus::Revoked.into_error();
         assert_eq!(rev.kind, ErrorKind::SignedOut);
         assert!(rev.message.contains("removed"));
+    }
+
+    #[test]
+    fn online_sync_returns_error_when_server_rejects_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let keys = Arc::new(MemoryKeyStorage::default());
+        let server = Server::parse("http://127.0.0.1:9").unwrap();
+        let paths = Paths::at(dir.path());
+        let opts = SessionOptions {
+            paths: paths.clone(),
+            keys: keys.clone(),
+            client: auth::CLI_CLIENT,
+        };
+
+        let mut mem_engine = refmd_engine::Engine::open(
+            Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap(),
+        )
+        .unwrap();
+        let created = mem_engine.create_account(1).unwrap();
+        let account = created.account;
+        let db_path = paths.database(&server, &account);
+        std::fs::create_dir_all(db_path.parent().unwrap()).unwrap();
+        let db_key =
+            refmd_engine::keystore::load_or_create(&*keys, &Paths::key_name(&server, &account))
+                .unwrap();
+        mem_engine.store().export(&db_path, &db_key).unwrap();
+        drop(mem_engine);
+        {
+            let store = Store::open(&db_path, &db_key).unwrap();
+            let dpop = refmd_engine::session::dpop::DpopKey::generate(
+                refmd_engine::session::dpop::DpopAlg::MlDsa87,
+            )
+            .unwrap();
+            store
+                .connection()
+                .execute(
+                    "INSERT INTO secrets (name, value) VALUES ('oauth.refresh-token', ?1), ('oauth.dpop-key', ?2)",
+                    (&b"test-token"[..], dpop.encode_secret().as_slice()),
+                )
+                .unwrap();
+        }
+
+        let profile = Profile {
+            server: server.origin(),
+            account,
+        };
+        paths.remember(&profile).unwrap();
+
+        let session = resume(opts, &profile).unwrap();
+        let mut online = Online::new(session, Duration::from_secs(2)).unwrap();
+        let (tx, rx) = refmd_engine::session::tokio_mpsc::unbounded_channel();
+        online.events = rx;
+        tx.send(refmd_engine::session::SessionEvent::Rejected(
+            "permission denied".into(),
+        ))
+        .unwrap();
+        tx.send(refmd_engine::session::SessionEvent::CaughtUp)
+            .unwrap();
+
+        let err = online
+            .sync()
+            .expect_err("server rejection must fail sync instead of returning Ok(warnings)");
+        assert_eq!(err.kind, ErrorKind::Failure);
+        assert!(
+            err.message.contains("permission denied"),
+            "unexpected rejection error message: {}",
+            err.message
+        );
     }
 }

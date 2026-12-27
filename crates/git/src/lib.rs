@@ -43,6 +43,7 @@ pub use host::{
 pub use sync::{
     ConflictDoc, Outcome, PendingChange, SyncMode, SyncOptions, WorkspaceInspection,
     inspect_workspace, resolve_document_conflict, synchronize, synchronize_with,
+    try_inspect_workspace,
 };
 
 #[cfg(any(feature = "ssh", feature = "tls-http"))]

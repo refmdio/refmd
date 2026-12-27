@@ -983,9 +983,29 @@ fn mcp_resource_subscriptions_emit_update_notifications() {
                 == Some("notifications/resources/updated")),
         "expected resource update notification: {edit_msgs:?}"
     );
-    let _ = one(
+    let unsub = one(
         &mut server,
         modern(5, "resources/unsubscribe", json!({ "uri": plan_uri })),
+    );
+    assert!(unsub.get("error").is_none(), "{unsub}");
+
+    let post_unsub_msgs = exchange(
+        &mut server,
+        &[call(
+            6,
+            "edit_document",
+            json!({
+                "document": "Notes/Plan",
+                "edits": [{ "old_text": "v2 body", "new_text": "v3 body" }]
+            }),
+        )],
+    );
+    assert!(
+        !post_unsub_msgs
+            .iter()
+            .any(|m| m.get("method").and_then(Value::as_str)
+                == Some("notifications/resources/updated")),
+        "expected no resource update notification after unsubscribe: {post_unsub_msgs:?}"
     );
 }
 
@@ -1171,4 +1191,68 @@ fn mcp_prompts_list_and_get() {
             .unwrap()
             .contains("v2 body")
     );
+}
+
+#[test]
+fn mcp_mutating_tools_return_is_error_when_remote_sync_fails() {
+    struct FailingRemote {
+        inner: Local,
+        kind: crate::error::ErrorKind,
+        message: &'static str,
+    }
+
+    impl Remote for FailingRemote {
+        fn engine(&self) -> &std::sync::Arc<std::sync::Mutex<refmd_engine::Engine>> {
+            self.inner.engine()
+        }
+
+        fn sync(&mut self) -> Result<Vec<String>, crate::error::CliError> {
+            Err(crate::error::CliError::new(self.kind, self.message))
+        }
+    }
+
+    for (kind, message) in [
+        (
+            crate::error::ErrorKind::Failure,
+            "the server refused a change: permission denied",
+        ),
+        (
+            crate::error::ErrorKind::SignedOut,
+            "the sign-in has expired; run `refmd login`",
+        ),
+        (
+            crate::error::ErrorKind::Offline,
+            "the server could not be reached",
+        ),
+    ] {
+        let mut local = device();
+        let _ = setup_plan_workspace(&mut local);
+        let mut remote = FailingRemote {
+            inner: local,
+            kind,
+            message,
+        };
+        let mut server = Server::new(&mut remote, Access::default());
+
+        let reply = one(
+            &mut server,
+            call(
+                100,
+                "edit_document",
+                json!({
+                    "document": "Notes/Plan",
+                    "edits": [{ "old_text": "v1 body", "new_text": "v2 body" }]
+                }),
+            ),
+        );
+        assert_eq!(
+            reply["result"]["isError"], true,
+            "sync error ({kind:?}) must return isError: true, got: {reply}"
+        );
+        let text = reply["result"]["content"][0]["text"].as_str().unwrap_or("");
+        assert!(
+            text.contains(message),
+            "expected error message `{message}` in `{text}`"
+        );
+    }
 }

@@ -243,19 +243,16 @@ impl WorkspaceScope {
 }
 
 /// Inspects local documents against the last synchronized state without making
-/// any network requests.
-pub async fn inspect_workspace(
+/// any network requests, returning any host read error instead of reporting
+/// false deletions.
+pub async fn try_inspect_workspace(
     host: &mut dyn Host,
     config: Option<&Config>,
     state: &State,
     workspace: &str,
-) -> WorkspaceInspection {
-    let Ok(docs) = host.documents(Some(workspace)).await else {
-        return WorkspaceInspection::default();
-    };
-    let Ok(scope) = WorkspaceScope::load(host, config, workspace, &docs).await else {
-        return WorkspaceInspection::default();
-    };
+) -> Result<WorkspaceInspection, GitError> {
+    let docs = host.documents(Some(workspace)).await?;
+    let scope = WorkspaceScope::load(host, config, workspace, &docs).await?;
     let mut locals: BTreeMap<String, Local> = BTreeMap::new();
     for info in docs {
         if info.workspace != workspace
@@ -264,10 +261,9 @@ pub async fn inspect_workspace(
         {
             continue;
         }
-        if let Ok(text) = host.document_text(&info.document).await {
-            let blob = blob_id(&text);
-            locals.insert(info.document.clone(), Local { info, text, blob });
-        }
+        let text = host.document_text(&info.document).await?;
+        let blob = blob_id(&text);
+        locals.insert(info.document.clone(), Local { info, text, blob });
     }
 
     let mut tracked_by_doc: BTreeMap<&str, (&str, &FileState)> = BTreeMap::new();
@@ -332,11 +328,24 @@ pub async fn inspect_workspace(
 
     changes.sort_by(|a, b| a.path.cmp(&b.path));
     conflicts.sort_by(|a, b| a.path.cmp(&b.path));
-    WorkspaceInspection {
+    Ok(WorkspaceInspection {
         tracked_count,
         changes,
         conflicts,
-    }
+    })
+}
+
+/// Inspects local documents against the last synchronized state without making
+/// any network requests. Returns an empty inspection if reading the host fails.
+pub async fn inspect_workspace(
+    host: &mut dyn Host,
+    config: Option<&Config>,
+    state: &State,
+    workspace: &str,
+) -> WorkspaceInspection {
+    try_inspect_workspace(host, config, state, workspace)
+        .await
+        .unwrap_or_default()
 }
 
 /// Resolves all conflict markers in `document` by keeping `side` (`Ours` = RefMD
@@ -365,7 +374,8 @@ pub async fn config(
 ) -> Result<(Data, Config), GitError> {
     let data: Data = match host.data_get(workspace).await? {
         Value::Null => Data::default(),
-        value => serde_json::from_value(value).unwrap_or_default(),
+        value => serde_json::from_value(value)
+            .map_err(|err| GitError::corrupt(format!("corrupt git sync state: {err}")))?,
     };
     let config = data
         .config
@@ -1261,7 +1271,16 @@ async fn plan(ctx: PlanContext<'_>) -> Result<Plan, GitError> {
             preserved_remote.insert((*path).clone());
             continue;
         }
-        let Ok(text) = remote_text(store, *id) else {
+        let object = store.get(id).ok_or_else(|| {
+            GitError::corrupt(format!("blob {id} missing from the fetched objects"))
+        })?;
+        if object.kind != Kind::Blob {
+            return Err(GitError::corrupt(format!(
+                "expected blob for {id}, found {:?}",
+                object.kind
+            )));
+        }
+        let Ok(text) = String::from_utf8(object.data.clone()) else {
             preserved_remote.insert((*path).clone());
             continue;
         };

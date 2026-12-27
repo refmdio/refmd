@@ -11,7 +11,7 @@ use serde_json::{Map, Value, json};
 
 use super::access::{Access, Action};
 use super::items;
-use crate::error::{CliError, ErrorKind};
+use crate::error::CliError;
 use crate::path::Path;
 use crate::remote::Remote;
 
@@ -173,20 +173,11 @@ impl Runner<'_> {
         }
     }
 
-    /// Sends a change to the server. A change that cannot be sent now stays
-    /// on this device and is sent later, so it is reported as a warning.
-    fn send(&mut self) -> Vec<String> {
-        match self.remote.sync() {
-            Ok(warnings) => warnings,
-            Err(error)
-                if error.kind == ErrorKind::Offline || error.kind == ErrorKind::SignedOut =>
-            {
-                vec![format!(
-                    "the change is kept on this device and sent later: {error}"
-                )]
-            }
-            Err(error) => vec![error.message],
-        }
+    /// Sends a change to the server, propagating synchronization and
+    /// authentication failures so callers never mistake a rejected or failed
+    /// online sync for success.
+    fn send(&mut self) -> Result<Vec<String>, CliError> {
+        self.remote.sync()
     }
 
     /// The description of an item after a change, with the warnings of
@@ -197,7 +188,7 @@ impl Runner<'_> {
         resource: Id,
         mut extra: Map<String, Value>,
     ) -> Result<Output, CliError> {
-        let warnings = self.send();
+        let warnings = self.send()?;
         let engine = self.remote.lock()?;
         let documents = engine.all_documents(workspace)?;
         let mut value = documents
