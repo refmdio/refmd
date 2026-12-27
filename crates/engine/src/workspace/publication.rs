@@ -70,7 +70,7 @@ impl Engine {
 
     /// The signed `publish` request for the final Markdown of a document's
     /// publication, binding its hash.
-    pub fn sign_publication(
+    pub(crate) fn sign_publication(
         &self,
         workspace: Id,
         resource: Id,
@@ -89,7 +89,7 @@ impl Engine {
 
     /// Prepares the publication of a document as it is: its draft, signed.
     #[cfg(test)]
-    pub fn prepare_publication(
+    pub(crate) fn prepare_publication(
         &self,
         workspace: Id,
         resource: Id,
@@ -105,7 +105,7 @@ impl Engine {
     }
 
     /// The signed request that withdraws a document's publication.
-    pub fn withdraw_request(
+    pub(crate) fn withdraw_request(
         &self,
         workspace: Id,
         resource: Id,

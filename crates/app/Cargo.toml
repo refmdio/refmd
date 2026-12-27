@@ -31,7 +31,7 @@ icu_plurals = { version = "2.4.0", default-features = false, features = ["compil
 # the official renderer plugins in Wasmtime.
 refmd-plugins = { path = "../plugins" }
 refmd-git = { path = "../git" }
-refmd-nvim = { path = "../nvim" }
+refmd-nvim = { path = "../nvim", features = ["bridge"] }
 refmd-markdown = { path = "../markdown", default-features = false }
 # Plugin requests carry files in base64 (src/shared/plugins).
 base64ct.workspace = true
@@ -73,7 +73,7 @@ refmd-engine = { path = "../engine", features = ["platform-keys"] }
 # on-demand `git-transport-worker` instead so `app.wasm` adds 0 KB.
 refmd-git = { path = "../git", features = ["ssh"] }
 # Optional Neovim mode: runs the pinned nvim-wasm WASI binary on desktop.
-refmd-nvim = { path = "../nvim", features = ["native-runtime"] }
+refmd-nvim = { path = "../nvim", features = ["bridge", "native-runtime"] }
 # Local times in plugin views (src/shared/plugins/template.rs).
 jiff.workspace = true
 sys-locale = "0.3.2"

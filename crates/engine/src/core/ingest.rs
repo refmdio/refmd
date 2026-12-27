@@ -73,7 +73,11 @@ impl Engine {
     /// delivered again, and the device setting `skipped-objects` counts them.
     /// Returns the changes and how many objects were skipped.
     #[cfg(test)]
-    pub fn ingest_bytes(&mut self, scope: Scope, bytes: &[u8]) -> Result<(Changes, usize), Error> {
+    pub(crate) fn ingest_bytes(
+        &mut self,
+        scope: Scope,
+        bytes: &[u8],
+    ) -> Result<(Changes, usize), Error> {
         let (batch, skipped) = super::decode_batch(bytes)?;
         self.ingest_decoded_batch(scope, &batch, &skipped)
     }
@@ -81,7 +85,8 @@ impl Engine {
     /// Ingests a batch already decoded by [`decode_batch`], advancing cursors
     /// and recording skipped unknown-type objects without decoding a second
     /// time.
-    pub fn ingest_decoded_batch(
+    #[cfg(test)]
+    pub(crate) fn ingest_decoded_batch(
         &mut self,
         scope: Scope,
         batch: &ObjectBatch,
@@ -93,7 +98,7 @@ impl Engine {
     /// Ingests a channel batch already decoded by [`decode_batch`], throttling
     /// `workspace_checkpoints` rewrites across live post-catch-up broadcasts
     /// once a baseline checkpoint exists.
-    pub fn ingest_channel_batch(
+    pub(crate) fn ingest_channel_batch(
         &mut self,
         scope: Scope,
         batch: &ObjectBatch,
@@ -133,7 +138,11 @@ impl Engine {
     /// Runs post-ingest background maintenance for an active workspace:
     /// pending key replacements, share notifications, display name publishing,
     /// wrapping newly added documents for shared folders, and audit-key upkeep.
-    pub fn maintain_workspace(&mut self, workspace: Id, created: Timestamp) -> Result<(), Error> {
+    pub(crate) fn maintain_workspace(
+        &mut self,
+        workspace: Id,
+        created: Timestamp,
+    ) -> Result<(), Error> {
         self.replace_pending_keys(workspace, created)?;
         self.deliver_missing_workspace_keys(workspace, created)?;
         self.send_share_notifications(workspace, created)?;
@@ -147,7 +156,7 @@ impl Engine {
     /// server returned for a resource request (sync, section 4.3), without
     /// moving the scope's cursor: the catch-up still delivers what lies
     /// before them, and skips them when it reaches them.
-    pub fn take_in_resource(
+    pub(crate) fn take_in_resource(
         &mut self,
         workspace: Id,
         objects: &[refmd_protocol::sync::StoredObject],
@@ -162,7 +171,7 @@ impl Engine {
     /// between the server's answer and the next catch-up, which skips these
     /// objects when it reaches them. Without one position per object, the
     /// submission only leaves the outbox and the catch-up brings it.
-    pub fn acknowledge(
+    pub(crate) fn acknowledge(
         &mut self,
         item: &crate::outbox::Queued,
         positions: &[u64],

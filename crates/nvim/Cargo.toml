@@ -9,6 +9,10 @@ publish.workspace = true
 
 [features]
 default = []
+bridge = [
+    "dep:refmd-model",
+    "dep:serde",
+]
 fuzzing = []
 vfs = [
     "dep:flate2",
@@ -32,6 +36,8 @@ nvim-worker = [
 
 [dependencies]
 flate2 = { workspace = true, optional = true }
+refmd-model = { path = "../model", features = ["zip"], optional = true }
+serde = { workspace = true, optional = true }
 tar = { workspace = true, optional = true }
 
 # Desktop Wasmtime WASI host (`native-runtime` feature).
@@ -69,7 +75,7 @@ required-features = ["vfs"]
 [dev-dependencies]
 flate2.workspace = true
 proptest.workspace = true
-refmd-nvim = { path = ".", default-features = false, features = ["fuzzing", "vfs"] }
+refmd-nvim = { path = ".", default-features = false, features = ["bridge", "fuzzing", "vfs"] }
 refmd-perf-support = { path = "../../test/perf/support" }
 rstest.workspace = true
 tar.workspace = true

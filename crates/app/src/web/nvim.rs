@@ -11,12 +11,12 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 use web_sys::{MessageEvent, Worker, WorkerOptions, WorkerType};
 
-use crate::shared::nvim::msgpack::decode_nvim_rpc_one;
-use crate::shared::nvim::protocol::{self, BOOTSTRAP_LUA, RpcMessage};
 use crate::shared::nvim::{NvimBridge, NvimConfig, NvimEvent, NvimRuntime};
+use refmd_nvim::RING_HEADER;
+use refmd_nvim::msgpack::decode_nvim_rpc_one;
+use refmd_nvim::protocol::{self, BOOTSTRAP_LUA, RpcMessage};
 
 const WORKER: &str = "nvim";
-const RING_HEADER: usize = 16;
 const RING_SIZE: usize = 256 * 1024;
 
 struct Shared {

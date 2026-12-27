@@ -105,7 +105,7 @@ struct MigrationSnapshot {
 impl Engine {
     /// Returns all in-progress `(old_workspace, new_workspace)` pure-v2
     /// rebuild migrations persisted on this device.
-    pub fn pending_legacy_migrations(&self) -> Result<Vec<(Id, Id)>, Error> {
+    pub(crate) fn pending_legacy_migrations(&self) -> Result<Vec<(Id, Id)>, Error> {
         let mut statement = self
             .store()
             .connection()
@@ -133,7 +133,7 @@ impl Engine {
     /// Returns whether `workspace` still contains legacy v1 entries and this
     /// device is eligible (full-device owner, no local outbox, unforked) to
     /// rebuild it into a pure v2 workspace.
-    pub fn needs_legacy_migration(&self, workspace: Id) -> Result<bool, Error> {
+    pub(crate) fn needs_legacy_migration(&self, workspace: Id) -> Result<bool, Error> {
         let Some(view) = self.workspace(&workspace) else {
             return Ok(false);
         };
@@ -154,7 +154,7 @@ impl Engine {
     /// Returns non-purged resource IDs declared in `workspace` whose document
     /// state is not yet held locally, so the sync driver can fetch them before
     /// starting a pure-v2 rebuild.
-    pub fn missing_migration_documents(&self, workspace: Id) -> Result<Vec<Id>, Error> {
+    pub(crate) fn missing_migration_documents(&self, workspace: Id) -> Result<Vec<Id>, Error> {
         let Some(view) = self.workspace(&workspace) else {
             return Ok(Vec::new());
         };
@@ -220,7 +220,10 @@ impl Engine {
 
     /// Returns `(attachment, chunk_index)` pairs that must be downloaded from
     /// the server before `workspace` can be rebuilt without losing attachments.
-    pub fn missing_migration_attachments(&self, workspace: Id) -> Result<Vec<(Id, u32)>, Error> {
+    pub(crate) fn missing_migration_attachments(
+        &self,
+        workspace: Id,
+    ) -> Result<Vec<(Id, u32)>, Error> {
         let Some(view) = self.workspace(&workspace) else {
             return Ok(Vec::new());
         };
@@ -262,7 +265,7 @@ impl Engine {
     ///
     /// Does NOT delete `old_ws`; call [`Self::finish_legacy_migration_if_synced`]
     /// once `new_ws` has flushed all outbox items and attachment chunks.
-    pub fn start_legacy_migration(
+    pub(crate) fn start_legacy_migration(
         &mut self,
         old_ws: Id,
         created: Timestamp,
@@ -890,7 +893,7 @@ impl Engine {
     /// Phase 2 of pure-v2 rebuild migration: deletes `old_ws` once `new_ws` has
     /// zero pending outbox items, zero pending attachment chunks, and a
     /// verified pure-v2 view echoed back from the server.
-    pub fn finish_legacy_migration_if_synced(
+    pub(crate) fn finish_legacy_migration_if_synced(
         &mut self,
         old_ws: Id,
         created: Timestamp,

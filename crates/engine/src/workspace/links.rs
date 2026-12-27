@@ -404,7 +404,11 @@ impl Engine {
     /// documents that other members created in a shared folder. Waits while
     /// this device has changes queued for the workspace. Returns whether it
     /// queued wrappings.
-    pub fn wrap_uncovered(&mut self, workspace: Id, created: Timestamp) -> Result<bool, Error> {
+    pub(crate) fn wrap_uncovered(
+        &mut self,
+        workspace: Id,
+        created: Timestamp,
+    ) -> Result<bool, Error> {
         if !self.is_full_device()?
             || self.has_outbox(Scope::Workspace(workspace))?
             || self.refuse_if_forked(Some(workspace), None).is_err()

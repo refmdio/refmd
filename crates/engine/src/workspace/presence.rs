@@ -113,7 +113,8 @@ pub struct Generations {}
 impl Engine {
     /// Seals this device's selection in a document, given as character
     /// offsets of its text, into an encoded `PresenceMessage`.
-    pub fn seal_presence(
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) fn seal_presence(
         &self,
         workspace: Id,
         resource: Id,

@@ -164,7 +164,7 @@ impl Engine {
     /// (sync, section 11.1; key hierarchy, section 2.7): until the server
     /// binds the user to it, the device joins its channel with
     /// `{"reset": true}`.
-    pub fn set_account_reset(&self, reset: bool) -> Result<(), Error> {
+    pub(crate) fn set_account_reset(&self, reset: bool) -> Result<(), Error> {
         let connection = self.store().connection();
         if reset {
             connection.execute(
@@ -202,7 +202,7 @@ impl Engine {
 
     /// Whether this device has been revoked in the account log
     /// (docs/storage.md, section 7).
-    pub fn is_this_device_revoked(&self) -> Result<bool, Error> {
+    pub(crate) fn is_this_device_revoked(&self) -> Result<bool, Error> {
         let Some(account) = self.account()? else {
             return Ok(false);
         };

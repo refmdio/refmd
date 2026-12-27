@@ -260,7 +260,7 @@ impl Engine {
     /// Reads a built-in Git sync credential from synced account preferences,
     /// falling back to legacy device-local storage until synced credentials
     /// are initialized.
-    pub fn git_credential(&self, name: &str) -> Result<Option<String>, Error> {
+    pub(crate) fn git_credential(&self, name: &str) -> Result<Option<String>, Error> {
         if let Some(map) = self.git_credentials_map()? {
             return Ok(map.get(name).cloned());
         }
@@ -271,7 +271,7 @@ impl Engine {
     /// [`AccountPreferences`] update on full devices so all of the user's
     /// own full devices share the credential without exposing it to other
     /// workspace members.
-    pub fn set_git_credential(
+    pub(crate) fn set_git_credential(
         &mut self,
         name: &str,
         value: Option<&str>,
@@ -300,7 +300,7 @@ impl Engine {
     /// credentials before they were synced via [`AccountPreferences`]. Uses
     /// timestamp `1` so any newer remote preference from another device always
     /// wins.
-    pub fn backfill_synced_preferences(&mut self) -> Result<bool, Error> {
+    pub(crate) fn backfill_synced_preferences(&mut self) -> Result<bool, Error> {
         if !self.is_full_device()? {
             return Ok(false);
         }

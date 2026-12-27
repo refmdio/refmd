@@ -74,7 +74,7 @@ pub(crate) fn store_resource_key_in(
 
 impl Engine {
     /// Stores a content-addressed v2 workspace key.
-    pub fn store_workspace_key(
+    pub(crate) fn store_workspace_key(
         &mut self,
         workspace: Id,
         key_id: Hash,
@@ -120,7 +120,7 @@ impl Engine {
     /// so it will never be used for encryption or redistributed to peers.
     /// Upserts a tombstone row even if the key was not previously stored,
     /// preventing any subsequent `store_workspace_key` call from un-poisoning it.
-    pub fn mark_workspace_key_poisoned(
+    pub(crate) fn mark_workspace_key_poisoned(
         &mut self,
         workspace: Id,
         key_id: Hash,
@@ -136,7 +136,7 @@ impl Engine {
     }
 
     /// Stores a content-addressed v2 resource key.
-    pub fn store_resource_key(
+    pub(crate) fn store_resource_key(
         &mut self,
         workspace: Id,
         resource: Id,
@@ -153,7 +153,7 @@ impl Engine {
     }
 
     /// Loads a non-poisoned v2 resource key for encryption/redistribution.
-    pub fn load_resource_key(
+    pub(crate) fn load_resource_key(
         &self,
         workspace: Id,
         resource: Id,
@@ -166,7 +166,7 @@ impl Engine {
     /// Upserts a tombstone row even if the key was not previously stored, and
     /// immediately updates the in-memory workspace view so active key selection
     /// and any subsequent checkpoint exclude it right away.
-    pub fn mark_resource_key_poisoned(
+    pub(crate) fn mark_resource_key_poisoned(
         &mut self,
         workspace: Id,
         resource: Id,
@@ -431,7 +431,7 @@ impl Engine {
     /// High-availability key distribution for v2 workspaces: if any active
     /// member lacks a `WorkspaceKeyDeliveryV2` for the current active key and
     /// this full device holds the key, queues deliveries for them.
-    pub fn deliver_missing_workspace_keys(
+    pub(crate) fn deliver_missing_workspace_keys(
         &mut self,
         workspace: Id,
         created: Timestamp,

@@ -153,7 +153,7 @@ pub fn mentioned_addresses(text: &str) -> Vec<String> {
 
 impl Engine {
     /// Sends a notification to a member of a workspace.
-    pub fn send_notification(
+    pub(crate) fn send_notification(
         &mut self,
         recipient: Id,
         body: &NotificationBody,
@@ -558,7 +558,7 @@ impl Engine {
 
     /// Tells the members this device added to a workspace, once their
     /// addition is stored. Returns whether it queued a notification.
-    pub fn send_share_notifications(
+    pub(crate) fn send_share_notifications(
         &mut self,
         workspace: Id,
         created: Timestamp,

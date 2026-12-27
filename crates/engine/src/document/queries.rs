@@ -250,7 +250,7 @@ impl Engine {
     /// Whether this device holds the collaborative state of a document. A
     /// document of a workspace the catch-up has not reached yet is fetched
     /// when it is opened (sync, section 8.2).
-    pub fn holds_document(&self, workspace: Id, resource: Id) -> Result<bool, Error> {
+    pub(crate) fn holds_document(&self, workspace: Id, resource: Id) -> Result<bool, Error> {
         Ok(crate::document::is_stored(
             self.store().connection(),
             workspace,
@@ -269,7 +269,7 @@ impl Engine {
     /// (always advancing by at least 1 document). Clients call it again at once
     /// while it returns true, yielding in between, so that the engine worker
     /// is never held long.
-    pub fn index_in_background(&self) -> Result<bool, Error> {
+    pub(crate) fn index_in_background(&self) -> Result<bool, Error> {
         let pending = self.index_pending_count()?;
         if pending == 0 {
             return Ok(false);
@@ -328,13 +328,13 @@ impl Engine {
     }
 
     /// Whether a scope has submissions waiting in the outbox.
-    pub fn has_outbox(&self, scope: Scope) -> Result<bool, Error> {
+    pub(crate) fn has_outbox(&self, scope: Scope) -> Result<bool, Error> {
         Ok(!outbox::pending(self.store().connection(), scope)?.is_empty())
     }
 
     /// The workspaces this device has stored objects or queued submissions
     /// for, whether or not it has verified their logs yet.
-    pub fn known_workspaces(&self) -> Result<Vec<Id>, Error> {
+    pub(crate) fn known_workspaces(&self) -> Result<Vec<Id>, Error> {
         let mut known: BTreeSet<Id> = self.workspace_ids().into_iter().collect();
         let mut statement = self.store().connection().prepare(
             "SELECT scope_id FROM cursors WHERE scope_kind = 1

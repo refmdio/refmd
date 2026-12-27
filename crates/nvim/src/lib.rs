@@ -3,6 +3,8 @@
 //! in-memory WASI virtual filesystem ([`vfs`]), ring-buffer read geometry,
 //! WASI argv/env builders, and the native Wasmtime WASI host ([`native`]).
 
+#[cfg(any(test, feature = "bridge"))]
+pub mod bridge;
 #[cfg(any(test, feature = "fuzzing"))]
 pub mod fuzz;
 pub mod msgpack;

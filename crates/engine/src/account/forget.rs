@@ -173,7 +173,7 @@ impl Engine {
 
     /// Deletes everything this device holds of a workspace, in one
     /// transaction, and remembers its name to tell the user.
-    pub fn forget_workspace(&mut self, workspace: Id, at: u64) -> Result<(), Error> {
+    pub(crate) fn forget_workspace(&mut self, workspace: Id, at: u64) -> Result<(), Error> {
         let name = self.workspace_name(workspace);
         let deleted = self
             .workspace(&workspace)
@@ -285,7 +285,7 @@ impl Engine {
     /// moving the scope's cursor, and the workspace's data is deleted only
     /// if the verified log shows the account removed; a server that sends
     /// anything else changes nothing.
-    pub fn take_in_removal(
+    pub(crate) fn take_in_removal(
         &mut self,
         workspace: Id,
         entries: &refmd_protocol::sync::ObjectBatch,
@@ -324,7 +324,7 @@ impl Engine {
     /// Takes in a join refusal of `workspace` as the server sends it, a JSON
     /// object; a refusal that is not a removal still cleans up `workspace` if
     /// this device's verified local log already records its deletion or removal.
-    pub fn take_in_refusal(
+    pub(crate) fn take_in_refusal(
         &mut self,
         workspace: Id,
         refusal: &serde_json::Value,
@@ -337,7 +337,7 @@ impl Engine {
     }
 
     /// The workspaces this device lost, which the user has not dismissed.
-    pub fn removed_workspaces(&self) -> Result<Vec<RemovedWorkspace>, Error> {
+    pub(crate) fn removed_workspaces(&self) -> Result<Vec<RemovedWorkspace>, Error> {
         Ok(self
             .device_setting(REMOVED)?
             .map(|bytes| decode_removed(&bytes))

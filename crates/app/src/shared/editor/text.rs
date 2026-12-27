@@ -47,16 +47,7 @@ pub fn short_id(id: &[u8]) -> String {
 
 /// The time now, in milliseconds since 1970-01-01T00:00:00Z.
 pub fn now_millis() -> u64 {
-    #[cfg(target_arch = "wasm32")]
-    {
-        js_sys::Date::now() as u64
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |duration| duration.as_millis() as u64)
-    }
+    crate::platform::now_millis()
 }
 
 /// The time now, in seconds since 1970-01-01T00:00:00Z.
@@ -67,18 +58,7 @@ pub fn now_secs() -> i64 {
 /// The offset of the device's local time from UTC at `milliseconds`, in
 /// minutes east of UTC.
 pub fn local_offset_minutes(milliseconds: i64) -> i64 {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        jiff::Timestamp::from_millisecond(milliseconds)
-            .map(|at| i64::from(jiff::tz::TimeZone::system().to_offset(at).seconds()) / 60)
-            .unwrap_or(0)
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        // The browser gives minutes west of UTC.
-        let at = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(milliseconds as f64));
-        -(at.get_timezone_offset() as i64)
-    }
+    crate::platform::local_offset_minutes(milliseconds)
 }
 
 /// The title to show for a document or folder.

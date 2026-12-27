@@ -1158,26 +1158,24 @@ fn engine_hotpaths_baseline() {
         // Warmup 3 batches (30 docs) before timing 20 batches (200 docs).
         for batch in 0..23 {
             let (_, took) = time(|| {
-                eng.store_mut()
-                    .transaction(|tx| -> Result<(), refmd_engine::Error> {
-                        for i in 0..10 {
-                            let idx = batch * 10 + i;
-                            let body = format!(
-                                "# OPFS Note {idx}\n\nEncrypted collaborative Markdown document {idx} with quarterly encryption audit.\n"
-                            );
-                            tx.execute(
-                                "INSERT INTO search (title, body, tags, workspace, resource) VALUES (?1, ?2, '', ?3, ?4)",
-                                rusqlite::params![
-                                    format!("OPFS Note {idx}"),
-                                    body,
-                                    vec![1u8; 16],
-                                    (idx as u128).to_le_bytes().to_vec()
-                                ],
-                            )?;
-                        }
-                        Ok(())
-                    })
+                let tx = eng.store().connection().unchecked_transaction().unwrap();
+                for i in 0..10 {
+                    let idx = batch * 10 + i;
+                    let body = format!(
+                        "# OPFS Note {idx}\n\nEncrypted collaborative Markdown document {idx} with quarterly encryption audit.\n"
+                    );
+                    tx.execute(
+                        "INSERT INTO search (title, body, tags, workspace, resource) VALUES (?1, ?2, '', ?3, ?4)",
+                        rusqlite::params![
+                            format!("OPFS Note {idx}"),
+                            body,
+                            vec![1u8; 16],
+                            (idx as u128).to_le_bytes().to_vec()
+                        ],
+                    )
                     .unwrap();
+                }
+                tx.commit().unwrap();
             });
             if batch >= 3 {
                 // push below
@@ -1188,26 +1186,24 @@ fn engine_hotpaths_baseline() {
         let mut insert_samples = Vec::with_capacity(20);
         for batch in 23..43 {
             let (_, took) = time(|| {
-                eng.store_mut()
-                    .transaction(|tx| -> Result<(), refmd_engine::Error> {
-                        for i in 0..10 {
-                            let idx = batch * 10 + i;
-                            let body = format!(
-                                "# OPFS Note {idx}\n\nEncrypted collaborative Markdown document {idx} with quarterly encryption audit.\n"
-                            );
-                            tx.execute(
-                                "INSERT INTO search (title, body, tags, workspace, resource) VALUES (?1, ?2, '', ?3, ?4)",
-                                rusqlite::params![
-                                    format!("OPFS Note {idx}"),
-                                    body,
-                                    vec![1u8; 16],
-                                    (idx as u128).to_le_bytes().to_vec()
-                                ],
-                            )?;
-                        }
-                        Ok(())
-                    })
+                let tx = eng.store().connection().unchecked_transaction().unwrap();
+                for i in 0..10 {
+                    let idx = batch * 10 + i;
+                    let body = format!(
+                        "# OPFS Note {idx}\n\nEncrypted collaborative Markdown document {idx} with quarterly encryption audit.\n"
+                    );
+                    tx.execute(
+                        "INSERT INTO search (title, body, tags, workspace, resource) VALUES (?1, ?2, '', ?3, ?4)",
+                        rusqlite::params![
+                            format!("OPFS Note {idx}"),
+                            body,
+                            vec![1u8; 16],
+                            (idx as u128).to_le_bytes().to_vec()
+                        ],
+                    )
                     .unwrap();
+                }
+                tx.commit().unwrap();
             });
             insert_samples.push(took);
         }

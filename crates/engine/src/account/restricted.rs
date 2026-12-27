@@ -85,7 +85,7 @@ impl Engine {
     /// Whether this device works in `workspace`: a full device in any of the
     /// account's workspaces, a restricted device only in those of its scope.
     /// Sessions join no other workspace, whatever the server lists.
-    pub fn works_in(&self, workspace: Id) -> bool {
+    pub(crate) fn works_in(&self, workspace: Id) -> bool {
         match self.scope_workspaces() {
             None => device_works_in_workspace(false, &[], &workspace),
             Some(scope) => device_works_in_workspace(true, &scope, &workspace),
@@ -289,7 +289,7 @@ impl Engine {
     /// the keys within its scope that it has not been sent yet, such as the
     /// keys of a new epoch after a replacement. Returns whether it queued a
     /// delivery.
-    pub fn deliver_scoped_keys(&mut self, created: Timestamp) -> Result<bool, Error> {
+    pub(crate) fn deliver_scoped_keys(&mut self, created: Timestamp) -> Result<bool, Error> {
         if !self.is_full_device()? || self.refuse_if_forked(None, None).is_err() {
             return Ok(false);
         }

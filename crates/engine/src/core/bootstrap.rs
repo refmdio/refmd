@@ -194,7 +194,7 @@ impl Engine {
 
     /// Creates an account like [`Engine::create_account`], naming this device
     /// `description` in its certificate.
-    pub fn create_account_named(
+    pub(crate) fn create_account_named(
         &mut self,
         description: &str,
         created: Timestamp,
@@ -204,7 +204,7 @@ impl Engine {
     }
 
     /// Creates an account using a pre-generated `recovery` key.
-    pub fn create_account_with_recovery(
+    pub(crate) fn create_account_with_recovery(
         &mut self,
         description: &str,
         recovery: refmd_protocol::account::RecoveryKey,
@@ -519,7 +519,7 @@ impl Engine {
 
     /// Flushes exact verified checkpoints for all loaded workspaces whose
     /// cursors have advanced past their last persisted checkpoint.
-    pub fn save_all_workspace_checkpoints(&mut self) -> Result<(), Error> {
+    pub(crate) fn save_all_workspace_checkpoints(&mut self) -> Result<(), Error> {
         for ws in self.workspace_ids() {
             self.maybe_save_workspace_checkpoint(ws)?;
         }

@@ -489,7 +489,7 @@ impl Engine {
     }
 
     /// Keeps a downloaded chunk.
-    pub fn store_downloaded_chunk(
+    pub(crate) fn store_downloaded_chunk(
         &self,
         workspace: Id,
         attachment: Id,
@@ -527,7 +527,7 @@ impl Engine {
     }
 
     /// The bytes the attachment chunk cache holds.
-    pub fn attachment_cache_size(&self) -> Result<u64, Error> {
+    pub(crate) fn attachment_cache_size(&self) -> Result<u64, Error> {
         let size: i64 = self.store().connection().query_row(
             "SELECT coalesce(sum(length(ciphertext)), 0) FROM attachment_chunks",
             [],
@@ -541,7 +541,7 @@ impl Engine {
     /// not yet uploaded, attachments that wait for their upload, and the
     /// attachments in `keep`, such as those shown or being opened, stay.
     /// Returns the bytes freed.
-    pub fn evict_attachments(&self, limit: u64, keep: &[(Id, Id)]) -> Result<u64, Error> {
+    pub(crate) fn evict_attachments(&self, limit: u64, keep: &[(Id, Id)]) -> Result<u64, Error> {
         let mut size = self.attachment_cache_size()?;
         if size <= limit {
             return Ok(0);

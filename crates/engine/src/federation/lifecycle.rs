@@ -17,7 +17,7 @@ use crate::{Engine, Error};
 impl Engine {
     /// Creates a signed persistent `ResourceTrashEvent` (replaces wall-clock
     /// `ServerRequest` for trash/restore in federated v2 workspaces).
-    pub fn create_trash_event(
+    pub(crate) fn create_trash_event(
         &self,
         workspace: Id,
         resource: Id,
@@ -49,7 +49,7 @@ impl Engine {
 
     /// Creates a signed persistent `ResourcePurgeTombstone` permanently purging
     /// a resource across all federated peers.
-    pub fn create_purge_tombstone(
+    pub(crate) fn create_purge_tombstone(
         &self,
         workspace: Id,
         resource: Id,
@@ -76,7 +76,7 @@ impl Engine {
     }
 
     /// Persists a stale-branch / eclipse warning for UI display.
-    pub fn record_eclipse_warning(
+    pub(crate) fn record_eclipse_warning(
         &mut self,
         workspace: Id,
         warning_kind: &str,
@@ -100,7 +100,7 @@ impl Engine {
 
     /// Lists active federation warnings for `workspace`.
     #[cfg(test)]
-    pub fn eclipse_warnings(&self, workspace: Id) -> Result<Vec<FederationWarning>, Error> {
+    pub(crate) fn eclipse_warnings(&self, workspace: Id) -> Result<Vec<FederationWarning>, Error> {
         let mut stmt = self.store().connection().prepare(
             "SELECT warning_kind, detail, recorded_at FROM federation_warnings
              WHERE workspace = ?1 ORDER BY recorded_at DESC",

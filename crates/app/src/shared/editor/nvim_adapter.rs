@@ -376,7 +376,10 @@ impl<B: Backend> DocumentEditor<B> {
                     self.nvim.state.col,
                 )
             {
-                decorations.push(TextDecoration::new(range, mode.cursor_highlight(cx)));
+                decorations.push(TextDecoration::new(
+                    range,
+                    crate::shared::nvim::cursor_highlight(mode, cx),
+                ));
             }
         }
         let layer = self.nvim.marks.take();

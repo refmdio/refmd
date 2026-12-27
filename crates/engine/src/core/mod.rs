@@ -285,7 +285,7 @@ impl Engine {
         &self.store
     }
 
-    pub fn store_mut(&mut self) -> &mut Store {
+    pub(crate) fn store_mut(&mut self) -> &mut Store {
         &mut self.store
     }
 
@@ -304,7 +304,7 @@ impl Engine {
     }
 
     /// The workspaces this device holds a verified view of.
-    pub fn workspace_ids(&self) -> Vec<Id> {
+    pub(crate) fn workspace_ids(&self) -> Vec<Id> {
         self.workspaces.keys().copied().collect()
     }
 
@@ -514,7 +514,11 @@ impl Engine {
     }
 
     /// The key of a workspace epoch held by this device.
-    pub fn workspace_key(&self, workspace: Id, epoch: u64) -> Result<Option<[u8; 32]>, Error> {
+    pub(crate) fn workspace_key(
+        &self,
+        workspace: Id,
+        epoch: u64,
+    ) -> Result<Option<[u8; 32]>, Error> {
         let key: Option<Vec<u8>> = self
             .store
             .connection()

@@ -5,11 +5,13 @@
 //! The browser signs in with the server's pages, which set the session
 //! cookie; the worker obtains socket tokens with it.
 
-// The web client's backend and font manifest; tested on native targets.
+// The web client's backend, opening failure helpers, and font manifest; tested on native targets.
 #[cfg(any(target_arch = "wasm32", test))]
 pub(crate) mod backend;
 #[cfg(any(target_arch = "wasm32", test))]
 pub(crate) mod fonts_manifest;
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) mod opening;
 
 #[cfg(target_arch = "wasm32")]
 pub(crate) mod appearance;
@@ -72,10 +74,7 @@ use enroll::{EnrollEvent, EnrollView};
 #[cfg(target_arch = "wasm32")]
 use crate::i18n::{Language, tr, tr_with};
 #[cfg(target_arch = "wasm32")]
-use crate::shared::opening::{
-    OpeningState, PendingSignOut, WebFailureKind, format_web_failure, is_storage_busy_error,
-    resolve_share_link_url,
-};
+use crate::shared::opening::OpeningState;
 #[cfg(target_arch = "wasm32")]
 use crate::shared::panels::members::{HandleAvailability, is_valid_handle_localpart};
 #[cfg(target_arch = "wasm32")]
@@ -84,6 +83,11 @@ use crate::shared::theme_parts::{PINNED_MONO, SafeTone, protected_surface, safe_
 use crate::shared::workbench::{Workbench, WorkbenchEvent};
 #[cfg(target_arch = "wasm32")]
 use backend::{self as web_backend, WebBackend};
+#[cfg(target_arch = "wasm32")]
+use opening::{
+    PendingSignOut, WebFailureKind, format_web_failure, is_storage_busy_error,
+    resolve_share_link_url,
+};
 
 /// The backend of the shared interface, over the engine worker.
 #[cfg(target_arch = "wasm32")]

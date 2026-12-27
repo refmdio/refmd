@@ -443,7 +443,7 @@ impl Engine {
     }
 
     /// Whether `resource` in `workspace` is currently recorded as a folder.
-    pub fn is_folder_resource(&self, workspace: Id, resource: Id) -> bool {
+    pub(crate) fn is_folder_resource(&self, workspace: Id, resource: Id) -> bool {
         self.store()
             .connection()
             .prepare_cached("SELECT kind FROM documents WHERE workspace = ?1 AND resource = ?2")
@@ -460,13 +460,17 @@ impl Engine {
     }
 
     /// Forgets a purged resource on this device.
-    pub fn forget_document(&mut self, workspace: Id, resource: Id) -> Result<(), Error> {
+    pub(crate) fn forget_document(&mut self, workspace: Id, resource: Id) -> Result<(), Error> {
         self.forget_documents_batch(workspace, &[resource])
     }
 
     /// Forgets a batch of purged resources (and any remaining known descendants)
     /// on this device in a single workspace scan and SQLite savepoint.
-    pub fn forget_documents_batch(&mut self, workspace: Id, resources: &[Id]) -> Result<(), Error> {
+    pub(crate) fn forget_documents_batch(
+        &mut self,
+        workspace: Id,
+        resources: &[Id],
+    ) -> Result<(), Error> {
         if resources.is_empty() {
             return Ok(());
         }
@@ -529,7 +533,7 @@ impl Engine {
     /// mark alone would let retention delete it. Returns the resources
     /// restored, with the account the server says marked each, if this
     /// account may restore them.
-    pub fn reconcile_trash(
+    pub(crate) fn reconcile_trash(
         &mut self,
         workspace: Id,
         marked: &[(Id, Id)],
@@ -573,7 +577,7 @@ impl Engine {
     /// Signs a request for an operation the server enforces, at `created`,
     /// with this device's signer in the latest verified state (wire format,
     /// section 8.8). `content` is the publication hash for `publish`.
-    pub fn sign_server_request(
+    pub(crate) fn sign_server_request(
         &self,
         workspace: Id,
         resource: Id,
@@ -635,7 +639,7 @@ impl Engine {
     }
 
     /// Removes a request the server has replied to.
-    pub fn remove_request(&mut self, id: i64) -> Result<(), Error> {
+    pub(crate) fn remove_request(&mut self, id: i64) -> Result<(), Error> {
         self.store()
             .connection()
             .execute("DELETE FROM requests WHERE id = ?1", [id])?;

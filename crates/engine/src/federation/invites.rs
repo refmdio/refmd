@@ -20,7 +20,11 @@ use crate::{Engine, Error, Scope};
 impl Engine {
     /// Signs and queues an `AccountRecordBody::HomeServer` record using this
     /// full device's `certification_key` (`SignatureLabel::HOME_SERVER`).
-    pub fn set_home_server(&mut self, server_name: &str, created: Timestamp) -> Result<(), Error> {
+    pub(crate) fn set_home_server(
+        &mut self,
+        server_name: &str,
+        created: Timestamp,
+    ) -> Result<(), Error> {
         let canonical = server_name.trim().to_ascii_lowercase();
         if !is_valid_server_name(canonical.as_bytes()) {
             return Err(Error::Refused("invalid server name"));
@@ -59,7 +63,7 @@ impl Engine {
     /// Returns the current workspace authorization frontier (`AuthorizationRefV2`)
     /// anchored to the workspace's current DAG heads (or a pending local creation
     /// entry in the outbox).
-    pub fn workspace_auth_ref(&self, workspace: Id) -> Result<AuthorizationRefV2, Error> {
+    pub(crate) fn workspace_auth_ref(&self, workspace: Id) -> Result<AuthorizationRefV2, Error> {
         if let Some(view) = self.workspace(&workspace) {
             Ok(view.dag().current_heads())
         } else if let Some(pending_head) = self.pending_auth_head(workspace)? {
@@ -190,7 +194,7 @@ impl Engine {
 
     /// Creates a Stage-2 `AuthorizationEntryV2::AcceptInvite` signed by this
     /// invitee device, ready to submit to `POST /api/federated-invites/:id/accept`.
-    pub fn accept_federated_invite_entry(
+    pub(crate) fn accept_federated_invite_entry(
         &self,
         invite: &FederatedInvite,
         parents: Vec<Hash>,
@@ -248,7 +252,7 @@ impl Engine {
 
     /// Decrypts the optional HPKE workspace-name preview on a Stage-1
     /// `FederatedInvite` addressed to this account.
-    pub fn open_federated_invite_preview(&self, invite: &FederatedInvite) -> Option<String> {
+    pub(crate) fn open_federated_invite_preview(&self, invite: &FederatedInvite) -> Option<String> {
         let preview = invite.tbs.preview.as_ref()?;
         let account = self.account().ok()??;
         if invite.tbs.invitee_account != account {

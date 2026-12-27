@@ -400,11 +400,9 @@ pub fn clipboard_paste_items(
                     Some(image.bytes.clone()),
                 ));
             }
-            #[cfg(not(target_arch = "wasm32"))]
             ClipboardEntry::ExternalPaths(paths) => {
                 for path in paths.paths() {
-                    if path.is_file()
-                        && let Ok(bytes) = std::fs::read(path)
+                    if let Some(bytes) = crate::platform::read_local_file(path)
                         && !bytes.is_empty()
                     {
                         let name = path
@@ -726,10 +724,7 @@ impl<B: Hooks> Workbench<B> {
             if !matches_any {
                 continue;
             }
-            #[cfg(not(target_arch = "wasm32"))]
-            let bytes = std::fs::read(path).ok();
-            #[cfg(target_arch = "wasm32")]
-            let bytes: Option<Vec<u8>> = None;
+            let bytes = crate::platform::read_local_file(path);
             items.push((mime, None, bytes));
         }
         if items.is_empty() {

@@ -193,7 +193,7 @@ impl Engine {
     }
 
     /// The warning shown when a fork of `scope` is detected.
-    pub fn fork_warning(&self, scope: Scope) -> String {
+    pub(crate) fn fork_warning(&self, scope: Scope) -> String {
         let what = match scope {
             Scope::Workspace(workspace) => match self.workspace_name(workspace) {
                 Some(name) => format!("the workspace “{name}”"),
@@ -217,7 +217,7 @@ impl Engine {
 
     /// The queued submissions of `scope` that may be sent now: none while
     /// the scope, or this device's own account, is forked.
-    pub fn sendable(&self, scope: Scope) -> Result<Vec<crate::outbox::Queued>, Error> {
+    pub(crate) fn sendable(&self, scope: Scope) -> Result<Vec<crate::outbox::Queued>, Error> {
         if self.holds(scope)? {
             return Ok(Vec::new());
         }

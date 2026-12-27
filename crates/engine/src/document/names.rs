@@ -379,7 +379,7 @@ impl Engine {
     /// Publishes this account's name to `workspace` if it has not yet been
     /// published there at its current revision, as a full device of a
     /// member. Returns whether it queued a profile.
-    pub fn publish_display_name(
+    pub(crate) fn publish_display_name(
         &mut self,
         workspace: Id,
         created: Timestamp,

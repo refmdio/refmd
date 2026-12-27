@@ -6,6 +6,7 @@ pub(crate) mod desktop;
 pub(crate) mod i18n;
 #[cfg(any(test, feature = "perf-harness"))]
 pub(crate) mod perf;
+pub(crate) mod platform;
 pub(crate) mod shared;
 #[cfg(test)]
 pub(crate) mod testing;

@@ -119,53 +119,47 @@ async fn web_wasm_opfs_engine_benchmarks() {
     // 2. OPFS SQLCipher FTS5 insert: 3 warmup batches + 20 timed batches (matching Native).
     for batch in 0..23 {
         let (_, _) = time_ms(|| {
-            engine
-                .store_mut()
-                .transaction(|tx| -> Result<(), refmd_engine::Error> {
-                    for i in 0..10 {
-                        let idx = batch * 10 + i;
-                        let body = format!(
-                            "# OPFS Note {idx}\n\nEncrypted collaborative Markdown document {idx} with quarterly encryption audit.\n"
-                        );
-                        tx.execute(
-                            "INSERT INTO search (title, body, tags, workspace, resource) VALUES (?1, ?2, '', ?3, ?4)",
-                            rusqlite::params![
-                                format!("OPFS Note {idx}"),
-                                body,
-                                vec![1u8; 16],
-                                (idx as u128).to_le_bytes().to_vec()
-                            ],
-                        )?;
-                    }
-                    Ok(())
-                })
+            let tx = engine.store().connection().unchecked_transaction().unwrap();
+            for i in 0..10 {
+                let idx = batch * 10 + i;
+                let body = format!(
+                    "# OPFS Note {idx}\n\nEncrypted collaborative Markdown document {idx} with quarterly encryption audit.\n"
+                );
+                tx.execute(
+                    "INSERT INTO search (title, body, tags, workspace, resource) VALUES (?1, ?2, '', ?3, ?4)",
+                    rusqlite::params![
+                        format!("OPFS Note {idx}"),
+                        body,
+                        vec![1u8; 16],
+                        (idx as u128).to_le_bytes().to_vec()
+                    ],
+                )
                 .unwrap();
+            }
+            tx.commit().unwrap();
         });
     }
     let mut insert_samples = Vec::with_capacity(20);
     for batch in 23..43 {
         let (_, took) = time_ms(|| {
-            engine
-                .store_mut()
-                .transaction(|tx| -> Result<(), refmd_engine::Error> {
-                    for i in 0..10 {
-                        let idx = batch * 10 + i;
-                        let body = format!(
-                            "# OPFS Note {idx}\n\nEncrypted collaborative Markdown document {idx} with quarterly encryption audit.\n"
-                        );
-                        tx.execute(
-                            "INSERT INTO search (title, body, tags, workspace, resource) VALUES (?1, ?2, '', ?3, ?4)",
-                            rusqlite::params![
-                                format!("OPFS Note {idx}"),
-                                body,
-                                vec![1u8; 16],
-                                (idx as u128).to_le_bytes().to_vec()
-                            ],
-                        )?;
-                    }
-                    Ok(())
-                })
+            let tx = engine.store().connection().unchecked_transaction().unwrap();
+            for i in 0..10 {
+                let idx = batch * 10 + i;
+                let body = format!(
+                    "# OPFS Note {idx}\n\nEncrypted collaborative Markdown document {idx} with quarterly encryption audit.\n"
+                );
+                tx.execute(
+                    "INSERT INTO search (title, body, tags, workspace, resource) VALUES (?1, ?2, '', ?3, ?4)",
+                    rusqlite::params![
+                        format!("OPFS Note {idx}"),
+                        body,
+                        vec![1u8; 16],
+                        (idx as u128).to_le_bytes().to_vec()
+                    ],
+                )
                 .unwrap();
+            }
+            tx.commit().unwrap();
         });
         insert_samples.push(took);
     }
@@ -411,14 +405,16 @@ async fn web_wasm_opfs_engine_benchmarks() {
         let mut snapshot_ct = template_ct;
         snapshot_ct.ciphertext = vec![0x5au8; 1024];
 
-        cp_eng
-            .store_mut()
-            .transaction(|tx| -> Result<(), refmd_engine::Error> {
-                let mut ins = tx.prepare(
-                    "INSERT INTO objects
+        {
+            let tx = cp_eng.store().connection().unchecked_transaction().unwrap();
+            {
+                let mut ins = tx
+                    .prepare(
+                        "INSERT INTO objects
                        (scope_kind, scope_id, position, part, object_type, stored_at, resource, status, unread, object)
                      VALUES (1, ?1, ?2, 0, ?3, 1700000000100, ?4, 1, 0, ?5)",
-                )?;
+                    )
+                    .unwrap();
                 for kb in &key_batches {
                     pos += 1;
                     ins.execute(rusqlite::params![
@@ -427,7 +423,8 @@ async fn web_wasm_opfs_engine_benchmarks() {
                         kb.object_type.value() as i64,
                         Option::<&[u8]>::None,
                         encode(kb),
-                    ])?;
+                    ])
+                    .unwrap();
                 }
                 for i in 0..remaining {
                     pos += 1;
@@ -466,16 +463,18 @@ async fn web_wasm_opfs_engine_benchmarks() {
                         obj.object_type.value() as i64,
                         Some(res_id.0.as_slice()),
                         encode(&obj),
-                    ])?;
+                    ])
+                    .unwrap();
                 }
-                tx.execute(
-                    "UPDATE cursors SET position = ?1 WHERE scope_kind = 1 AND scope_id = ?2",
-                    rusqlite::params![pos as i64, ws.0.as_slice()],
-                )?;
-                tx.execute("DELETE FROM workspace_checkpoints", [])?;
-                Ok(())
-            })
+            }
+            tx.execute(
+                "UPDATE cursors SET position = ?1 WHERE scope_kind = 1 AND scope_id = ?2",
+                rusqlite::params![pos as i64, ws.0.as_slice()],
+            )
             .unwrap();
+            tx.execute("DELETE FROM workspace_checkpoints", []).unwrap();
+            tx.commit().unwrap();
+        }
         drop(cp_eng);
 
         // First open populates `workspace_checkpoints` automatically (`replayed >= 32`).

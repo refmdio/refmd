@@ -146,11 +146,9 @@ pub(crate) fn clipboard_attachments_from(item: &ClipboardItem) -> Vec<(String, V
                     image.bytes.clone(),
                 ));
             }
-            #[cfg(not(target_arch = "wasm32"))]
             ClipboardEntry::ExternalPaths(paths) => {
                 for path in paths.paths() {
-                    if path.is_file()
-                        && let Ok(bytes) = std::fs::read(path)
+                    if let Some(bytes) = crate::platform::read_local_file(path)
                         && !bytes.is_empty()
                     {
                         let name = path

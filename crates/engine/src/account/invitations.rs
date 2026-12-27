@@ -164,7 +164,7 @@ impl Engine {
 
     /// Decides what this device does with an invitation whose address the
     /// server says now belongs to `account`.
-    pub fn invitation_action(
+    pub(crate) fn invitation_action(
         &self,
         workspace: Id,
         email: &str,
@@ -196,7 +196,7 @@ impl Engine {
     /// Adds the account of an accepted invitation with `role`. The account's
     /// log must be held and verified. The server forgets the invitation once
     /// the account is a member.
-    pub fn add_invited(
+    pub(crate) fn add_invited(
         &mut self,
         invitation: &AcceptedInvitation,
         role: Id,

@@ -70,7 +70,7 @@ const ATTACHMENT_LIMIT: &str = "server.attachment_bytes";
 
 impl Engine {
     /// Remembers the maximum single attachment size reported by the server.
-    pub fn set_max_attachment_bytes(&self, bytes: u64) -> Result<(), Error> {
+    pub(crate) fn set_max_attachment_bytes(&self, bytes: u64) -> Result<(), Error> {
         let clamped = bytes.max(refmd_protocol::content::CHUNK_SIZE as u64);
         self.store().connection().execute(
             "INSERT INTO settings (name, value) VALUES (?1, ?2)
@@ -101,14 +101,14 @@ impl Engine {
     }
 
     /// The maximum number of 1 MiB chunks permitted for one attachment.
-    pub fn max_attachment_chunks(&self) -> u32 {
+    pub(crate) fn max_attachment_chunks(&self) -> u32 {
         self.max_attachment_bytes()
             .div_ceil(refmd_protocol::content::CHUNK_SIZE)
             .max(1) as u32
     }
 
     /// Remembers the retention periods the server accepts.
-    pub fn set_retention(&self, retention: &Retention) -> Result<(), Error> {
+    pub(crate) fn set_retention(&self, retention: &Retention) -> Result<(), Error> {
         let values = [
             retention.trash_days.min,
             retention.trash_days.max,

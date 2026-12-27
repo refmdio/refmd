@@ -191,7 +191,7 @@ mod tests;
 impl Engine {
     /// Whether this device can read a workspace's audit log: it is a full
     /// device of a member holding `view_audit`.
-    pub fn can_view_audit(&self, workspace: Id) -> bool {
+    pub(crate) fn can_view_audit(&self, workspace: Id) -> bool {
         self.is_full_device().unwrap_or(false)
             && self
                 .workspace(&workspace)
@@ -206,7 +206,7 @@ impl Engine {
     /// Queues an audit entry about an operation this device performed on a
     /// resource. Nothing is written while the workspace has no current audit
     /// key (authorization, section 8). Returns whether an entry was queued.
-    pub fn record_audit(
+    pub(crate) fn record_audit(
         &self,
         workspace: Id,
         operation: AuditOperation,
@@ -295,7 +295,11 @@ impl Engine {
     /// new audit key pair when the workspace has none or needs a new one, and
     /// delivers the current seed to members holding `view_audit` who lack
     /// it. Returns whether anything was queued to send.
-    pub fn maintain_audit(&mut self, workspace: Id, created: Timestamp) -> Result<bool, Error> {
+    pub(crate) fn maintain_audit(
+        &mut self,
+        workspace: Id,
+        created: Timestamp,
+    ) -> Result<bool, Error> {
         self.receive_audit_keys(workspace)?;
         if !self.can_view_audit(workspace) {
             return Ok(false);

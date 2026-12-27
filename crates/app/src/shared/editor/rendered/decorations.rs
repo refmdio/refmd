@@ -329,7 +329,7 @@ impl<B: Hooks> RenderedEditor<B> {
                         if s < e {
                             decorations.push(gpui_kit::component::input::TextDecoration::new(
                                 (s - active.start)..(e - active.start),
-                                mode.cursor_highlight(cx),
+                                crate::shared::nvim::cursor_highlight(mode, cx),
                             ));
                         }
                     }

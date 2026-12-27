@@ -85,6 +85,15 @@ pub fn enroll_device(
     Ok(())
 }
 
+/// Runs post-ingest workspace maintenance for an engine in integration/perf tests.
+pub fn maintain_workspace(
+    engine: &mut Engine,
+    workspace: Id,
+    created: refmd_protocol::wire::Timestamp,
+) -> Result<(), Error> {
+    engine.maintain_workspace(workspace, created)
+}
+
 /// Applies a deterministic byte-level mutation (bit flip, truncation, append,
 /// slice deletion, or overwrite) to `seed` for structure-aware fuzzing.
 #[cfg(test)]

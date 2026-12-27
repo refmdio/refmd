@@ -79,7 +79,7 @@ impl Engine {
     }
 
     /// How many accounts currently hold the Owner role in `workspace`.
-    pub fn owner_count(&self, workspace: Id) -> usize {
+    pub(crate) fn owner_count(&self, workspace: Id) -> usize {
         self.workspace(&workspace).map_or(0, |view| {
             view.current_state()
                 .members
@@ -199,7 +199,7 @@ impl Engine {
     /// Queues the key replacement that a member's departure left pending, if
     /// this device is a full device of a remaining member and has not queued
     /// one already. Returns whether it queued one.
-    pub fn replace_pending_keys(
+    pub(crate) fn replace_pending_keys(
         &mut self,
         workspace: Id,
         created: Timestamp,
@@ -284,7 +284,7 @@ impl Engine {
     }
 
     /// The address this device added or invited an account with.
-    pub fn remembered_email(&self, account: Id) -> Option<String> {
+    pub(crate) fn remembered_email(&self, account: Id) -> Option<String> {
         self.store()
             .connection()
             .query_row(
@@ -352,7 +352,7 @@ impl Engine {
     /// reply) or that another member's concurrent entry made redundant. In v2
     /// DAG mode, distinct concurrent entries merge via state resolution without
     /// linear sequence conflicts.
-    pub fn rebuild_stale(
+    pub(crate) fn rebuild_stale(
         &mut self,
         workspace: Id,
         _created: Timestamp,

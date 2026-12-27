@@ -288,7 +288,7 @@ impl Engine {
 
     /// Takes the new account secrets that another device sent after removing
     /// a device. Returns whether this device took new secrets.
-    pub fn receive_rotated_secrets(&mut self) -> Result<bool, Error> {
+    pub(crate) fn receive_rotated_secrets(&mut self) -> Result<bool, Error> {
         if !self.is_full_device()? {
             return Ok(false);
         }

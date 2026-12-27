@@ -486,31 +486,31 @@ fn search_ten_thousand_documents() {
         ));
     }
     let ((), took) = time(|| {
-        engine
-            .store_mut()
-            .transaction(|transaction| -> Result<(), refmd_engine::Error> {
-                for (resource, title, kind, parent, body) in &rows {
-                    transaction.execute(
-                        "INSERT INTO search (title, body, tags, workspace, resource)
+        let transaction = engine.store().connection().unchecked_transaction().unwrap();
+        for (resource, title, kind, parent, body) in &rows {
+            transaction
+                .execute(
+                    "INSERT INTO search (title, body, tags, workspace, resource)
                          VALUES (?1, ?2, '', ?3, ?4)",
-                        rusqlite::params![title, body, workspace.0.to_vec(), resource.0.to_vec()],
-                    )?;
-                    transaction.execute(
-                        "INSERT INTO documents (workspace, resource, title, kind, parent, search_rowid)
+                    rusqlite::params![title, body, workspace.0.to_vec(), resource.0.to_vec()],
+                )
+                .unwrap();
+            transaction
+                .execute(
+                    "INSERT INTO documents (workspace, resource, title, kind, parent, search_rowid)
                          VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                        rusqlite::params![
-                            workspace.0.to_vec(),
-                            resource.0.to_vec(),
-                            title,
-                            kind,
-                            parent.map(|parent| parent.0.to_vec()),
-                            transaction.last_insert_rowid()
-                        ],
-                    )?;
-                }
-                Ok(())
-            })
-            .unwrap()
+                    rusqlite::params![
+                        workspace.0.to_vec(),
+                        resource.0.to_vec(),
+                        title,
+                        kind,
+                        parent.map(|parent| parent.0.to_vec()),
+                        transaction.last_insert_rowid()
+                    ],
+                )
+                .unwrap();
+        }
+        transaction.commit().unwrap();
     });
     println!(
         "indexed 10,000 resources ({:.1} KiB average body, {:.1} MiB) in {:.1} s",
@@ -636,7 +636,7 @@ fn reopen_twenty_thousand_objects() {
             .chunk_uploaded(ch.workspace, ch.attachment, ch.index, now())
             .unwrap();
     }
-    alice.maintain_workspace(workspace, now()).unwrap();
+    refmd_engine::testing::maintain_workspace(&mut alice, workspace, now()).unwrap();
     server.sync(&mut alice).unwrap();
 
     let base_cursor = alice.cursor(Scope::Workspace(workspace)).unwrap();
@@ -739,14 +739,16 @@ fn reopen_twenty_thousand_objects() {
 
     // Seed all remaining objects in one transaction and clear `workspace_checkpoints`
     // so we first measure the uncheckpointed 20,000-object migration open!
-    alice
-        .store_mut()
-        .transaction(|tx| -> Result<(), refmd_engine::Error> {
-            let mut ins = tx.prepare(
-                "INSERT INTO objects
+    {
+        let tx = alice.store().connection().unchecked_transaction().unwrap();
+        {
+            let mut ins = tx
+                .prepare(
+                    "INSERT INTO objects
                    (scope_kind, scope_id, position, part, object_type, stored_at, resource, status, unread, object)
                  VALUES (1, ?1, ?2, 0, ?3, 1700000000000, ?4, 1, 0, ?5)",
-            )?;
+                )
+                .unwrap();
             for kb in &key_batches {
                 pos += 1;
                 ins.execute(rusqlite::params![
@@ -755,7 +757,8 @@ fn reopen_twenty_thousand_objects() {
                     kb.object_type.value() as i64,
                     Option::<&[u8]>::None,
                     encode(kb),
-                ])?;
+                ])
+                .unwrap();
             }
             for i in 0..remaining_content {
                 pos += 1;
@@ -794,16 +797,18 @@ fn reopen_twenty_thousand_objects() {
                     obj.object_type.value() as i64,
                     Some(res_id.0.as_slice()),
                     encode(&obj),
-                ])?;
+                ])
+                .unwrap();
             }
-            tx.execute(
-                "UPDATE cursors SET position = ?1 WHERE scope_kind = 1 AND scope_id = ?2",
-                rusqlite::params![pos as i64, workspace.0.as_slice()],
-            )?;
-            tx.execute("DELETE FROM workspace_checkpoints", [])?;
-            Ok(())
-        })
+        }
+        tx.execute(
+            "UPDATE cursors SET position = ?1 WHERE scope_kind = 1 AND scope_id = ?2",
+            rusqlite::params![pos as i64, workspace.0.as_slice()],
+        )
         .unwrap();
+        tx.execute("DELETE FROM workspace_checkpoints", []).unwrap();
+        tx.commit().unwrap();
+    }
     drop(alice);
 
     // 1. Measure uncheckpointed first open (replays all 20,000 objects and writes checkpoint).
