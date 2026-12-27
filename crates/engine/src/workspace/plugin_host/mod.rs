@@ -509,7 +509,8 @@ impl Engine {
                 ))
             }
             "data.set" => {
-                let (workspace, place) = self.plugin_place(scope, &params["place"])?;
+                let (workspace, place, _) =
+                    self.plugin_place_with_limit(scope, &params["place"])?;
                 let value = &params["value"];
                 let text = (!value.is_null()).then(|| value.to_string());
                 self.set_plugin_data(workspace, place, &scope.plugin, text.as_deref(), created)?;
@@ -517,6 +518,34 @@ impl Engine {
                     let _ = self.backfill_synced_preferences()?;
                 }
                 Ok(HostAnswer::written(Value::Null))
+            }
+            "data.patch" => {
+                let (workspace, place, max_bytes) =
+                    self.plugin_place_with_limit(scope, &params["place"])?;
+                let Some(ops) = params.get("ops").and_then(Value::as_array) else {
+                    return Err(HostError::invalid("data.patch requires an \"ops\" array"));
+                };
+                match self.patch_plugin_data(
+                    workspace,
+                    place,
+                    &scope.plugin,
+                    ops,
+                    max_bytes,
+                    created,
+                ) {
+                    Ok(true) => Ok(HostAnswer::written(json!({}))),
+                    Ok(false) => Ok(HostAnswer::read(json!({}))),
+                    Err(Ok(crate::document::plugin_data::PatchError::Invalid(msg))) => {
+                        Err(HostError::invalid(msg))
+                    }
+                    Err(Ok(crate::document::plugin_data::PatchError::Limit(msg))) => {
+                        Err(HostError::new("limit", msg))
+                    }
+                    Err(Ok(crate::document::plugin_data::PatchError::Internal(msg))) => {
+                        Err(HostError::from(Error::Internal(msg)))
+                    }
+                    Err(Err(engine_err)) => Err(HostError::from(engine_err)),
+                }
             }
             "credentials.get" => {
                 let name = text(params, "name")?;
@@ -966,9 +995,19 @@ impl Engine {
         scope: &PluginScope,
         place: &Value,
     ) -> Result<(Id, DataPlace), HostError> {
+        let (ws, dp, _) = self.plugin_place_with_limit(scope, place)?;
+        Ok((ws, dp))
+    }
+
+    fn plugin_place_with_limit(
+        &self,
+        scope: &PluginScope,
+        place: &Value,
+    ) -> Result<(Id, DataPlace, usize), HostError> {
+        use crate::document::plugin_data::{MAX_DOCUMENT_PATCH_BYTES, MAX_STRUCTURED_PATCH_BYTES};
         if let Some(workspace) = place.get("workspace").and_then(Value::as_str) {
             let workspace = scope.allowed(parse_workspace(workspace)?)?;
-            return Ok((workspace, DataPlace::Workspace));
+            return Ok((workspace, DataPlace::Workspace, MAX_STRUCTURED_PATCH_BYTES));
         }
         if let Some(document) = place.get("type_document").and_then(Value::as_str) {
             // The collaborative state of a document of one of the plugin's
@@ -979,14 +1018,22 @@ impl Engine {
                     "the document is not of one of the plugin's types",
                 ));
             }
-            return Ok((workspace, DataPlace::Document(resource)));
+            return Ok((
+                workspace,
+                DataPlace::Document(resource),
+                MAX_STRUCTURED_PATCH_BYTES,
+            ));
         }
         let document = place
             .get("document")
             .and_then(Value::as_str)
             .ok_or_else(|| HostError::invalid("a place names a workspace or a document"))?;
         let (workspace, resource) = scope.data_document(document)?;
-        Ok((workspace, DataPlace::Document(resource)))
+        Ok((
+            workspace,
+            DataPlace::Document(resource),
+            MAX_DOCUMENT_PATCH_BYTES,
+        ))
     }
 }
 

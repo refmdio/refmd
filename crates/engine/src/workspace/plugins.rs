@@ -107,6 +107,51 @@ impl Engine {
         })
     }
 
+    /// Applies fine-grained CRDT `data.patch` operations to a plugin's data in
+    /// `place`, creating the workspace's `KIND_PLUGIN_DATA` resource if needed.
+    pub fn patch_plugin_data(
+        &mut self,
+        workspace: Id,
+        place: DataPlace,
+        plugin: &str,
+        ops: &[serde_json::Value],
+        max_bytes: usize,
+        created: Timestamp,
+    ) -> Result<bool, Result<crate::document::plugin_data::PatchError, Error>> {
+        if ops.is_empty() {
+            return Ok(false);
+        }
+        let resource = match place {
+            DataPlace::Document(resource) => resource,
+            DataPlace::Workspace => {
+                match self.plugin_data_resource(workspace, plugin).map_err(Err)? {
+                    Some(resource) => resource,
+                    None => self
+                        .create_document(workspace, plugin, KIND_PLUGIN_DATA, None, created)
+                        .map_err(Err)?,
+                }
+            }
+        };
+        let mut changed = false;
+        let mut patch_failure: Option<crate::document::plugin_data::PatchError> = None;
+        let res = self.edit_document(workspace, resource, created, |document| {
+            match document.patch_plugin_data(plugin, ops, max_bytes) {
+                Ok(did_change) => {
+                    changed = did_change;
+                    Ok(())
+                }
+                Err(err) => {
+                    patch_failure = Some(err);
+                    Ok(())
+                }
+            }
+        });
+        if let Some(patch_err) = patch_failure {
+            return Err(Ok(patch_err));
+        }
+        res.map(|()| changed).map_err(Err)
+    }
+
     /// A plugin's secret on this device.
     pub fn plugin_secret(&self, plugin: &str, name: &str) -> Result<Option<String>, Error> {
         let value = secrets::get(self.store().connection(), &secret_name(plugin, name))?;

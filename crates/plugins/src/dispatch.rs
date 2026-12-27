@@ -44,7 +44,7 @@ pub fn max_response_bytes(method: &str) -> usize {
 pub fn max_host_call_bytes(method: &str) -> usize {
     match method {
         "attachment.create" | "network.fetch" | "network.stream" | "document.edit"
-        | "document.create" | "data.set" => MAX_BULK_MESSAGE_BYTES,
+        | "document.create" | "data.set" | "data.patch" => MAX_BULK_MESSAGE_BYTES,
         _ => MAX_VIEW_MESSAGE_BYTES,
     }
 }
@@ -368,6 +368,22 @@ impl Dispatcher {
                 services.engine(method, &params)
             }
             "data.get" | "data.set" => services.engine(method, &params),
+            "data.patch" => {
+                if !params.get("place").is_some_and(Value::is_object) {
+                    return Err(PluginError::invalid(
+                        "data.patch requires a \"place\" object",
+                    ));
+                }
+                let Some(ops) = params.get("ops").and_then(Value::as_array) else {
+                    return Err(PluginError::invalid("data.patch requires an \"ops\" array"));
+                };
+                if ops.len() > 1_000 {
+                    return Err(PluginError::limit(
+                        "data.patch accepts at most 1000 operations per call",
+                    ));
+                }
+                services.engine(method, &params)
+            }
             "network.fetch" => {
                 let url = text("url")?;
                 let capability = Capability::network_for(&url).ok_or_else(|| {

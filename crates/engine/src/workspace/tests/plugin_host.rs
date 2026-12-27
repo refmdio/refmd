@@ -1037,3 +1037,132 @@ fn personal_plugins_and_export_permissions_are_enforced_by_role() {
         "denied"
     );
 }
+
+#[test]
+fn data_patch_merges_concurrent_e2ee_edits_across_devices_and_enforces_scope_limits() {
+    use crate::store::{DatabaseKey, Store};
+
+    let mut server = LocalServer::default();
+    let mut dev_a =
+        Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap()).unwrap();
+    let created = dev_a.create_account(1).unwrap();
+    server.sync(&mut dev_a).unwrap();
+    let workspace = dev_a.create_workspace("Collab", 2).unwrap();
+    server.sync(&mut dev_a).unwrap();
+
+    let mut dev_b =
+        Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap()).unwrap();
+    dev_b.prepare_device(created.account).unwrap();
+    server.sync(&mut dev_b).unwrap();
+    dev_b
+        .restore_with_recovery_key(&created.recovery_key, 3)
+        .unwrap();
+    server.sync(&mut dev_b).unwrap();
+    server.sync(&mut dev_b).unwrap();
+
+    let ws_id = workspace_id(workspace);
+    let scope = PluginScope {
+        plugin: "org.refmd.canvas".into(),
+        types: vec!["canvas".into()],
+        workspaces: BTreeSet::from([workspace]),
+        reads: false,
+        writes: false,
+        personal: false,
+        context: BTreeSet::from([ws_id.clone()]),
+    };
+    let board_res = dev_a
+        .create_document(workspace, "Roadmap", "org.refmd.canvas/canvas", None, 9)
+        .unwrap();
+    let board = document_id(workspace, board_res);
+    server.sync(&mut dev_a).unwrap();
+    server.sync(&mut dev_b).unwrap();
+
+    // Concurrent offline `data.patch` edits on `type_document` without `documents:write`.
+    let place = json!({ "type_document": board });
+    let ans_a = dev_a
+        .plugin_host_call(
+            &scope,
+            "data.patch",
+            &json!({
+                "place": place,
+                "ops": [
+                    { "op": "set", "path": ["cards", "c1"], "value": { "x": 40, "y": 80, "title": "Design" } },
+                    { "op": "list_push", "path": ["card_order"], "value": "c1", "unique": true },
+                ],
+            }),
+            10,
+        )
+        .unwrap();
+    assert!(ans_a.wrote);
+
+    let ans_b = dev_b
+        .plugin_host_call(
+            &scope,
+            "data.patch",
+            &json!({
+                "place": place,
+                "ops": [
+                    { "op": "set", "path": ["cards", "c2"], "value": { "x": 200, "y": 100, "title": "Ship" } },
+                    { "op": "list_push", "path": ["card_order"], "value": "c2", "unique": true },
+                ],
+            }),
+            11,
+        )
+        .unwrap();
+    assert!(ans_b.wrote);
+
+    server.sync(&mut dev_a).unwrap();
+    server.sync(&mut dev_b).unwrap();
+    server.sync(&mut dev_a).unwrap();
+
+    let merged_a = dev_a
+        .plugin_host_call(&scope, "data.get", &json!({ "place": place }), 12)
+        .unwrap()
+        .value;
+    let merged_b = dev_b
+        .plugin_host_call(&scope, "data.get", &json!({ "place": place }), 12)
+        .unwrap()
+        .value;
+    assert_eq!(merged_a, merged_b);
+    assert_eq!(merged_a["cards"]["c1"]["title"], "Design");
+    assert_eq!(merged_a["cards"]["c2"]["title"], "Ship");
+    assert_eq!(merged_a["card_order"].as_array().unwrap().len(), 2);
+
+    // Workspace-scoped `data.patch` creates `KIND_PLUGIN_DATA` and enforces 64 KiB vs 8 MiB limits.
+    let note = dev_a
+        .create_document(workspace, "Note", KIND_MARKDOWN, None, 12)
+        .unwrap();
+    let note_id = document_id(workspace, note);
+    let mut doc_scope = scope.clone();
+    doc_scope.context = BTreeSet::from([note_id.clone()]);
+    let oversized = "z".repeat(65 * 1024);
+    assert_eq!(
+        dev_a
+            .plugin_host_call(
+                &doc_scope,
+                "data.patch",
+                &json!({
+                    "place": { "document": note_id },
+                    "ops": [{ "op": "set", "path": ["big"], "value": oversized }],
+                }),
+                13,
+            )
+            .unwrap_err()
+            .code,
+        "limit"
+    );
+    // Larger payload (> 64 KiB) is permitted in `type_document` and `workspace` places.
+    assert!(
+        dev_a
+            .plugin_host_call(
+                &scope,
+                "data.patch",
+                &json!({
+                    "place": { "workspace": ws_id },
+                    "ops": [{ "op": "set", "path": ["index"], "value": oversized }],
+                }),
+                14,
+            )
+            .is_ok()
+    );
+}

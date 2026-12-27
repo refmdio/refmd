@@ -247,7 +247,7 @@ fn add_editor(server: &mut LocalServer, owner: &mut Engine, member: &mut Engine,
 }
 
 fn make_50kib_git_plugin_json(rev: usize) -> String {
-    let mut payload = format!(r#"{{"revision":{rev},"branch":"main","files":["#);
+    let mut payload = String::from(r#"{"branch":"main","files":["#);
     let mut idx = 0usize;
     while payload.len() < 50 * 1024 {
         if idx > 0 {
@@ -263,7 +263,7 @@ fn make_50kib_git_plugin_json(rev: usize) -> String {
         ));
         idx += 1;
     }
-    payload.push_str("]}");
+    payload.push_str(&format!(r#"],"revision":{rev}}}"#));
     assert!(payload.len() >= 50 * 1024);
     payload
 }
@@ -1043,7 +1043,7 @@ fn plugin_data_multi_device_convergence_incremental_pruned_and_pre_cut_offline_d
             },
         )
         .unwrap();
-    let expected_190 = format!(r#"{{"v":190,"pad":"{}"}}"#, "x".repeat(12 * 1024));
+    let expected_190 = format!(r#"{{"pad":"{}","v":190}}"#, "x".repeat(12 * 1024));
     assert_eq!(
         dev_b_pruned
             .plugin_data(workspace, DataPlace::Workspace, plugin)

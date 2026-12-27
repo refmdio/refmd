@@ -187,7 +187,7 @@ fn record_plugin_host_changes(
         tab_changes.document(ws, res);
         recorded = true;
     }
-    if method == "data.set"
+    if matches!(method, "data.set" | "data.patch")
         && let Some(place) = params.get("place")
     {
         if place.as_str() == Some("account") {

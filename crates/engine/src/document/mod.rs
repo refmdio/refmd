@@ -7,6 +7,7 @@ mod commits;
 pub(crate) mod forks;
 pub(crate) mod history;
 pub(crate) mod names;
+pub mod plugin_data;
 pub(crate) mod queries;
 pub(crate) mod references;
 pub(crate) mod storage;
@@ -274,36 +275,33 @@ impl Document {
 
     /// The data a plugin keeps in this resource, as JSON text.
     pub fn plugin_data(&self, plugin: &str) -> Option<String> {
-        match self.doc.get_map(PLUGINS).get(plugin) {
-            Some(loro::ValueOrContainer::Value(LoroValue::String(value))) => {
-                Some(value.to_string())
-            }
-            _ => None,
-        }
+        plugin_data::read_plugin_entry(&self.doc, plugin)
     }
 
     /// All plugin data stored in this resource, keyed by plugin identifier.
     pub fn all_plugin_data(&self) -> std::collections::BTreeMap<String, String> {
-        let mut out = std::collections::BTreeMap::new();
-        let map = self.doc.get_map(PLUGINS);
-        if let Ok(entries) = map.get_deep_value().into_map() {
-            for (key, value) in entries.iter() {
-                if let LoroValue::String(text) = value {
-                    out.insert(key.clone(), text.to_string());
-                }
-            }
-        }
-        out
+        plugin_data::read_all_plugin_entries(&self.doc)
     }
 
     /// Replaces the data a plugin keeps in this resource, or removes it.
+    /// JSON objects are stored as mergeable `LoroMap` trees so concurrent
+    /// edits to distinct keys merge automatically.
     pub fn set_plugin_data(&self, plugin: &str, value: Option<&str>) -> Result<(), Error> {
-        let map = self.doc.get_map(PLUGINS);
-        match value {
-            Some(value) => map.insert(plugin, value),
-            None => map.delete(plugin),
-        }
-        .map_err(|_| Error::Internal("plugin data"))
+        plugin_data::write_plugin_entry(&self.doc, plugin, value)
+    }
+
+    /// Applies fine-grained CRDT `data.patch` operations to `plugin`'s data in
+    /// this resource, validating atomically against `max_bytes` before mutating.
+    pub fn patch_plugin_data(
+        &self,
+        plugin: &str,
+        ops: &[serde_json::Value],
+        max_bytes: usize,
+    ) -> Result<bool, plugin_data::PatchError> {
+        let dry_run = self
+            .clone_doc()
+            .map_err(|_| plugin_data::PatchError::Internal("fork"))?;
+        plugin_data::patch_plugin_entry(&self.doc, &dry_run, plugin, ops, max_bytes)
     }
 
     /// The document's tags (requirement F-ORG-2), in order. They are keys
@@ -623,17 +621,14 @@ impl Document {
         entries: &std::collections::BTreeMap<String, String>,
     ) -> Result<(), Error> {
         let current = self.all_plugin_data();
-        let map = self.doc.get_map(PLUGINS);
         for key in current.keys() {
             if !entries.contains_key(key) {
-                map.delete(key)
-                    .map_err(|_| Error::Internal("plugin data"))?;
+                self.set_plugin_data(key, None)?;
             }
         }
         for (key, value) in entries {
             if current.get(key) != Some(value) {
-                map.insert(key, value.as_str())
-                    .map_err(|_| Error::Internal("plugin data"))?;
+                self.set_plugin_data(key, Some(value))?;
             }
         }
         Ok(())
