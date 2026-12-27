@@ -75,10 +75,12 @@ impl ThemeChoice {
     }
 
     /// The choice kept as `tag`. Installed themes' identifiers have dots,
-    /// which the other choices' tags have not.
+    /// which the other choices' tags have not. Also accepts legacy CLI aliases
+    /// (`"high_contrast"` and `"installed:<id>"`).
     fn from_tag(tag: &str) -> Self {
-        match tag {
-            "default" | "" => Self::Default,
+        let canonical = refmd_model::canonicalize_theme_tag(tag);
+        match canonical.as_str() {
+            "default" => Self::Default,
             "high-contrast" => Self::HighContrast,
             slug if theme_builtin::find(slug).is_some() => Self::Published(slug.to_owned()),
             id => Self::Installed(id.to_owned()),

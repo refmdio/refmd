@@ -59,7 +59,7 @@ defmodule Refmd.Sync.CodecAndObjectTypeTest do
     test "type group sets partition valid wire integers and exclude out-of-range boundaries" do
       assert ObjectType.ephemeral_message_types() == [3, 4, 5, 30, 45]
       assert ObjectType.authorization_types() == [16, 32]
-      assert ObjectType.workspace_state_types() == [16, 19, 21, 22, 32, 35, 37, 47, 48]
+      assert ObjectType.workspace_state_types() == [16, 19, 21, 22, 32, 35, 36, 37, 47, 48]
       assert ObjectType.control_plane_types() == [32, 33, 34, 35, 37, 47, 48]
       assert ObjectType.v2_workspace_types() == Enum.to_list(32..48)
 

@@ -545,9 +545,15 @@ impl AuthorizationDag {
             return;
         };
         let inviter_owner = state.is_owner(inviter_account, &inviter_cert.kind);
-        if !inviter_perms.contains(Permission::ManageMembers)
-            || !can_assign_role(state, inviter_owner, inviter_perms, *role)
-        {
+        let inviter_can_invite = inviter_perms.contains(Permission::ManageMembers)
+            && can_assign_role(state, inviter_owner, inviter_perms, *role);
+        let invite_consumed = state.consumed_invites.contains(invite_hash);
+        if !crate::policy::can_accept_federated_invite_decision(
+            invite_consumed,
+            false,
+            inviter_can_invite,
+            true,
+        ) {
             return;
         }
         let inviter_tier = compute_power_tier(
@@ -1309,12 +1315,12 @@ fn can_act_on_member(
 }
 
 fn maximal_key_ids<V>(keys: &BTreeMap<Hash, V>, parents: impl Fn(&V) -> &[Hash]) -> BTreeSet<Hash> {
-    let superseded: BTreeSet<Hash> = keys
+    let superseded: Vec<Hash> = keys
         .values()
         .flat_map(|value| parents(value).iter().copied())
         .collect();
     keys.keys()
         .copied()
-        .filter(|id| !superseded.contains(id))
+        .filter(|id| crate::policy::is_maximal_key(id, &superseded))
         .collect()
 }

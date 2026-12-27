@@ -1037,6 +1037,26 @@ fn webp_size(bytes: &[u8]) -> Option<RasterSize> {
     })
 }
 
+/// Validates a static theme image (`png`, `jpg`/`jpeg`, or `webp`): verifies
+/// that its magic bytes match its filename extension, that it is non-animated
+/// (`frames <= 1`), and that its dimensions fit within [`MAX_RASTER_DIMENSION`]
+/// and `max_pixels`.
+pub fn is_valid_theme_image(name: &str, data: &[u8], max_pixels: u64) -> bool {
+    let extension = name
+        .rsplit_once('.')
+        .map(|(_, extension)| extension.to_ascii_lowercase())
+        .unwrap_or_default();
+    let kind_matches = match extension.as_str() {
+        "png" => data.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "jpg" | "jpeg" => data.starts_with(&[0xff, 0xd8]),
+        "webp" => data.len() > 12 && &data[..4] == b"RIFF" && &data[8..12] == b"WEBP",
+        _ => false,
+    };
+    kind_matches
+        && raster_size(data)
+            .is_some_and(|size| size.fits() && size.frames <= 1 && size.pixels() <= max_pixels)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

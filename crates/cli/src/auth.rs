@@ -706,13 +706,30 @@ pub(crate) fn workspace_invite(
         .map_err(|e| CliError::failure(e.to_string()))?;
     match outcome {
         refmd_engine::session::api::Invited::Account(account) => {
-            if is_federated {
+            let (already_member, identity_changed) = {
+                let engine = online.lock()?;
+                let member = engine
+                    .members(workspace)?
+                    .iter()
+                    .any(|member| member.account == account);
+                let changed = !is_federated
+                    && engine
+                        .other_account_for_email(&canonical, account)
+                        .is_some();
+                (member, changed)
+            };
+            if already_member || is_federated {
                 let mut report = Report::new(
                     format!("{canonical} (@{}) is already a member", encode_id(&account)),
                     json!({ "target": canonical, "account": encode_id(&account), "role": resolved_role_name, "status": "already_member" }),
                 );
                 report.warnings = warnings;
                 return Ok(report);
+            }
+            if identity_changed {
+                warnings.push(format!(
+                    "Note: {canonical} now belongs to a different account identity key than before."
+                ));
             }
             online.lock()?.add_member_by_address(
                 workspace,

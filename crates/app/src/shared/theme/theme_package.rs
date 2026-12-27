@@ -4,7 +4,7 @@
 //! limits, and anything unexpected makes it invalid rather than ignored.
 
 use gpui_kit::component::ThemeConfig;
-use refmd_plugins::sanitize::raster_size;
+use refmd_plugins::sanitize::is_valid_theme_image;
 use serde_json::Value;
 
 use crate::shared::theme_settings::{Setting, parse_settings};
@@ -16,13 +16,13 @@ pub const MAX_CONTENT: usize = refmd_model::THEME_MAX_CONTENT;
 /// The most entries of a package.
 pub const MAX_ENTRIES: usize = refmd_model::THEME_MAX_ENTRIES;
 /// The largest compression ratio of an entry (themes section 2).
-const MAX_RATIO: u64 = 100;
+const MAX_RATIO: u64 = refmd_model::THEME_MAX_COMPRESSION_RATIO;
 /// The largest manifest and stylesheet.
 const MAX_TEXT: usize = refmd_model::THEME_MAX_TEXT;
 /// The most design token sets of a package.
 const MAX_THEMES: usize = refmd_model::THEME_MAX_THEMES;
 /// The most pixels of an image (themes section 7).
-pub const MAX_IMAGE_PIXELS: u64 = 16 * 1024 * 1024;
+pub const MAX_IMAGE_PIXELS: u64 = refmd_model::THEME_MAX_IMAGE_PIXELS;
 /// The newest version of the list of names (themes section 4.3) this client
 /// knows.
 pub const NAMES_VERSION: u64 = refmd_model::THEME_NAMES_VERSION;
@@ -220,20 +220,7 @@ fn is_font(data: &[u8]) -> bool {
 /// is small enough, read from its header before anything decodes it, as for
 /// attachments.
 fn is_image(name: &str, data: &[u8]) -> bool {
-    let extension = name
-        .rsplit_once('.')
-        .map(|(_, extension)| extension.to_ascii_lowercase())
-        .unwrap_or_default();
-    let kind_matches = match extension.as_str() {
-        "png" => data.starts_with(b"\x89PNG\r\n\x1a\n"),
-        "jpg" | "jpeg" => data.starts_with(&[0xff, 0xd8]),
-        "webp" => data.len() > 12 && &data[..4] == b"RIFF" && &data[8..12] == b"WEBP",
-        _ => false,
-    };
-    kind_matches
-        && raster_size(data).is_some_and(|size| {
-            size.fits() && size.frames <= 1 && size.pixels() <= MAX_IMAGE_PIXELS
-        })
+    is_valid_theme_image(name, data, MAX_IMAGE_PIXELS)
 }
 
 fn text(data: Vec<u8>, name: &str) -> Result<String, PackageError> {

@@ -263,8 +263,14 @@ impl ServerKeyDocument {
             if !signed_by_pinned {
                 let attested = self.rotation_attestations.iter().any(|att| {
                     att.previous_key_id.as_slice() == pinned_id
-                        && verify(pinned_pk, sig_label::SERVER_KEYS, content, &att.signature)
-                            .is_ok()
+                        && verify_server_key_rotation(
+                            content,
+                            &active.key,
+                            &self.signed.signature,
+                            pinned_pk,
+                            &att.signature,
+                        )
+                        .is_ok()
                 });
                 if !attested {
                     return Err(crate::suite::Error::InvalidSignature.into());

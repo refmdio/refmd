@@ -161,11 +161,12 @@ pub(crate) fn run_theme(context: &Context, command: ThemeCommand) -> Result<Repo
     match command {
         ThemeCommand::List { read } => context.read_with(&read, |remote| {
             let appearance = read_appearance_json(remote)?;
-            let active_tag = appearance
-                .get("theme")
-                .and_then(Value::as_str)
-                .unwrap_or("default")
-                .to_owned();
+            let active_tag = refmd_model::canonicalize_theme_tag(
+                appearance
+                    .get("theme")
+                    .and_then(Value::as_str)
+                    .unwrap_or("default"),
+            );
             let mode = appearance
                 .get("mode")
                 .and_then(Value::as_str)
@@ -185,12 +186,11 @@ pub(crate) fn run_theme(context: &Context, command: ThemeCommand) -> Result<Repo
             let mark = |tag: &str| if active_tag == tag { "*" } else { " " };
             lines.push(format!("{} default (Default)", mark("default")));
             lines.push(format!(
-                "{} high_contrast (High Contrast)",
-                mark("high_contrast")
+                "{} high-contrast (High Contrast)",
+                mark("high-contrast")
             ));
             let custom_json = if let Some((id, name, size)) = synced_pkg {
-                let tag = format!("installed:{id}");
-                lines.push(format!("{} {id} ({name}, {size} bytes)", mark(&tag)));
+                lines.push(format!("{} {id} ({name}, {size} bytes)", mark(&id)));
                 json!({ "id": id, "name": name, "bytes": size })
             } else {
                 Value::Null
@@ -230,7 +230,7 @@ pub(crate) fn run_theme(context: &Context, command: ThemeCommand) -> Result<Repo
                 })?;
                 if use_now {
                     let mut appearance = read_appearance_json(remote)?;
-                    appearance.insert("theme".into(), Value::String(format!("installed:{id}")));
+                    appearance.insert("theme".into(), Value::String(id.clone()));
                     if let Some(m) = &mode {
                         appearance.insert("mode".into(), Value::String(m.clone()));
                     }
@@ -263,12 +263,10 @@ pub(crate) fn run_theme(context: &Context, command: ThemeCommand) -> Result<Repo
             if let Some(m) = mode.as_deref() {
                 validate_mode(m)?;
             }
-            let tag = match id.as_str() {
-                "default" => "default".to_owned(),
-                "high_contrast" | "high-contrast" => "high_contrast".to_owned(),
-                other if other.starts_with("installed:") => other.to_owned(),
-                other => format!("installed:{other}"),
-            };
+            let tag = refmd_model::canonicalize_theme_tag(&id);
+            if tag.is_empty() {
+                return Err(CliError::usage("theme identifier must not be empty"));
+            }
             change(context, &opts, |remote| {
                 let mut appearance = read_appearance_json(remote)?;
                 appearance.insert("theme".into(), Value::String(tag.clone()));
@@ -293,7 +291,8 @@ pub(crate) fn run_theme(context: &Context, command: ThemeCommand) -> Result<Repo
             let was_custom = appearance
                 .get("theme")
                 .and_then(Value::as_str)
-                .is_some_and(|t| t.starts_with("installed:"));
+                .map(refmd_model::canonicalize_theme_tag)
+                .is_some_and(|t| refmd_model::is_valid_theme_id(&t));
             if was_custom {
                 appearance.insert("theme".into(), Value::String("default".into()));
                 let json_str = Value::Object(appearance).to_string();
@@ -405,6 +404,16 @@ fn read_theme_manifest(bytes: &[u8]) -> Result<(String, String), CliError> {
         } else if matches!(place, ThemeEntryPlace::Font(_)) && !is_theme_font_signature(&data) {
             return Err(CliError::usage(format!(
                 "invalid .refmd-theme archive: `{joined}` is not a valid OpenType/TrueType font"
+            )));
+        } else if let ThemeEntryPlace::Image(name) = &place
+            && !refmd_plugins::sanitize::is_valid_theme_image(
+                name,
+                &data,
+                refmd_model::THEME_MAX_IMAGE_PIXELS,
+            )
+        {
+            return Err(CliError::usage(format!(
+                "invalid .refmd-theme archive: `{joined}` is not a valid static raster image within 16 megapixels"
             )));
         }
     }
@@ -656,20 +665,20 @@ mod tests {
         let listed = run_theme(&tc.context, ThemeCommand::List { read: read_local() }).unwrap();
         assert!(listed.text.contains("* org.example.solar (Solar"));
         assert!(listed.text.contains("Mode: dark"));
-        assert_eq!(listed.json["active"], "installed:org.example.solar");
+        assert_eq!(listed.json["active"], "org.example.solar");
         assert_eq!(listed.json["custom"]["id"], "org.example.solar");
 
-        // Switch via `theme use` (high-contrast alias, installed: prefix, bare id, default).
+        // Switch via `theme use` (high-contrast canonical tag, legacy aliases, bare id, default).
         let hc = run_theme(
             &tc.context,
             ThemeCommand::Use {
-                id: "high-contrast".into(),
+                id: "high_contrast".into(),
                 mode: Some("light".into()),
                 change: change_offline(),
             },
         )
         .unwrap();
-        assert_eq!(hc.json["theme"], "high_contrast");
+        assert_eq!(hc.json["theme"], "high-contrast");
         assert_eq!(hc.json["mode"], "light");
 
         let pref = run_theme(
@@ -681,7 +690,7 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(pref.json["theme"], "installed:org.example.solar");
+        assert_eq!(pref.json["theme"], "org.example.solar");
 
         // Removing while custom theme is active resets to default.
         let removed = run_theme(

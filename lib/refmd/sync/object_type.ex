@@ -57,7 +57,7 @@ defmodule Refmd.Sync.ObjectType do
   def authorization_types, do: [16, 32]
 
   @doc "Object types that mutate a workspace's verified server view."
-  def workspace_state_types, do: [16, 19, 21, 22, 32, 35, 37, 47, 48]
+  def workspace_state_types, do: [16, 19, 21, 22, 32, 35, 36, 37, 47, 48]
 
   @doc "V2 federation control-plane object types exempt from storage quota refusal (rate-limited instead)."
   def control_plane_types, do: [32, 33, 34, 35, 37, 47, 48]

@@ -34,7 +34,7 @@
 free WORKSPACE_A, WORKSPACE_B, INVITE_ID_1, INVITE_ID_2, INVITE_ID_M: bitstring.
 free ALICE, BOB, MALLORY: bitstring.
 free FP_BOB, FP_MALLORY, ROLE_EDITOR, ROLE_VIEWER, ROLE_ADMIN: bitstring.
-free CERT_ALICE, CERT_BOB, SEQ_ALICE, SEQ_BOB, AUTH_HEAD, CREATED, EXPIRES: bitstring.
+free CERT_ALICE, CERT_BOB, SEQ_ALICE, SEQ_BOB, GEN_BOB, AUTH_HEAD, CREATED, EXPIRES: bitstring.
 
 free SK_ALICE: bitstring [private].
 free SK_BOB: bitstring [private].
@@ -61,7 +61,7 @@ letfun aliceSigner() =
   refmd_protocol__federation__dag__SignerV2__SignerV2(CERT_ALICE, SEQ_ALICE, authRef()).
 
 letfun previewCtx(ws: bitstring, invId: bitstring, invitee: bitstring) =
-  refmd_protocol__federation__dag__InvitePreviewContext__InvitePreviewContext(ws, invId, invitee).
+  refmd_protocol__federation__dag__InvitePreviewContext__InvitePreviewContext(ws, invId, invitee, GEN_BOB).
 
 (* 1-2. Reachability *)
 query w: bitstring, inv: bitstring, iee: bitstring, r: bitstring, h: bitstring;

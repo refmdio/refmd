@@ -276,12 +276,13 @@ pub struct AcceptInvite {
 }
 
 /// Context binding an HPKE-sealed invite preview (`refmd.v2.invite-preview`)
-/// to a specific workspace, invite, and invitee.
+/// to a specific workspace, invite, invitee, and encryption key generation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InvitePreviewContext {
     pub workspace: Id,
     pub invite_id: Id,
     pub invitee_account: Id,
+    pub encryption_generation: u32,
 }
 
 impl Encode for InvitePreviewContext {
@@ -289,6 +290,7 @@ impl Encode for InvitePreviewContext {
         self.workspace.encode(writer);
         self.invite_id.encode(writer);
         self.invitee_account.encode(writer);
+        writer.u32(self.encryption_generation);
     }
 }
 

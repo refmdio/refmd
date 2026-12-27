@@ -137,8 +137,6 @@ defmodule Mix.Tasks.Refmd.WebPlugins do
     end)
   end
 
-  defp merge_locales(manifest, locales) when map_size(locales) == 0, do: manifest
-
   defp merge_locales(manifest, locales) when is_map(locales) do
     existing = Map.get(manifest, "messages", %{})
 
@@ -151,8 +149,78 @@ defmodule Mix.Tasks.Refmd.WebPlugins do
         end
       end)
 
-    Map.put(manifest, "messages", merged)
+    manifest =
+      if map_size(merged) == 0 do
+        manifest
+      else
+        manifest
+        |> Map.put("messages", merged)
+        |> expand_manifest_locales(merged)
+      end
+
+    manifest
   end
+
+  defp expand_manifest_locales(manifest, messages) do
+    manifest
+    |> expand_map_field("name", messages)
+    |> expand_map_field("description", messages)
+    |> Map.update("contributes", %{}, fn
+      contributes when is_map(contributes) ->
+        contributes
+        |> expand_list_field("commands", "title", messages)
+        |> expand_list_field("inline", "title", messages)
+        |> expand_list_field("document_types", "name", messages)
+        |> expand_list_field("processing", "title", messages)
+        |> expand_list_field("views", "title", messages)
+        |> expand_list_field("previews", "title", messages)
+        |> expand_list_field("status_bar", "title", messages)
+        |> expand_list_field("headers", "title", messages)
+        |> expand_list_field("viewers", "title", messages)
+        |> expand_editor_panes(messages)
+
+      other ->
+        other
+    end)
+  end
+
+  defp expand_editor_panes(%{"editor" => %{"panes" => panes} = editor} = contributes, messages)
+       when is_list(panes) do
+    expanded_panes = Enum.map(panes, &expand_map_field(&1, "title", messages))
+    Map.put(contributes, "editor", Map.put(editor, "panes", expanded_panes))
+  end
+
+  defp expand_editor_panes(contributes, _messages), do: contributes
+
+  defp expand_list_field(map, list_key, item_field, messages) do
+    case Map.get(map, list_key) do
+      items when is_list(items) ->
+        Map.put(map, list_key, Enum.map(items, &expand_map_field(&1, item_field, messages)))
+
+      _ ->
+        map
+    end
+  end
+
+  defp expand_map_field(map, field, messages) when is_map(map) do
+    case Map.get(map, field) do
+      "$" <> key when key != "" ->
+        localized =
+          Enum.reduce(messages, %{}, fn {lang, catalog}, acc ->
+            case is_map(catalog) && Map.get(catalog, key) do
+              text when is_binary(text) -> Map.put(acc, lang, text)
+              _ -> acc
+            end
+          end)
+
+        if map_size(localized) > 0, do: Map.put(map, field, localized), else: map
+
+      _ ->
+        map
+    end
+  end
+
+  defp expand_map_field(other, _field, _messages), do: other
 
   defp found(:error, reason), do: {:error, reason}
   defp found({:ok, value}, _reason), do: {:ok, value}

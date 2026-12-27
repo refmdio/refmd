@@ -3,34 +3,19 @@
 use refmd_protocol::account::{AccountLog, AccountRecordBody, HomeServerRecord};
 use refmd_protocol::federation::{
     AcceptInvite, AuthorizationEntryContentV2, AuthorizationEntryV2, AuthorizationRefV2,
-    FederatedInvite, FederatedInviteContent, InviteAcceptanceContent, OperationV2, SignerV2,
-    federated_invite_hash, is_valid_server_name,
+    FederatedInvite, FederatedInviteContent, InviteAcceptanceContent, InvitePreviewContext,
+    OperationV2, SignerV2, federated_invite_hash, is_valid_server_name, open_invite_preview,
+    seal_invite_preview, sign_federated_invite, sign_invite_acceptance,
 };
 use refmd_protocol::suite::{KemSuite, SignatureSuite, kem, signature};
 use refmd_protocol::sync::{AnyObject, Submission};
-use refmd_protocol::wire::label::{hpke as hpke_label, signature as sig_label};
-use refmd_protocol::wire::ops::{open, seal, signed};
+use refmd_protocol::wire::label::signature as sig_label;
+use refmd_protocol::wire::ops::signed;
 use refmd_protocol::wire::{Hash, Id, Timestamp};
 
 use crate::account::device_keys;
 use crate::secrets::{self, name};
 use crate::{Engine, Error, Scope};
-
-struct InvitePreviewContext {
-    workspace: Id,
-    invite_id: Id,
-    invitee_account: Id,
-    encryption_generation: u32,
-}
-
-impl refmd_protocol::wire::Encode for InvitePreviewContext {
-    fn encode(&self, w: &mut refmd_protocol::wire::Writer) {
-        self.workspace.encode(w);
-        self.invite_id.encode(w);
-        self.invitee_account.encode(w);
-        w.u32(self.encryption_generation);
-    }
-}
 
 impl Engine {
     /// Signs and queues an `AccountRecordBody::HomeServer` record using this
@@ -170,9 +155,7 @@ impl Engine {
             let enc = invitee_log
                 .usable_encryption_key()
                 .ok_or(Error::Refused("invitee has no usable encryption key"))?;
-            let ct = seal(
-                &enc.key.0,
-                hpke_label::INVITE_PREVIEW,
+            let ct = seal_invite_preview(
                 &InvitePreviewContext {
                     workspace,
                     invite_id,
@@ -180,6 +163,7 @@ impl Engine {
                     encryption_generation: enc.generation,
                 },
                 preview_bytes,
+                &enc.key,
             )?;
             Some(ct)
         };
@@ -201,7 +185,7 @@ impl Engine {
             },
             preview: sealed_preview,
         };
-        Ok(signed(&keys.signing, sig_label::FEDERATED_INVITE, content)?)
+        Ok(sign_federated_invite(content, &keys.signing)?)
     }
 
     /// Creates a Stage-2 `AuthorizationEntryV2::AcceptInvite` signed by this
@@ -231,9 +215,7 @@ impl Engine {
         let cert_hash =
             secrets::get_fixed::<48>(self.store().connection(), name::DEVICE_CERTIFICATE)?
                 .ok_or(Error::NoAccount)?;
-        let acceptance = signed(
-            &keys.signing,
-            sig_label::INVITE_ACCEPTANCE,
+        let acceptance = sign_invite_acceptance(
             InviteAcceptanceContent {
                 invite_hash: federated_invite_hash(invite),
                 workspace: invite.tbs.workspace,
@@ -242,6 +224,7 @@ impl Engine {
                 invitee_account_sequence: log.sequence(),
                 created,
             },
+            &keys.signing,
         )?;
         let entry_content = AuthorizationEntryContentV2 {
             workspace: invite.tbs.workspace,
@@ -276,9 +259,7 @@ impl Engine {
         let seed = secrets::get(connection, name::ENCRYPTION_SEED).ok()??;
         let decaps =
             kem::DecapsulationKey::from_seed(KemSuite::MlKem1024HkdfSha384Aes256Gcm, &seed).ok()?;
-        let plaintext = open(
-            &decaps,
-            hpke_label::INVITE_PREVIEW,
+        let plaintext = open_invite_preview(
             &InvitePreviewContext {
                 workspace: invite.tbs.workspace,
                 invite_id: invite.tbs.invite_id,
@@ -286,6 +267,7 @@ impl Engine {
                 encryption_generation: generation,
             },
             preview,
+            &decaps,
         )
         .ok()?;
         String::from_utf8(plaintext.to_vec())

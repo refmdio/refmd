@@ -400,6 +400,7 @@ impl Engine {
         if !view.is_v2() {
             return Ok(None);
         }
+        let mut best: Option<KeyPair> = None;
         for &key_id in &view.current_state().active_workspace_keys {
             let is_legacy = view
                 .current_state()
@@ -410,10 +411,21 @@ impl Engine {
             if can_use_workspace_key_v2(is_poisoned, is_legacy)
                 && let Some(key) = self.load_workspace_key(workspace, key_id)?
             {
-                return Ok(Some((key_id, key)));
+                best = Some(match best {
+                    None => (key_id, key),
+                    Some((cur_id, cur_key)) => {
+                        if refmd_protocol::policy::select_dominant_key_id(&cur_id, &key_id)
+                            == key_id
+                        {
+                            (key_id, key)
+                        } else {
+                            (cur_id, cur_key)
+                        }
+                    }
+                });
             }
         }
-        Ok(None)
+        Ok(best)
     }
 
     /// High-availability key distribution for v2 workspaces: if any active

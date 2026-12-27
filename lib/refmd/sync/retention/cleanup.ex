@@ -116,10 +116,7 @@ defmodule Refmd.Sync.Retention.Cleanup do
   # stored (docs/sync.md, section 3.2).
   # Literal list `in [3, 4, 5, 30, 45]` matches `objects_ephemeral_stored_at_index`
   # partial predicate in both custom and cached generic PostgreSQL plans.
-  if Enum.sort([
-       ObjectType.notification(),
-       ObjectType.notification_v2() | ObjectType.enrollment_messages()
-     ]) != [3, 4, 5, 30, 45] do
+  if Enum.sort(ObjectType.ephemeral_message_types()) != [3, 4, 5, 30, 45] do
     raise "ephemeral message types drifted from objects_ephemeral_stored_at_index predicate"
   end
 

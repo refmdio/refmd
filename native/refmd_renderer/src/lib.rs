@@ -31,6 +31,10 @@ fn load_fonts_from_dir(db: &mut usvg::fontdb::Database, dir: &Path) {
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
+            // Skip `fonts/web/` (client-only 600-glyph subset chunks).
+            if path.file_name().and_then(|n| n.to_str()) == Some("web") {
+                continue;
+            }
             load_fonts_from_dir(db, &path);
         } else if let Some(ext) = path.extension().and_then(|e| e.to_str())
             && (ext.eq_ignore_ascii_case("ttf") || ext.eq_ignore_ascii_case("otf"))
