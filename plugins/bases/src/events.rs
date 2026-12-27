@@ -171,12 +171,11 @@ fn dispatch_event(
             let layout = target.strip_prefix("add-view-").unwrap_or("table");
             let base_name = crate::locale::t(lang, layout);
             let name = format!("{base_name} {}", state.config.views.len() + 1);
-            state.config.views.push(BaseView {
+            state.push_view(BaseView {
                 name,
                 layout: layout.to_owned(),
                 ..BaseView::default()
             });
-            state.config.active_view = state.config.views.len() - 1;
             state.ui.confirm_delete_view = false;
             state.ui.renaming_view = false;
             persist = true;
@@ -186,8 +185,7 @@ fn dispatch_event(
             let suffix = crate::locale::t(lang, "copy_suffix");
             cloned.name = format!("{} ({suffix})", cloned.name);
             let insert_at = (state.config.active_view + 1).min(state.config.views.len());
-            state.config.views.insert(insert_at, cloned);
-            state.config.active_view = insert_at;
+            state.insert_view(insert_at, cloned);
             state.ui.confirm_delete_view = false;
             state.ui.renaming_view = false;
             persist = true;
@@ -219,8 +217,7 @@ fn dispatch_event(
         }
         ("confirm-delete-view", "click") if state.editable && state.config.views.len() > 1 => {
             let idx = state.config.active_view;
-            state.config.views.remove(idx);
-            state.config.active_view = idx.min(state.config.views.len() - 1);
+            state.remove_view(idx);
             state.ui.confirm_delete_view = false;
             persist = true;
         }

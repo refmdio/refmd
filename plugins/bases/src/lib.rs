@@ -5,6 +5,7 @@
 //! summaries, inline YAML frontmatter editing, Kanban lane drag-and-drop,
 //! and 1-click note creation.
 
+pub mod crdt;
 mod events;
 mod export;
 pub mod frontmatter;
@@ -17,6 +18,7 @@ use refmd_sdk::host::{self, CreateDocument, OpenTarget};
 use refmd_sdk::{Error, Plugin};
 use serde_json::Value;
 
+use crdt::{BasesCrdtSnapshot, apply_type_document_patch, deterministic_view_id, markdown_hash};
 use model::BaseConfig;
 use state::ViewState;
 
@@ -52,13 +54,18 @@ impl Plugin for BasesPlugin {
             "command.run" if params["command"] == "new-base" => {
                 if let Some(ws) = params["workspace"].as_str() {
                     let title = crate::locale::t(&self.language, "untitled_base");
+                    let cfg = BaseConfig::default();
+                    let md = cfg.to_document();
                     let created = host::document_create(&CreateDocument {
                         workspace: ws.to_owned(),
                         title,
                         kind: Some("base".into()),
                         parent: None,
-                        text: Some(BaseConfig::default().to_document()),
+                        text: Some(md.clone()),
                     })?;
+                    let ids = vec![deterministic_view_id(0, &cfg.views[0].name)];
+                    let snap = BasesCrdtSnapshot::from_config(&cfg, &ids, Some(markdown_hash(&md)));
+                    let _ = apply_type_document_patch(&created.document, &snap.diff_ops(None));
                     let _ = host::workspace_open(&OpenTarget {
                         document: Some(created.document),
                         place: Some("new_tab".into()),

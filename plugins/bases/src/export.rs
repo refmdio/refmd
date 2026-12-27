@@ -1,18 +1,26 @@
 //! CSV and JSON export helpers for Bases views.
 
 use base64ct::{Base64, Encoding as _};
+use refmd_sdk::host::{self, DataPlace};
 use serde_json::{Value, json};
 
-use crate::model::{BaseConfig, build_view_data};
+use crate::crdt::resolve_loaded_config;
+use crate::model::build_view_data;
 use crate::state::ViewState;
 
 pub(crate) fn handle_export(params: &Value, language: &str) -> Value {
     let processor = params["processor"].as_str().unwrap_or_default();
     let title = params["title"].as_str().unwrap_or("base").trim();
     let text = params["text"].as_str().unwrap_or_default();
+    let crdt = params["document"]
+        .as_str()
+        .filter(|d| !d.is_empty())
+        .and_then(|d| host::data_get::<Value>(&DataPlace::TypeDocument(d.to_owned())).ok())
+        .flatten();
+    let (config, _, _, _) = resolve_loaded_config(crdt.as_ref(), text);
     let mut state = ViewState {
         workspace: params["workspace"].as_str().map(str::to_owned),
-        config: BaseConfig::from_document(text),
+        config,
         ..ViewState::default()
     };
     if state.workspace.is_none()

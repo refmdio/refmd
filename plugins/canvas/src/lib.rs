@@ -4,6 +4,7 @@
 //! wheel events).
 
 pub mod board;
+pub mod crdt;
 mod handlers;
 mod render;
 mod state;
@@ -11,11 +12,12 @@ mod state;
 use std::collections::HashMap;
 
 use base64ct::{Base64, Encoding as _};
-use refmd_sdk::host::{self, CreateDocument, OpenTarget};
+use refmd_sdk::host::{self, CreateDocument, DataPlace, OpenTarget};
 use refmd_sdk::{Error, Plugin};
 use serde_json::{Value, json};
 
 use board::CanvasDoc;
+use crdt::{CanvasCrdtSnapshot, apply_type_document_patch, markdown_hash, resolve_loaded_board};
 use render::export_canvas_svg;
 use state::ViewState;
 
@@ -51,13 +53,17 @@ impl Plugin for CanvasPlugin {
             "command.run" if params["command"] == "new-canvas" => {
                 if let Some(ws) = params["workspace"].as_str() {
                     let title = crate::locale::t(&self.language, "untitled_canvas");
+                    let board = CanvasDoc::default();
+                    let md = board.to_document();
                     let created = host::document_create(&CreateDocument {
                         workspace: ws.to_owned(),
                         title,
                         kind: Some("canvas".into()),
                         parent: None,
-                        text: Some(CanvasDoc::default().to_document()),
+                        text: Some(md.clone()),
                     })?;
+                    let snap = CanvasCrdtSnapshot::from_board(&board, Some(markdown_hash(&md)));
+                    let _ = apply_type_document_patch(&created.document, &snap.diff_ops(None));
                     let _ = host::workspace_open(&OpenTarget {
                         document: Some(created.document),
                         place: Some("new_tab".into()),
@@ -98,7 +104,14 @@ impl Plugin for CanvasPlugin {
             "process.export" => {
                 let title = params["title"].as_str().unwrap_or("canvas").trim();
                 let text = params["text"].as_str().unwrap_or_default();
-                let doc = CanvasDoc::from_document(text);
+                let crdt = params["document"]
+                    .as_str()
+                    .filter(|d| !d.is_empty())
+                    .and_then(|d| {
+                        host::data_get::<Value>(&DataPlace::TypeDocument(d.to_owned())).ok()
+                    })
+                    .flatten();
+                let (doc, _, _) = resolve_loaded_board(crdt.as_ref(), text);
                 let svg = export_canvas_svg(&doc);
                 let safe: String = if title.is_empty() {
                     "canvas".to_owned()

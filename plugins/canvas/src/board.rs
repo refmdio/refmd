@@ -28,12 +28,11 @@ impl CanvasDoc {
         doc
     }
 
-    /// Serializes board state, stripping transient `preview` text from `file`
-    /// nodes so foreign document bodies are never duplicated into the canvas
-    /// file on disk.
-    pub fn to_document(&self) -> String {
-        let nodes: Vec<Value> = self
-            .nodes
+    /// Returns a persistable clone of `self.nodes` with transient `preview`
+    /// fields stripped from `file` nodes so foreign document bodies are never
+    /// duplicated into the canvas document.
+    pub fn persisted_nodes(&self) -> Vec<Value> {
+        self.nodes
             .iter()
             .map(|n| {
                 if n["type"].as_str() == Some("file")
@@ -44,10 +43,16 @@ impl CanvasDoc {
                 }
                 n.clone()
             })
-            .collect();
+            .collect()
+    }
+
+    /// Serializes board state, stripping transient `preview` text from `file`
+    /// nodes so foreign document bodies are never duplicated into the canvas
+    /// file on disk.
+    pub fn to_document(&self) -> String {
         let doc = Self {
             version: 2,
-            nodes,
+            nodes: self.persisted_nodes(),
             edges: self.edges.clone(),
             shapes: self.shapes.clone(),
         };
@@ -112,9 +117,13 @@ impl CanvasDoc {
     }
 
     fn next_id(&self, prefix: &str) -> String {
+        use std::collections::hash_map::RandomState;
+        use std::hash::{BuildHasher, Hasher};
+
         let mut n = self.nodes.len() + self.edges.len() + self.shapes.len() + 1;
         loop {
-            let candidate = format!("{prefix}-{n}");
+            let rand_tag = RandomState::new().build_hasher().finish() as u32;
+            let candidate = format!("{prefix}-{n}-{rand_tag:08x}");
             let used = self
                 .nodes
                 .iter()

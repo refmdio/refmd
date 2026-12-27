@@ -1,9 +1,12 @@
 //! Canvas viewport, tool, selection, undo/redo, and host document state.
 
-use refmd_sdk::host::{self, DocumentQuery};
+use refmd_sdk::host::{self, DataPlace, DocumentQuery};
 use serde_json::Value;
 
 use crate::board::CanvasDoc;
+use crate::crdt::{
+    CanvasCrdtSnapshot, apply_type_document_patch, markdown_hash, resolve_loaded_board,
+};
 
 pub(crate) const MAX_UNDO: usize = 50;
 pub(crate) const MIN_ZOOM: f64 = 0.25;
@@ -69,6 +72,7 @@ pub(crate) struct ViewState {
     pub(crate) workspace: Option<String>,
     pub(crate) editable: bool,
     pub(crate) board: CanvasDoc,
+    pub(crate) crdt_baseline: Option<CanvasCrdtSnapshot>,
     pub(crate) undo: Vec<CanvasDoc>,
     pub(crate) redo: Vec<CanvasDoc>,
     pub(crate) pan: (f64, f64),
@@ -98,6 +102,7 @@ impl Default for ViewState {
             workspace: None,
             editable: false,
             board: CanvasDoc::default(),
+            crdt_baseline: None,
             undo: Vec::new(),
             redo: Vec::new(),
             pan: (60.0, 60.0),
@@ -198,14 +203,29 @@ impl ViewState {
             if !got.workspace.is_empty() {
                 self.workspace = Some(got.workspace);
             }
-            self.board = CanvasDoc::from_document(&got.text);
+            let crdt = host::data_get::<Value>(&DataPlace::TypeDocument(document.to_owned()))
+                .ok()
+                .flatten();
+            let (board, baseline, needs_heal) = resolve_loaded_board(crdt.as_ref(), &got.text);
+            self.board = board;
+            self.crdt_baseline = baseline;
+            if needs_heal && self.editable {
+                self.save();
+            }
         }
         self.refresh_file_previews();
     }
 
-    pub(crate) fn save(&self) {
+    pub(crate) fn save(&mut self) {
         if self.editable && !self.document.is_empty() {
-            let _ = refmd_sdk::save_document_if_changed(&self.document, &self.board.to_document());
+            let markdown = self.board.to_document();
+            let next_snap =
+                CanvasCrdtSnapshot::from_board(&self.board, Some(markdown_hash(&markdown)));
+            let ops = next_snap.diff_ops(self.crdt_baseline.as_ref());
+            if apply_type_document_patch(&self.document, &ops) {
+                self.crdt_baseline = Some(next_snap);
+            }
+            let _ = refmd_sdk::save_document_if_changed(&self.document, &markdown);
         }
     }
 

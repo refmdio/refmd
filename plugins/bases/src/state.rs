@@ -1,11 +1,15 @@
 //! Per-view runtime state and host workspace/document operations for Bases.
 
-use refmd_sdk::host::{self, CreateDocument, DocumentQuery, EditDocument, OpenTarget};
+use refmd_sdk::host::{self, CreateDocument, DataPlace, DocumentQuery, EditDocument, OpenTarget};
 use serde_json::{Value, json};
 
+use crate::crdt::{
+    BasesCrdtSnapshot, apply_type_document_patch, markdown_hash, new_view_id, resolve_loaded_config,
+};
 use crate::frontmatter;
 use crate::model::{
-    BaseConfig, ComputedIndex, DocRow, FilterOp, UiState, build_view_data, is_builtin_property,
+    BaseConfig, BaseView, ComputedIndex, DocRow, FilterOp, UiState, build_view_data,
+    is_builtin_property,
 };
 
 #[derive(Default)]
@@ -14,6 +18,8 @@ pub(crate) struct ViewState {
     pub workspace: Option<String>,
     pub editable: bool,
     pub config: BaseConfig,
+    pub view_ids: Vec<String>,
+    pub crdt_baseline: Option<BasesCrdtSnapshot>,
     pub rows: Vec<DocRow>,
     pub needs_grant: bool,
     pub ui: UiState,
@@ -27,14 +33,68 @@ impl ViewState {
             if !got.workspace.is_empty() {
                 self.workspace = Some(got.workspace);
             }
-            self.config = BaseConfig::from_document(&got.text);
+            let crdt = host::data_get::<Value>(&DataPlace::TypeDocument(document.to_owned()))
+                .ok()
+                .flatten();
+            let (cfg, ids, baseline, needs_heal) = resolve_loaded_config(crdt.as_ref(), &got.text);
+            self.config = cfg;
+            self.view_ids = ids;
+            self.crdt_baseline = baseline;
+            if needs_heal && self.editable {
+                self.save_config();
+            }
         }
     }
 
-    pub(crate) fn save_config(&self) {
+    pub(crate) fn save_config(&mut self) {
         if self.editable && !self.document.is_empty() {
-            let _ = refmd_sdk::save_document_if_changed(&self.document, &self.config.to_document());
+            let markdown = self.config.to_document();
+            let next_snap = BasesCrdtSnapshot::from_config(
+                &self.config,
+                &self.view_ids,
+                Some(markdown_hash(&markdown)),
+            );
+            let ops = next_snap.diff_ops(self.crdt_baseline.as_ref());
+            if apply_type_document_patch(&self.document, &ops) {
+                self.view_ids = next_snap.view_order.clone();
+                self.crdt_baseline = Some(next_snap);
+            }
+            let _ = refmd_sdk::save_document_if_changed(&self.document, &markdown);
         }
+    }
+
+    pub(crate) fn push_view(&mut self, view: BaseView) {
+        while self.view_ids.len() < self.config.views.len() {
+            let idx = self.view_ids.len();
+            self.view_ids.push(new_view_id(idx));
+        }
+        let id = new_view_id(self.config.views.len());
+        self.config.views.push(view);
+        self.view_ids.push(id);
+        self.config.active_view = self.config.views.len() - 1;
+    }
+
+    pub(crate) fn insert_view(&mut self, index: usize, view: BaseView) {
+        while self.view_ids.len() < self.config.views.len() {
+            let idx = self.view_ids.len();
+            self.view_ids.push(new_view_id(idx));
+        }
+        let insert_at = index.min(self.config.views.len());
+        let id = new_view_id(self.config.views.len());
+        self.config.views.insert(insert_at, view);
+        self.view_ids.insert(insert_at, id);
+        self.config.active_view = insert_at;
+    }
+
+    pub(crate) fn remove_view(&mut self, index: usize) {
+        if self.config.views.len() <= 1 || index >= self.config.views.len() {
+            return;
+        }
+        self.config.views.remove(index);
+        if index < self.view_ids.len() {
+            self.view_ids.remove(index);
+        }
+        self.config.active_view = index.min(self.config.views.len() - 1);
     }
 
     pub(crate) fn query_workspace(&mut self, language: &str) {

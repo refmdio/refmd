@@ -499,6 +499,14 @@ pub fn data_set<T: Serialize>(place: &DataPlace, value: &T) -> Result<(), Error>
     Ok(())
 }
 
+pub fn data_patch(place: &DataPlace, ops: &[Value]) -> Result<(), Error> {
+    if ops.is_empty() {
+        return Ok(());
+    }
+    let _: Value = call("data.patch", &json!({ "place": place, "ops": ops }))?;
+    Ok(())
+}
+
 pub fn credential_get(name: &str) -> Result<Option<String>, Error> {
     call("credentials.get", &json!({ "name": name }))
 }
