@@ -8,6 +8,7 @@ pub(crate) mod counters;
 mod documents;
 mod ingest;
 pub mod outbox;
+pub(crate) mod pending;
 pub(crate) mod starter;
 pub(crate) mod sync_driver;
 

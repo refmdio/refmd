@@ -13,6 +13,7 @@ pub mod client;
 pub mod dpop;
 pub mod guest;
 pub mod http;
+pub mod presence;
 pub mod profile;
 mod sync;
 

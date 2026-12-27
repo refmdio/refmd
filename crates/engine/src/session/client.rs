@@ -14,15 +14,15 @@ use phoenix_channel_runtime_native::{
     NativeSocket, NativeSocketStatusChanges, NativeTransportOptions,
 };
 use refmd_protocol::sync::ObjectBatch;
-use refmd_protocol::wire::{Id, decode};
+use refmd_protocol::wire::Id;
 use serde_json::json;
 use tokio::sync::{mpsc, watch};
 
 pub use crate::channel_wire::{ClientError, ScopeEvent, Sent, topic, workspace_list};
 use crate::channel_wire::{
-    binary, dismiss_invitation_on, fetch_resource_on, flush_channel, json_payload,
-    parse_devices_online, parse_federated_invite_received, parse_invitation_accepted,
-    parse_invitations_waiting, parse_trash_state, request_account_records_on, resource_request_on,
+    SCOPE_PUSH_EVENTS, binary, decode_scope_push, dismiss_invitation_on, fetch_resource_on,
+    flush_channel, handle_join_rejection, json_payload, request_account_records_on,
+    resource_request_on, scope_join_payload,
 };
 use crate::{Changes, Engine, Error, Scope};
 
@@ -118,20 +118,7 @@ impl Client {
                     )
                 })
                 .unwrap_or((0, false, false));
-            // The account channel counts the full devices connected, for a
-            // device waiting to be added (sync, section 11.2); an account
-            // that replaces the user's previous one says so until the user is
-            // bound to it (section 11.1).
-            let payload = match scope {
-                Scope::Account(_) if reset => {
-                    json!({ "after": cursor, "full": full, "reset": true })
-                }
-                Scope::Account(_) => json!({ "after": cursor, "full": full }),
-                Scope::Workspace(_) => json!({
-                    "after": cursor,
-                    "capabilities": crate::channel_wire::CLIENT_CAPABILITIES,
-                }),
-            };
+            let payload = scope_join_payload(scope, cursor, full, reset);
             async move { Ok(payload) }.boxed()
         });
         let channel = self
@@ -139,37 +126,28 @@ impl Client {
             .channel_with_loader(topic(scope), loader)
             .await?;
         let mut objects = channel.subscribe("objects");
-        let mut workspaces = channel.subscribe("workspaces");
-        let mut records = channel.subscribe("account_records");
-        let mut removed = channel.subscribe("removed");
-        let mut invitations = channel.subscribe("invitation_accepted");
-        let mut expired = channel.subscribe("enrollment_expired");
-        let mut online = channel.subscribe("devices_online");
-        let mut waiting = channel.subscribe("invitations_waiting");
-        let mut federated_invites = channel.subscribe("federated_invite_received");
-        let mut trash = channel.subscribe("trash_state");
+        let push_subs: Vec<(&'static str, _)> = SCOPE_PUSH_EVENTS
+            .into_iter()
+            .map(|name| (name, channel.subscribe(name)))
+            .collect();
         let reply = match channel.join().await {
             Ok(reply) => reply,
             Err(error) => {
-                // A former member's device is told of its removal, and
-                // deletes the workspace once it verified it (sync, 4.1).
-                if let (
-                    Scope::Workspace(workspace),
-                    phoenix_channel_runtime_native::NativeRuntimeError::Client(
-                        phoenix_channel_client::ClientError::JoinRejected { response, .. },
-                    ),
-                ) = (scope, &error)
-                    && let Some(refusal) = json_payload(response)
+                if let phoenix_channel_runtime_native::NativeRuntimeError::Client(
+                    phoenix_channel_client::ClientError::JoinRejected { response, .. },
+                ) = &error
                 {
-                    if refusal["reason"].as_str() == Some("upgrade_required") {
-                        return Err(ClientError::UpgradeRequired);
+                    let (event, err) = handle_join_rejection(scope, response, |ws, refusal| {
+                        self.engine
+                            .lock()
+                            .ok()?
+                            .take_in_refusal(ws, refusal, now_ms())
+                            .ok()
+                    });
+                    if let Some(ev) = event {
+                        let _ = events.send((scope, ev));
                     }
-                    if let Ok(mut engine) = self.engine.lock()
-                        && let Ok(changes) = engine.take_in_refusal(workspace, &refusal, now_ms())
-                        && !changes.is_empty()
-                    {
-                        let _ = events.send((scope, ScopeEvent::Ingested(changes)));
-                    }
+                    return Err(err);
                 }
                 return Err(ClientError::Forbidden);
             }
@@ -231,94 +209,21 @@ impl Client {
                 }
             }
         });
-        let sender = events.clone();
-        tokio::spawn(async move {
-            while let Ok(event) = workspaces.next().await {
-                if let SubscriptionEvent::Message(payload) = event
-                    && let Some(list) = json_payload(&payload).map(|value| workspace_list(&value))
-                {
-                    let _ = sender.send((scope, ScopeEvent::Workspaces(list)));
+        for (event_name, mut sub) in push_subs {
+            let engine = self.engine.clone();
+            let sender = events.clone();
+            tokio::spawn(async move {
+                while let Ok(event) = sub.next().await {
+                    if let SubscriptionEvent::Message(payload) = event
+                        && let Some(ev) = decode_scope_push(event_name, &payload, |batch| {
+                            add_records(&engine, batch)
+                        })
+                    {
+                        let _ = sender.send((scope, ev));
+                    }
                 }
-            }
-        });
-        let engine = self.engine.clone();
-        let sender = events.clone();
-        tokio::spawn(async move {
-            while let Ok(event) = records.next().await {
-                if let SubscriptionEvent::Message(payload) = event
-                    && let Some(batch) =
-                        binary(&payload).and_then(|bytes| decode::<ObjectBatch>(bytes).ok())
-                    && let Ok(changes) = add_records(&engine, &batch)
-                {
-                    let _ = sender.send((scope, ScopeEvent::AccountRecords(changes)));
-                }
-            }
-        });
-        let sender = events.clone();
-        tokio::spawn(async move {
-            while let Ok(event) = trash.next().await {
-                if let SubscriptionEvent::Message(payload) = event
-                    && let Some(marks) = parse_trash_state(&payload)
-                {
-                    let _ = sender.send((scope, ScopeEvent::TrashState(marks)));
-                }
-            }
-        });
-        let sender = events.clone();
-        tokio::spawn(async move {
-            while let Ok(event) = expired.next().await {
-                if let SubscriptionEvent::Message(_) = event {
-                    let _ = sender.send((scope, ScopeEvent::EnrollmentExpired));
-                }
-            }
-        });
-        let sender = events.clone();
-        tokio::spawn(async move {
-            while let Ok(event) = online.next().await {
-                if let SubscriptionEvent::Message(payload) = event
-                    && let Some(full) = parse_devices_online(&payload)
-                {
-                    let _ = sender.send((scope, ScopeEvent::DevicesOnline(full)));
-                }
-            }
-        });
-        let sender = events.clone();
-        tokio::spawn(async move {
-            while let Ok(event) = invitations.next().await {
-                if let SubscriptionEvent::Message(payload) = event
-                    && let Some(accepted) = parse_invitation_accepted(&payload)
-                {
-                    let _ = sender.send((scope, accepted));
-                }
-            }
-        });
-        let sender = events.clone();
-        tokio::spawn(async move {
-            while let Ok(event) = waiting.next().await {
-                if let SubscriptionEvent::Message(payload) = event
-                    && let Some(count) = parse_invitations_waiting(&payload)
-                {
-                    let _ = sender.send((scope, ScopeEvent::InvitationsWaiting(count)));
-                }
-            }
-        });
-        let sender = events.clone();
-        tokio::spawn(async move {
-            while let Ok(event) = federated_invites.next().await {
-                if let SubscriptionEvent::Message(payload) = event
-                    && let Some(workspace) = parse_federated_invite_received(&payload)
-                {
-                    let _ = sender.send((scope, ScopeEvent::FederatedInviteReceived(workspace)));
-                }
-            }
-        });
-        tokio::spawn(async move {
-            while let Ok(event) = removed.next().await {
-                if matches!(event, SubscriptionEvent::Message(_)) {
-                    let _ = events.send((scope, ScopeEvent::Closed));
-                }
-            }
-        });
+            });
+        }
         Ok(JoinedScope {
             scope,
             channel,

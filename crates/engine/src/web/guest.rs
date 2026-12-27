@@ -24,15 +24,12 @@ use super::http;
 use super::messages::{Status, encode_id};
 use super::presence::WebPresence;
 use super::session::SessionEvent;
-use crate::channel_wire::{RETRY_DELAYS, binary};
+use crate::channel_wire::{RETRY_DELAYS, RETRYABLE, binary};
 use crate::guest::GuestEngine;
 use crate::{Changes, Error, Scope, outbox};
 
 /// The guest engine shared by the worker's tasks.
 pub type SharedGuest = Rc<RefCell<GuestEngine>>;
-
-/// Rejection reasons after which the same submission may be accepted later.
-const RETRYABLE: [&str; 3] = ["pending", "quota", "rate_limited"];
 
 /// The open session of a guest.
 pub struct GuestSession {

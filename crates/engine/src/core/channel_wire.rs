@@ -283,6 +283,86 @@ pub fn parse_federated_invite_received(payload: &Payload) -> Option<Id> {
         .and_then(decode_id)
 }
 
+/// Secondary server-pushed event names subscribed on every scope channel join
+/// alongside `"objects"`, shared identically by Native and Web clients.
+pub const SCOPE_PUSH_EVENTS: [&str; 9] = [
+    "workspaces",
+    "account_records",
+    "trash_state",
+    "enrollment_expired",
+    "devices_online",
+    "invitation_accepted",
+    "invitations_waiting",
+    "federated_invite_received",
+    "removed",
+];
+
+/// Builds the JSON join payload for an account or workspace scope channel.
+///
+/// The account channel counts full devices connected for enrollment waiting
+/// (`docs/sync.md`, section 11.2), and marks replaced accounts with `"reset"`
+/// until bound on the server (section 11.1).
+pub fn scope_join_payload(scope: Scope, cursor: u64, full: bool, reset: bool) -> serde_json::Value {
+    match scope {
+        Scope::Account(_) if reset => json!({ "after": cursor, "full": full, "reset": true }),
+        Scope::Account(_) => json!({ "after": cursor, "full": full }),
+        Scope::Workspace(_) => json!({
+            "after": cursor,
+            "capabilities": CLIENT_CAPABILITIES,
+        }),
+    }
+}
+
+/// Classifies a rejected scope channel join response, handling `"upgrade_required"`
+/// and signed workspace removal refusals (`docs/sync.md`, section 4.1).
+pub fn handle_join_rejection(
+    scope: Scope,
+    response: &Payload,
+    on_refusal: impl FnOnce(Id, &serde_json::Value) -> Option<Changes>,
+) -> (Option<ScopeEvent>, ClientError) {
+    if let Scope::Workspace(workspace) = scope
+        && let Some(refusal) = json_payload(response)
+    {
+        if refusal["reason"].as_str() == Some("upgrade_required") {
+            return (None, ClientError::UpgradeRequired);
+        }
+        if let Some(changes) = on_refusal(workspace, &refusal)
+            && !changes.is_empty()
+        {
+            return (Some(ScopeEvent::Ingested(changes)), ClientError::Forbidden);
+        }
+    }
+    (None, ClientError::Forbidden)
+}
+
+/// Decodes one secondary server-pushed scope channel event (`SCOPE_PUSH_EVENTS`)
+/// into a [`ScopeEvent`].
+pub fn decode_scope_push(
+    event_name: &str,
+    payload: &Payload,
+    on_records: impl FnOnce(&ObjectBatch) -> Result<Changes, Error>,
+) -> Option<ScopeEvent> {
+    match event_name {
+        "workspaces" => json_payload(payload).map(|v| ScopeEvent::Workspaces(workspace_list(&v))),
+        "account_records" => {
+            let batch = binary(payload).and_then(|bytes| decode::<ObjectBatch>(bytes).ok())?;
+            on_records(&batch).ok().map(ScopeEvent::AccountRecords)
+        }
+        "trash_state" => parse_trash_state(payload).map(ScopeEvent::TrashState),
+        "enrollment_expired" => Some(ScopeEvent::EnrollmentExpired),
+        "devices_online" => parse_devices_online(payload).map(ScopeEvent::DevicesOnline),
+        "invitation_accepted" => parse_invitation_accepted(payload),
+        "invitations_waiting" => {
+            parse_invitations_waiting(payload).map(ScopeEvent::InvitationsWaiting)
+        }
+        "federated_invite_received" => {
+            parse_federated_invite_received(payload).map(ScopeEvent::FederatedInviteReceived)
+        }
+        "removed" => Some(ScopeEvent::Closed),
+        _ => None,
+    }
+}
+
 /// Parsed server capabilities and limits from `GET /api/server`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ServerInfo {

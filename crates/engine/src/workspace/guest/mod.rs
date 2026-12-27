@@ -586,9 +586,10 @@ impl GuestEngine {
                 }
             }
         }
-        Ok(crate::queries::missing_accounts_from(objects, |account| {
-            self.accounts.contains_key(account)
-        }))
+        Ok(crate::engine::pending::missing_accounts_from(
+            objects,
+            |account| self.accounts.contains_key(account),
+        ))
     }
 
     /// The principals' accounts, with the number of records held of each.

@@ -14,16 +14,14 @@ use phoenix_channel_client::{
 };
 use phoenix_channel_runtime_web::{WebConnector, WebTimer};
 use refmd_protocol::sync::ObjectBatch;
-use refmd_protocol::wire::{Id, decode};
-use serde_json::json;
+use refmd_protocol::wire::Id;
 use wasm_bindgen_futures::spawn_local;
 
 pub use crate::channel_wire::{ClientError, ScopeEvent, Sent, topic};
 use crate::channel_wire::{
-    binary, dismiss_invitation_on, fetch_resource_on, flush_channel, json_payload,
-    parse_devices_online, parse_federated_invite_received, parse_invitation_accepted,
-    parse_invitations_waiting, parse_trash_state, request_account_records_on, resource_request_on,
-    workspace_list,
+    SCOPE_PUSH_EVENTS, binary, decode_scope_push, dismiss_invitation_on, fetch_resource_on,
+    flush_channel, handle_join_rejection, json_payload, request_account_records_on,
+    resource_request_on, scope_join_payload, workspace_list,
 };
 use crate::{Changes, Engine, Error, Scope};
 
@@ -124,61 +122,34 @@ impl Client {
         let engine = self.engine.clone();
         let loader: phoenix_channel_client::JoinPayloadLoader = Rc::new(move |_| {
             let engine = engine.borrow();
-            let cursor = engine.cursor(scope).unwrap_or(0);
-            // The account channel counts the full devices connected, for a
-            // device waiting to be added (sync, section 11.2).
-            // An account that replaces the user's previous one says so until
-            // the user is bound to it (section 11.1).
-            let payload = match scope {
-                Scope::Account(_) if engine.account_reset() => json!({
-                    "after": cursor,
-                    "full": engine.is_full_device().unwrap_or(false),
-                    "reset": true,
-                }),
-                Scope::Account(_) => json!({
-                    "after": cursor,
-                    "full": engine.is_full_device().unwrap_or(false),
-                }),
-                Scope::Workspace(_) => json!({
-                    "after": cursor,
-                    "capabilities": crate::channel_wire::CLIENT_CAPABILITIES,
-                }),
-            };
+            let payload = scope_join_payload(
+                scope,
+                engine.cursor(scope).unwrap_or(0),
+                engine.is_full_device().unwrap_or(false),
+                engine.account_reset(),
+            );
             Box::pin(async move { Ok(payload) })
         });
         let channel = self.socket.channel(topic(scope), loader)?;
         let mut objects = channel.subscribe("objects")?;
-        let mut workspaces = channel.subscribe("workspaces")?;
-        let mut records = channel.subscribe("account_records")?;
-        let mut removed = channel.subscribe("removed")?;
-        let mut invitations = channel.subscribe("invitation_accepted")?;
-        let mut expired = channel.subscribe("enrollment_expired")?;
-        let mut online = channel.subscribe("devices_online")?;
-        let mut waiting = channel.subscribe("invitations_waiting")?;
-        let mut federated_invites = channel.subscribe("federated_invite_received")?;
-        let mut trash = channel.subscribe("trash_state")?;
+        let mut push_subs = Vec::with_capacity(SCOPE_PUSH_EVENTS.len());
+        for name in SCOPE_PUSH_EVENTS {
+            push_subs.push((name, channel.subscribe(name)?));
+        }
         let reply = match channel.join().await {
             Ok(reply) => reply,
             Err(error) => {
-                // A former member's browser is told of its removal, and
-                // deletes the workspace once it verified it (sync, 4.1).
-                if let (
-                    Scope::Workspace(workspace),
-                    phoenix_channel_client::ClientError::JoinRejected { response, .. },
-                ) = (scope, &error)
-                    && let Some(refusal) = json_payload(response)
-                {
-                    if refusal["reason"].as_str() == Some("upgrade_required") {
-                        return Err(ClientError::UpgradeRequired);
+                if let phoenix_channel_client::ClientError::JoinRejected { response, .. } = &error {
+                    let (event, err) = handle_join_rejection(scope, response, |ws, refusal| {
+                        self.engine
+                            .borrow_mut()
+                            .take_in_refusal(ws, refusal, js_sys::Date::now() as u64)
+                            .ok()
+                    });
+                    if let Some(ev) = event {
+                        let _ = events.unbounded_send((scope, ev));
                     }
-                    if let Ok(changes) = self.engine.borrow_mut().take_in_refusal(
-                        workspace,
-                        &refusal,
-                        js_sys::Date::now() as u64,
-                    ) && !changes.is_empty()
-                    {
-                        let _ = events.unbounded_send((scope, ScopeEvent::Ingested(changes)));
-                    }
+                    return Err(err);
                 }
                 return Err(ClientError::Forbidden);
             }
@@ -238,95 +209,21 @@ impl Client {
                 }
             }
         });
-        let sender = events.clone();
-        spawn_local(async move {
-            while let Some(event) = workspaces.next().await {
-                if let SubscriptionEvent::Message(payload) = event
-                    && let Some(list) = json_payload(&payload).map(|value| workspace_list(&value))
-                {
-                    let _ = sender.unbounded_send((scope, ScopeEvent::Workspaces(list)));
+        for (event_name, mut sub) in push_subs {
+            let engine = self.engine.clone();
+            let sender = events.clone();
+            spawn_local(async move {
+                while let Some(event) = sub.next().await {
+                    if let SubscriptionEvent::Message(payload) = event
+                        && let Some(ev) = decode_scope_push(event_name, &payload, |batch| {
+                            add_records(&engine, batch)
+                        })
+                    {
+                        let _ = sender.unbounded_send((scope, ev));
+                    }
                 }
-            }
-        });
-        let engine = self.engine.clone();
-        let sender = events.clone();
-        spawn_local(async move {
-            while let Some(event) = records.next().await {
-                if let SubscriptionEvent::Message(payload) = event
-                    && let Some(batch) =
-                        binary(&payload).and_then(|bytes| decode::<ObjectBatch>(bytes).ok())
-                    && let Ok(changes) = add_records(&engine, &batch)
-                {
-                    let _ = sender.unbounded_send((scope, ScopeEvent::AccountRecords(changes)));
-                }
-            }
-        });
-        let sender = events.clone();
-        spawn_local(async move {
-            while let Some(event) = trash.next().await {
-                if let SubscriptionEvent::Message(payload) = event
-                    && let Some(marks) = parse_trash_state(&payload)
-                {
-                    let _ = sender.unbounded_send((scope, ScopeEvent::TrashState(marks)));
-                }
-            }
-        });
-        let sender = events.clone();
-        spawn_local(async move {
-            while let Some(event) = expired.next().await {
-                if let SubscriptionEvent::Message(_) = event {
-                    let _ = sender.unbounded_send((scope, ScopeEvent::EnrollmentExpired));
-                }
-            }
-        });
-        let sender = events.clone();
-        spawn_local(async move {
-            while let Some(event) = online.next().await {
-                if let SubscriptionEvent::Message(payload) = event
-                    && let Some(full) = parse_devices_online(&payload)
-                {
-                    let _ = sender.unbounded_send((scope, ScopeEvent::DevicesOnline(full)));
-                }
-            }
-        });
-        let sender = events.clone();
-        spawn_local(async move {
-            while let Some(event) = invitations.next().await {
-                if let SubscriptionEvent::Message(payload) = event
-                    && let Some(accepted) = parse_invitation_accepted(&payload)
-                {
-                    let _ = sender.unbounded_send((scope, accepted));
-                }
-            }
-        });
-        let sender = events.clone();
-        spawn_local(async move {
-            while let Some(event) = waiting.next().await {
-                if let SubscriptionEvent::Message(payload) = event
-                    && let Some(count) = parse_invitations_waiting(&payload)
-                {
-                    let _ = sender.unbounded_send((scope, ScopeEvent::InvitationsWaiting(count)));
-                }
-            }
-        });
-        let sender = events.clone();
-        spawn_local(async move {
-            while let Some(event) = federated_invites.next().await {
-                if let SubscriptionEvent::Message(payload) = event
-                    && let Some(workspace) = parse_federated_invite_received(&payload)
-                {
-                    let _ = sender
-                        .unbounded_send((scope, ScopeEvent::FederatedInviteReceived(workspace)));
-                }
-            }
-        });
-        spawn_local(async move {
-            while let Some(event) = removed.next().await {
-                if matches!(event, SubscriptionEvent::Message(_)) {
-                    let _ = events.unbounded_send((scope, ScopeEvent::Closed));
-                }
-            }
-        });
+            });
+        }
         Ok(JoinedScope {
             scope,
             channel,
