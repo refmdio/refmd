@@ -1,4 +1,8 @@
-import { normalizeAllowedOrigin, originToMatchPattern } from "./origins.js";
+import {
+  normalizeAllowedOrigin,
+  originToMatchPattern,
+  validatePluginTargetUrl,
+} from "./origins.js";
 
 const api = globalThis.browser ?? globalThis.chrome;
 
@@ -16,6 +20,7 @@ const FORBIDDEN_REQUEST_HEADERS = new Set([
 ]);
 const MAX_BODY_BYTES = 64 * 1024 * 1024;
 const FETCH_TIMEOUT_MS = 30_000;
+const MAX_REDIRECTS = 5;
 
 async function loadCustomOrigins() {
   const stored = await api.storage.local.get(STORAGE_KEY_ORIGINS);
@@ -168,25 +173,6 @@ function extractHeaders(headers) {
   return result;
 }
 
-function validateTargetUrl(rawUrl, senderOrigin) {
-  if (typeof rawUrl !== "string" || rawUrl.length === 0) {
-    throw { code: "invalid", message: "no url" };
-  }
-  let target;
-  try {
-    target = new URL(rawUrl);
-  } catch {
-    throw { code: "invalid", message: "not an HTTPS URL without user information" };
-  }
-  if (target.protocol !== "https:" || target.username || target.password) {
-    throw { code: "invalid", message: "not an HTTPS URL without user information" };
-  }
-  if (target.origin === senderOrigin) {
-    throw { code: "denied", message: "plugins cannot reach the client's server" };
-  }
-  return target;
-}
-
 async function handlePluginFetch(sender, request) {
   if (!sender || sender.id !== api.runtime.id || typeof sender.url !== "string") {
     throw { code: "denied", message: "unauthorized sender" };
@@ -212,20 +198,36 @@ async function handlePluginFetch(sender, request) {
     throw { code: "invalid", message: "missing fetch request" };
   }
 
-  const target = validateTargetUrl(request.url, senderOrigin);
-  const method =
+  const target = validatePluginTargetUrl(request.url, senderOrigin);
+  let method =
     typeof request.method === "string" ? request.method.toUpperCase() : "GET";
   if (!ALLOWED_METHODS.has(method)) {
     throw { code: "invalid", message: "unsupported method" };
   }
 
   const targetPattern = originToMatchPattern(target);
-  const hasPermission =
-    targetPattern !== null &&
-    (await api.permissions.contains({
-      origins: [targetPattern],
-    }));
+  if (targetPattern === null) {
+    // WebExtensions Manifest V3 match patterns do not support IPv6 literals
+    // such as `http://[::1]:<port>`; signal `unavailable` so the plugin worker
+    // falls back to direct browser CORS XHR.
+    throw {
+      code: "unavailable",
+      message: "WebExtensions match patterns do not support IPv6 literal origins",
+    };
+  }
+  const hasPermission = await api.permissions.contains({
+    origins: [targetPattern],
+  });
   if (!hasPermission) {
+    if (target.protocol === "http:") {
+      // Allow worker fallback to direct CORS XHR when local loopback server
+      // supports CORS and Companion optional loopback permission wasn't granted yet.
+      throw {
+        code: "unavailable",
+        message:
+          "RefMD Companion does not hold local loopback permission yet; click RefMD Companion to grant local loopback access",
+      };
+    }
     throw {
       code: "denied",
       message:
@@ -266,38 +268,70 @@ async function handlePluginFetch(sender, request) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
   try {
-    const response = await fetch(target.href, {
-      method,
-      headers,
-      body,
-      credentials: "omit",
-      redirect: "follow",
-      cache: "no-store",
-      signal: controller.signal,
-    });
+    let currentUrl = target;
+    let response = null;
+    for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
+      response = await fetch(currentUrl.href, {
+        method,
+        headers,
+        body,
+        credentials: "omit",
+        redirect: "manual",
+        cache: "no-store",
+        signal: controller.signal,
+      });
 
-    // If the server redirected to a different origin, withhold the body and
-    // return a 302 with Location so the RefMD plugin capability layer checks
-    // the new origin's grant before following it.
-    if (response.url) {
-      let finalOrigin = null;
-      try {
-        finalOrigin = new URL(response.url).origin;
-      } catch {
-        finalOrigin = null;
+      if (response.type === "opaqueredirect") {
+        return {
+          status: 302,
+          headers: {},
+          body: "",
+        };
       }
-      if (finalOrigin && finalOrigin !== target.origin) {
+
+      if (![301, 302, 303, 307, 308].includes(response.status)) {
+        break;
+      }
+      const location = response.headers.get("location");
+      if (!location) {
+        break;
+      }
+      let nextUrl;
+      try {
+        nextUrl = new URL(location, currentUrl.href);
+      } catch {
+        break;
+      }
+      // Never follow redirects to a different origin, scheme, or port without
+      // returning the redirect to the plugin's capability layer first.
+      if (nextUrl.origin !== target.origin) {
         try {
           await response.body?.cancel();
         } catch {
           // Ignore cancel errors.
         }
         return {
-          status: 302,
-          headers: { location: response.url },
+          status: response.status,
+          headers: extractHeaders(response.headers),
           body: "",
         };
       }
+      if (hop === MAX_REDIRECTS) {
+        throw { code: "failed", message: "too many redirects" };
+      }
+      try {
+        await response.body?.cancel();
+      } catch {
+        // Ignore cancel errors.
+      }
+      if (
+        response.status === 303 ||
+        ((response.status === 301 || response.status === 302) && method === "POST")
+      ) {
+        method = "GET";
+        body = undefined;
+      }
+      currentUrl = nextUrl;
     }
 
     const bytes = await readResponseBytes(response);
@@ -328,11 +362,15 @@ async function handlePopupControl(message) {
     const hasHttpsPermission = await api.permissions.contains({
       origins: ["https://*/*"],
     });
+    const hasLoopbackPermission = await api.permissions.contains({
+      origins: ["http://localhost/*", "http://127.0.0.1/*"],
+    });
     return {
       ok: true,
       defaultOrigins: DEFAULT_ORIGINS,
       customOrigins,
       hasHttpsPermission,
+      hasLoopbackPermission,
     };
   }
 

@@ -222,7 +222,14 @@ impl Backend {
     pub fn plugins(&self) -> std::rc::Rc<super::plugins::PluginManager> {
         self.plugins
             .get_or_init(|| {
-                std::rc::Rc::new(super::plugins::PluginManager::new(self.engine.clone()))
+                let forbidden_origin = self.server_origin().or_else(|| {
+                    (self.label.starts_with("https://") || self.label.starts_with("http://"))
+                        .then(|| self.label.clone())
+                });
+                std::rc::Rc::new(
+                    super::plugins::PluginManager::new(self.engine.clone())
+                        .with_forbidden_origin(forbidden_origin),
+                )
             })
             .clone()
     }

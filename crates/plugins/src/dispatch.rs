@@ -103,6 +103,11 @@ pub trait Services {
 
     fn fetch(&mut self, request: &Value) -> Result<Value, PluginError>;
 
+    /// Updates the remaining wall-clock budget for the current plugin request
+    /// so blocking host I/O (such as desktop `network.fetch`) clamps its socket
+    /// timeout to the request's remaining deadline.
+    fn set_wall_deadline(&mut self, _remaining: std::time::Duration) {}
+
     fn notify(&mut self, plugin: &str, message: &Value) -> Result<Value, PluginError>;
 
     /// The local time's offset from UTC now, in minutes east of UTC. The
@@ -348,11 +353,9 @@ impl Dispatcher {
             "data.get" | "data.set" => services.engine(method, &params),
             "network.fetch" => {
                 let url = text("url")?;
-                if !url.starts_with("https://") {
-                    return Err(PluginError::invalid("not an HTTPS URL"));
-                }
-                let capability = Capability::network_for(&url)
-                    .ok_or_else(|| PluginError::invalid("not an HTTPS URL"))?;
+                let capability = Capability::network_for(&url).ok_or_else(|| {
+                    PluginError::invalid("not an HTTPS or explicit-port loopback HTTP URL")
+                })?;
                 self.require(&capability)?;
                 services.fetch(&params)
             }
@@ -676,5 +679,66 @@ mod tests {
         assert!(super::host_call_slice_allows_bulk(
             br#"{"method":"attachment.create","params":{"content":"..."}}"#
         ));
+    }
+
+    #[test]
+    fn network_fetch_enforces_exact_loopback_port_grants_and_rejects_remote_http() {
+        let grants = Grants(
+            [
+                Capability::Network("http://127.0.0.1:11434".into()),
+                Capability::Network("http://[::1]:11434".into()),
+            ]
+            .into(),
+        );
+        let mut dispatcher = Dispatcher::new("org.example.ollama", grants);
+        let mut services = Calls::default();
+        dispatcher.begin("command.run", &Value::Null, Vec::new());
+
+        // Exact granted loopback host + port succeeds.
+        let ok = call(
+            &mut dispatcher,
+            &mut services,
+            "network.fetch",
+            json!({ "url": "http://127.0.0.1:11434/api/tags" }),
+        );
+        assert!(ok.get("result").is_some(), "{ok}");
+        let ok_v6 = call(
+            &mut dispatcher,
+            &mut services,
+            "network.fetch",
+            json!({ "url": "http://[::1]:11434/api/tags" }),
+        );
+        assert!(ok_v6.get("result").is_some(), "{ok_v6}");
+
+        // Different port or ungranted loopback hostname (`localhost`) is denied.
+        let wrong_port = call(
+            &mut dispatcher,
+            &mut services,
+            "network.fetch",
+            json!({ "url": "http://127.0.0.1:11435/api/tags" }),
+        );
+        assert_eq!(wrong_port["error"]["code"], "denied");
+        let ungranted_alias = call(
+            &mut dispatcher,
+            &mut services,
+            "network.fetch",
+            json!({ "url": "http://localhost:11434/api/tags" }),
+        );
+        assert_eq!(ungranted_alias["error"]["code"], "denied");
+
+        // Implicit port on loopback HTTP or remote plain HTTP is invalid.
+        for bad_url in [
+            "http://127.0.0.1/api/tags",
+            "http://localhost/api/tags",
+            "http://example.com:11434/api/tags",
+        ] {
+            let err = call(
+                &mut dispatcher,
+                &mut services,
+                "network.fetch",
+                json!({ "url": bad_url }),
+            );
+            assert_eq!(err["error"]["code"], "invalid", "{bad_url}");
+        }
     }
 }

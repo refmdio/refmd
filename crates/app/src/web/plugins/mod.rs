@@ -457,7 +457,7 @@ impl WebPlugins {
             };
             let Some(cap) = refmd_plugins::capability::Capability::network_for(url) else {
                 return failed(PluginError::invalid(
-                    "not an HTTPS URL without user information",
+                    "not an HTTPS or explicit-port loopback HTTP URL without user information",
                 ));
             };
             if !access.grants.allows(&cap) {
@@ -469,7 +469,7 @@ impl WebPlugins {
             let own_origin = web_sys::window()
                 .and_then(|w| w.location().origin().ok())
                 .unwrap_or_default();
-            if String::from(cap).strip_prefix("network:") == Some(own_origin.as_str()) {
+            if refmd_plugins::capability::is_forbidden_target_origin(url, &own_origin) {
                 return failed(PluginError::denied(
                     "plugins cannot reach the client's server",
                 ));

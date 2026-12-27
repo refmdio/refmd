@@ -118,6 +118,9 @@ pub struct PluginManager {
     openings: Arc<Mutex<Vec<crate::shared::plugins::Opened>>>,
     /// What the interface shares with plugins' host functions.
     client_calls: crate::shared::plugins::client::ClientCalls,
+    /// The client's own RefMD server origin (if configured), forbidden as a
+    /// plugin network target.
+    forbidden_origin: Option<String>,
     /// Captured Micro-WASI stdout/stderr diagnostic logs per plugin.
     logs: Arc<Mutex<HashMap<String, std::collections::VecDeque<refmd_plugins::wasi::LogEntry>>>>,
 }
@@ -202,10 +205,18 @@ impl PluginManager {
             insertions: Arc::default(),
             openings: Arc::default(),
             client_calls,
+            forbidden_origin: None,
             logs: Arc::default(),
         };
         super::preview::set_rendered_languages(manager.renderer_modules().keys().cloned());
         manager
+    }
+
+    /// Configures the client's own RefMD server origin so plugins cannot issue
+    /// network calls to it.
+    pub fn with_forbidden_origin(mut self, origin: Option<String>) -> Self {
+        self.forbidden_origin = origin;
+        self
     }
 
     /// The notifications plugins show, once.
@@ -343,6 +354,7 @@ impl PluginManager {
             .registry
             .active_workspace()
             .and_then(|ws| decode_id(&ws));
+        let forbidden_origin = self.forbidden_origin.clone();
         let workspaces: BTreeSet<Id> = access
             .workspaces
             .iter()
@@ -374,7 +386,8 @@ impl PluginManager {
                                 openings.clone(),
                                 client_calls.clone(),
                             )
-                            .with_scope(personal, active_workspace),
+                            .with_scope(personal, active_workspace)
+                            .with_forbidden_origin(forbidden_origin.clone()),
                         );
                         match started {
                             Ok(mut started) => {

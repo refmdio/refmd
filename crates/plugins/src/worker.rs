@@ -590,9 +590,12 @@ fn validate_fetch(request: &Value, own_origin: &str) -> Result<ValidatedFetch, P
     let url = request["url"]
         .as_str()
         .ok_or_else(|| PluginError::invalid("no url"))?;
-    let capability = Capability::network_for(url)
-        .ok_or_else(|| PluginError::invalid("not an HTTPS URL without user information"))?;
-    if String::from(capability).strip_prefix("network:") == Some(own_origin) {
+    let _capability = Capability::network_for(url).ok_or_else(|| {
+        PluginError::invalid(
+            "not an HTTPS or explicit-port loopback HTTP URL without user information",
+        )
+    })?;
+    if crate::capability::is_forbidden_target_origin(url, own_origin) {
         return Err(PluginError::denied(
             "plugins cannot reach the client's server",
         ));

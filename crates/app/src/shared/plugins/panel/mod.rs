@@ -152,7 +152,11 @@ pub fn describe_capability(capability: &Capability) -> String {
         Capability::Credentials => tr("plugins.cap_credentials").to_string(),
         Capability::Notifications => tr("plugins.cap_notifications").to_string(),
         Capability::Network(origin) => {
-            tr_with("plugins.cap_network", &[("origin", origin)]).to_string()
+            if capability.is_unencrypted_loopback() {
+                tr_with("plugins.cap_network_loopback", &[("origin", origin)]).to_string()
+            } else {
+                tr_with("plugins.cap_network", &[("origin", origin)]).to_string()
+            }
         }
         Capability::UserNetwork => tr("plugins.cap_user_network").to_string(),
     }

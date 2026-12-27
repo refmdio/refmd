@@ -172,14 +172,19 @@ impl<S: Services + 'static> Instance<S> {
                     // CPU time limit (docs/plugins.md, section 7), but the
                     // whole request still has a 60 s wall-clock deadline and
                     // cumulative host-call byte quota.
-                    let remaining = {
+                    let (remaining, wall_remaining) = {
                         let state = caller.data();
-                        if state.request_started.elapsed() > WALL_CLOCK_DEADLINE {
+                        let Some(wall_remaining) =
+                            WALL_CLOCK_DEADLINE.checked_sub(state.request_started.elapsed())
+                        else {
                             return Err(wasmtime::Error::new(PluginError::limit(
                                 "request wall-clock deadline exceeded",
                             )));
-                        }
-                        state.budget.saturating_sub(state.resumed.elapsed())
+                        };
+                        (
+                            state.budget.saturating_sub(state.resumed.elapsed()),
+                            wall_remaining,
+                        )
                     };
                     let request = read(&mut caller, pointer, length)?;
                     let State {
@@ -187,6 +192,7 @@ impl<S: Services + 'static> Instance<S> {
                         dispatcher,
                         ..
                     } = caller.data_mut();
+                    services.set_wall_deadline(wall_remaining);
                     let response = dispatcher.handle(services, &request);
                     if dispatcher.exhausted() {
                         return Err(wasmtime::Error::new(PluginError::limit(

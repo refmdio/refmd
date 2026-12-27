@@ -21,6 +21,8 @@ pub const MAX_FETCH_BODY: usize = 64 * 1024 * 1024;
 const MAX_FETCH_HEAD: usize = 64 * 1024;
 /// How long one general [`fetch`] request may take in total.
 const FETCH_TIMEOUT: Duration = Duration::from_secs(300);
+/// Maximum duration of a single plugin `network.fetch` call (docs/plugins.md, §2.5).
+pub const PLUGIN_FETCH_TIMEOUT: Duration = Duration::from_secs(30);
 /// Maximum redirects followed by [`fetch`] / [`fetch_https_bytes`].
 const MAX_REDIRECTS: usize = 5;
 /// Headers [`fetch`] sets itself and ignores in caller-supplied headers.
@@ -184,7 +186,16 @@ pub async fn request(
 /// 5 same-origin redirects and returning any cross-origin redirect as the
 /// response.
 pub async fn fetch(request: FetchRequest) -> Result<FetchResponse, HttpError> {
-    tokio::time::timeout(FETCH_TIMEOUT, fetch_following(request))
+    fetch_with_timeout(request, FETCH_TIMEOUT).await
+}
+
+/// Performs a general HTTP/HTTPS request bounded by `timeout`, following up to
+/// 5 same-origin redirects and withholding cross-origin redirect targets.
+pub async fn fetch_with_timeout(
+    request: FetchRequest,
+    timeout: Duration,
+) -> Result<FetchResponse, HttpError> {
+    tokio::time::timeout(timeout, fetch_following(request))
         .await
         .map_err(|_| HttpError::Timeout)?
 }
@@ -461,6 +472,10 @@ pub(crate) async fn connect_other(url: &Url) -> Result<(Box<dyn Stream>, String)
 }
 
 /// Opens a connection to the URL's server, over TLS for `https` with `tls`.
+///
+/// Loopback hosts (`localhost`, `127.0.0.1`, `[::1]`) are pinned directly to
+/// `127.0.0.1` / `::1` socket addresses without invoking system DNS resolution,
+/// preventing DNS rebinding against local loopback services.
 pub(crate) async fn connect(
     url: &Url,
     tls: Arc<rustls::ClientConfig>,
@@ -472,7 +487,23 @@ pub(crate) async fn connect(
     let port = url
         .port_or_known_default()
         .ok_or_else(|| HttpError::Url("no port".into()))?;
-    let tcp = TcpStream::connect((host.trim_matches(['[', ']']), port)).await?;
+    let trimmed_lower = host.trim_matches(['[', ']']).to_ascii_lowercase();
+    let tcp = match trimmed_lower.as_str() {
+        "127.0.0.1" => {
+            TcpStream::connect(std::net::SocketAddr::from(([127, 0, 0, 1], port))).await?
+        }
+        "::1" => {
+            TcpStream::connect(std::net::SocketAddr::from(([0, 0, 0, 0, 0, 0, 0, 1], port))).await?
+        }
+        "localhost" => {
+            let addrs = [
+                std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+                std::net::SocketAddr::from(([0, 0, 0, 0, 0, 0, 0, 1], port)),
+            ];
+            TcpStream::connect(&addrs[..]).await?
+        }
+        _ => TcpStream::connect((host.trim_matches(['[', ']']), port)).await?,
+    };
     tcp.set_nodelay(true)?;
     let stream: Box<dyn Stream> = match url.scheme() {
         "https" => {

@@ -4,6 +4,8 @@ const api = globalThis.browser ?? globalThis.chrome;
 
 const httpsBanner = document.getElementById("https-banner");
 const grantHttpsBtn = document.getElementById("grant-https");
+const loopbackBanner = document.getElementById("loopback-banner");
+const grantLoopbackBtn = document.getElementById("grant-loopback");
 const siteBadge = document.getElementById("site-badge");
 const currentOriginEl = document.getElementById("current-origin");
 const toggleSiteBtn = document.getElementById("toggle-site");
@@ -12,7 +14,12 @@ const errorBox = document.getElementById("error-box");
 
 let activeTab = null;
 let currentOrigin = null;
-let state = { defaultOrigins: [], customOrigins: [], hasHttpsPermission: false };
+let state = {
+  defaultOrigins: [],
+  customOrigins: [],
+  hasHttpsPermission: false,
+  hasLoopbackPermission: false,
+};
 
 function showError(msg) {
   if (!msg) {
@@ -26,6 +33,7 @@ function showError(msg) {
 
 function render() {
   httpsBanner.classList.toggle("hidden", state.hasHttpsPermission);
+  loopbackBanner?.classList.toggle("hidden", Boolean(state.hasLoopbackPermission));
 
   const isDefault =
     currentOrigin !== null && state.defaultOrigins.includes(currentOrigin);
@@ -123,6 +131,21 @@ grantHttpsBtn.addEventListener("click", async () => {
     });
     if (!granted) {
       showError("HTTPS access was not granted.");
+    }
+  } catch (err) {
+    showError(err instanceof Error ? err.message : String(err));
+  }
+  await refresh();
+});
+
+grantLoopbackBtn?.addEventListener("click", async () => {
+  showError("");
+  try {
+    const granted = await api.permissions.request({
+      origins: ["http://localhost/*", "http://127.0.0.1/*"],
+    });
+    if (!granted) {
+      showError("Local loopback access was not granted.");
     }
   } catch (err) {
     showError(err instanceof Error ? err.message : String(err));

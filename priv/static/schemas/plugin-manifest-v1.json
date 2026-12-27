@@ -50,7 +50,8 @@
       "type": "array",
       "items": {
         "type": "string",
-        "description": "Capability grant: `documents:read`, `documents:write`, `credentials`, `notifications`, `network:user`, or `network:https://host`."
+        "pattern": "^(documents:read|documents:write|credentials|notifications|network:user|network:https://([a-z0-9-]+(\\.[a-z0-9-]+)*|\\[::1\\])(:[1-9][0-9]{0,4})?|network:http://(127\\.0\\.0\\.1|\\[::1\\]|localhost):[1-9][0-9]{0,4})$",
+        "description": "Capability grant: `documents:read`, `documents:write`, `credentials`, `notifications`, `network:user`, `network:https://<host>[:<port>]`, or explicit-port loopback `network:http://(127.0.0.1|[::1]|localhost):<port>`."
       },
       "default": []
     },

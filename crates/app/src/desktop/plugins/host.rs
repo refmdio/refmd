@@ -11,9 +11,12 @@ use std::sync::{Arc, Mutex, Weak};
 use base64ct::{Base64, Encoding as _};
 use futures::channel::mpsc::UnboundedSender;
 use refmd_engine::plugin_host::{HostError, PluginScope};
-use refmd_engine::session::http::{FetchRequest, MAX_FETCH_BODY as MAX_BODY, fetch};
+use refmd_engine::session::http::{
+    FetchRequest, HttpError, MAX_FETCH_BODY as MAX_BODY, PLUGIN_FETCH_TIMEOUT, fetch_with_timeout,
+};
 use refmd_engine::{Engine, Id};
 use refmd_plugins::PluginError;
+use refmd_plugins::capability::{Capability, is_forbidden_target_origin};
 use refmd_plugins::dispatch::Services;
 use serde_json::{Map, Value, json};
 
@@ -61,6 +64,11 @@ pub struct HostServices {
     /// The active workspace when this instance was started, used to enforce
     /// `Permission::PersonalPlugins` on personal-plugin network requests.
     active_workspace: Option<Id>,
+    /// The client's own RefMD server origin (if configured), which plugins
+    /// must never reach (including loopback aliases on the same port).
+    forbidden_origin: Option<String>,
+    /// Remaining wall-clock budget for the current plugin request.
+    wall_deadline: std::time::Duration,
     /// What the interface shares with plugins.
     client_calls: crate::shared::plugins::client::ClientCalls,
 }
@@ -90,6 +98,8 @@ impl HostServices {
             writes: false,
             personal: false,
             active_workspace: None,
+            forbidden_origin: None,
+            wall_deadline: PLUGIN_FETCH_TIMEOUT,
             client_calls: Default::default(),
         }
     }
@@ -99,6 +109,14 @@ impl HostServices {
     pub fn with_scope(mut self, personal: bool, active_workspace: Option<Id>) -> Self {
         self.personal = personal;
         self.active_workspace = active_workspace;
+        self
+    }
+
+    /// Configures the client's own RefMD server origin so plugins cannot issue
+    /// requests to it (including across `localhost` / `127.0.0.1` / `[::1]`
+    /// aliases on the same port).
+    pub fn with_forbidden_origin(mut self, origin: Option<String>) -> Self {
+        self.forbidden_origin = origin;
         self
     }
 
@@ -216,16 +234,31 @@ impl Services for HostServices {
         self.client_calls.call(&caller, method, params)
     }
 
+    fn set_wall_deadline(&mut self, remaining: std::time::Duration) {
+        self.wall_deadline = remaining;
+    }
+
     fn fetch(&mut self, request: &Value) -> Result<Value, PluginError> {
         self.check_personal_network_allowed()?;
-        let url: url::Url = request["url"]
-            .as_str()
-            .unwrap_or_default()
+        let raw_url = request["url"].as_str().unwrap_or_default();
+        if Capability::network_for(raw_url).is_none() {
+            return Err(PluginError::invalid(
+                "not an HTTPS or explicit-port loopback HTTP URL without user information",
+            ));
+        }
+        if let Some(forbidden) = self.forbidden_origin.as_deref()
+            && is_forbidden_target_origin(raw_url, forbidden)
+        {
+            return Err(PluginError::denied(
+                "plugins cannot reach the client's server",
+            ));
+        }
+        let url: url::Url = raw_url
             .parse()
             .map_err(|_| PluginError::invalid("not a URL"))?;
-        if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
+        if !url.username().is_empty() || url.password().is_some() {
             return Err(PluginError::invalid(
-                "an https:// URL without user information",
+                "not an HTTPS or explicit-port loopback HTTP URL without user information",
             ));
         }
         let method = request["method"]
@@ -247,19 +280,36 @@ impl Services for HostServices {
                 if body.len() > MAX_BODY / 3 * 4 + 4 {
                     return Err(PluginError::limit("the request body is larger than 64 MiB"));
                 }
-                Base64::decode_vec(body)
-                    .map_err(|_| PluginError::invalid("the body is not base64"))?
+                let decoded = Base64::decode_vec(body)
+                    .map_err(|_| PluginError::invalid("the body is not base64"))?;
+                if decoded.len() > MAX_BODY {
+                    return Err(PluginError::limit("the request body is larger than 64 MiB"));
+                }
+                decoded
             }
             None => Vec::new(),
         };
-        let response = refmd_engine::session::run_blocking(fetch(FetchRequest {
-            method,
-            url,
-            headers,
-            body,
-        }))
+        let clamped_wall = self.wall_deadline < PLUGIN_FETCH_TIMEOUT;
+        let timeout = PLUGIN_FETCH_TIMEOUT.min(self.wall_deadline);
+        let response = refmd_engine::session::run_blocking(fetch_with_timeout(
+            FetchRequest {
+                method,
+                url,
+                headers,
+                body,
+            },
+            timeout,
+        ))
         .map_err(|error| PluginError::failed(error.to_string()))?
-        .map_err(|error| PluginError::failed(error.to_string()))?;
+        .map_err(|error| match error {
+            HttpError::Timeout if clamped_wall => {
+                PluginError::limit("request wall-clock deadline exceeded")
+            }
+            HttpError::Timeout => {
+                PluginError::failed("the server did not answer within 30 seconds")
+            }
+            other => PluginError::failed(other.to_string()),
+        })?;
         let headers: Map<String, Value> = response
             .headers
             .into_iter()
@@ -514,5 +564,115 @@ mod tests {
                 end: "é".len(),
             }]
         );
+    }
+
+    #[test]
+    fn desktop_fetch_supports_loopback_http_blocks_server_origin_aliases_and_clamps_timeout() {
+        use base64ct::{Base64, Encoding as _};
+        use std::io::{Read as _, Write as _};
+        use std::net::TcpListener;
+        use std::sync::atomic::Ordering;
+        use std::time::Duration;
+
+        let mut server = LocalServer::default();
+        let mut engine =
+            Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap())
+                .unwrap();
+        engine.create_account(1).unwrap();
+        server.sync(&mut engine).unwrap();
+        let workspace = engine.create_workspace("Notes", 2).unwrap();
+        server.sync(&mut engine).unwrap();
+        let engine = Arc::new(Mutex::new(engine));
+        let (notices, _) = futures::channel::mpsc::unbounded();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let redirect_hit = Arc::new(AtomicBool::new(false));
+        let evil_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let evil_port = evil_listener.local_addr().unwrap().port();
+        let evil_hit = redirect_hit.clone();
+        std::thread::spawn(move || {
+            if evil_listener.accept().is_ok() {
+                evil_hit.store(true, Ordering::SeqCst);
+            }
+        });
+
+        std::thread::spawn(move || {
+            for idx in 0..3 {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let mut buf = [0u8; 2048];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                if req.starts_with("GET /redirect ") {
+                    let resp = format!(
+                        "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{evil_port}/leak\r\nContent-Length: 0\r\n\r\n"
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                } else if req.starts_with("GET /slow ") {
+                    std::thread::sleep(Duration::from_millis(250));
+                    let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+                } else {
+                    let body = format!("{{\"call\":{idx}}}");
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                }
+            }
+        });
+
+        let mut services = HostServices::new(
+            Arc::downgrade(&engine),
+            BTreeSet::from([workspace]),
+            notices,
+            Arc::new(AtomicBool::new(false)),
+        )
+        .for_plugin(
+            "org.example.local",
+            Vec::new(),
+            &refmd_plugins::capability::Grants::default(),
+            Default::default(),
+            Default::default(),
+            Default::default(),
+        )
+        .with_forbidden_origin(Some("http://localhost:4000".into()));
+
+        // 1. Self-origin and cross-alias loopback on port 4000 are denied.
+        for blocked in [
+            "http://localhost:4000/api",
+            "http://127.0.0.1:4000/api",
+            "http://[::1]:4000/api",
+        ] {
+            let err = services.fetch(&json!({ "url": blocked })).unwrap_err();
+            assert_eq!(err.code, "denied", "{blocked}");
+        }
+
+        // 2. Allowed loopback port succeeds via pinned socket without DNS.
+        let ok = services
+            .fetch(&json!({ "url": format!("http://localhost:{port}/v1/models") }))
+            .unwrap();
+        assert_eq!(ok["status"], 200);
+        let decoded = Base64::decode_vec(ok["body"].as_str().unwrap()).unwrap();
+        assert_eq!(decoded, br#"{"call":0}"#);
+
+        // 3. Cross-port redirect is NOT followed (evil_listener never contacted).
+        let redir = services
+            .fetch(&json!({ "url": format!("http://127.0.0.1:{port}/redirect") }))
+            .unwrap();
+        assert_eq!(redir["status"], 302);
+        assert!(
+            !redirect_hit.load(Ordering::SeqCst),
+            "redirect to unapproved port must never be contacted"
+        );
+
+        // 4. Request wall-clock deadline clamping interrupts slow loopback I/O.
+        services.set_wall_deadline(Duration::from_millis(40));
+        let timed_out = services
+            .fetch(&json!({ "url": format!("http://127.0.0.1:{port}/slow") }))
+            .unwrap_err();
+        assert_eq!(timed_out.code, "limit");
     }
 }
