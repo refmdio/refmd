@@ -154,5 +154,40 @@ defmodule RefmdWeb.PushControllerTest do
 
     # 410 Gone subscription was pruned automatically; 201 subscription remains.
     assert [%{endpoint: "https://push.example:8443/w/live"}] = Push.list(user.id)
+
+    # Edge cases: invalid UUIDs, disabled VAPID no-op, default subject, and invalid VAPID key/endpoint.
+    assert Push.list("not-a-uuid") == []
+    assert Push.list(nil) == []
+
+    assert {:error, :invalid_subscription} =
+             Push.unsubscribe("not-a-uuid", "https://push.example/1")
+
+    assert {:error, :invalid_subscription} = Push.unsubscribe(user.id, nil)
+    assert :ok = Push.notify_account("short")
+    assert :ok = Push.notify_account(:crypto.strong_rand_bytes(16))
+    assert :ok = Push.notify_user(nil)
+
+    assert {:error, :invalid_vapid_key} =
+             Push.build_vapid_authorization(
+               "http://insecure.example/w",
+               pub_b64,
+               priv_b64,
+               "mailto:x@example"
+             )
+
+    assert {:error, :invalid_vapid_key} =
+             Push.build_vapid_authorization(
+               "https://push.example/w",
+               pub_b64,
+               "dG9vLXNob3J0",
+               "mailto:x@example"
+             )
+
+    Application.delete_env(:refmd, :vapid_subject)
+    assert String.starts_with?(Push.vapid_subject(), "mailto:noreply@")
+
+    Application.delete_env(:refmd, :vapid_public_key)
+    refute Push.delivery_enabled?()
+    assert :ok = Push.notify_account(account_id)
   end
 end

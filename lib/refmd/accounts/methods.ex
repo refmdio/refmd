@@ -6,7 +6,7 @@ defmodule Refmd.Accounts.Methods do
 
   import Ecto.Query
 
-  alias Refmd.Accounts.{Config, Passkeys, User, UserIdentity}
+  alias Refmd.Accounts.{Config, Passkey, User, UserIdentity}
   alias Refmd.Repo
 
   defdelegate enabled(), to: Config
@@ -48,7 +48,7 @@ defmodule Refmd.Accounts.Methods do
 
     passkey_count =
       if MapSet.member?(enabled_set, :passkey) do
-        total = Passkeys.count_for_user(user)
+        total = Repo.aggregate(from(p in Passkey, where: p.user_id == ^user.id), :count)
         if match?({:passkey, _}, removing), do: max(total - 1, 0), else: total
       else
         0

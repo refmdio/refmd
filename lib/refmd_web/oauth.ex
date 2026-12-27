@@ -80,4 +80,10 @@ defmodule RefmdWeb.OAuth do
 
   defp issued_ms(%{"iat" => iat}) when is_integer(iat), do: iat * 1000
   defp issued_ms(_claims), do: nil
+
+  @doc "Identifies an authorization request by its query string."
+  @spec digest_of(String.t()) :: String.t()
+  def digest_of(query_string) when is_binary(query_string) do
+    :crypto.hash(:sha256, query_string) |> Base.url_encode64(padding: false)
+  end
 end

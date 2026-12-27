@@ -3,7 +3,7 @@ defmodule Refmd.Sync.ScopeServer.Storage do
 
   alias Refmd.Protocol
   alias Refmd.Repo
-  alias Refmd.Sync.{Codec, ObjectType, ScopeServer, ScopeStore}
+  alias Refmd.Sync.{Codec, ObjectType, ScopeStore}
 
   require ObjectType
 
@@ -21,7 +21,8 @@ defmodule Refmd.Sync.ScopeServer.Storage do
     # Everything that needs other processes happens before the transaction,
     # which then only checks that no other node stored objects meanwhile.
     with {:ok, state} <- hooks.ensure_view.(state),
-         {:ok, account_views} <- submission_account_views(state, principal, objects, submission),
+         {:ok, account_views} <-
+           submission_account_views(state, principal, objects, submission, hooks.account_view),
          :ok <- ScopeStore.attachments_present(state, objects, origin_server) do
       case transaction(state, submission, objects, account_views, principal, origin_server, hooks) do
         {:ok, {positions, state, admitted}} ->
@@ -190,25 +191,37 @@ defmodule Refmd.Sync.ScopeServer.Storage do
   # - When `state.view != nil`, skips the NIF completely unless the batch
   #   contains an authorization or key-delivery object, and loads only existing
   #   account scopes not already tracked in `state.accounts`.
-  defp submission_account_views(%{kind: :workspace, view: nil}, nil, objects, submission) do
+  defp submission_account_views(
+         %{kind: :workspace, view: nil},
+         nil,
+         objects,
+         submission,
+         account_view_fn
+       ) do
     views =
       objects
       |> referenced_accounts(submission)
       |> ScopeStore.existing_account_scopes()
-      |> load_account_views()
+      |> load_account_views(account_view_fn)
 
     {:ok, views}
   end
 
-  defp submission_account_views(%{kind: :workspace, view: nil}, principal, objects, submission) do
-    case ScopeServer.view(:account, principal) do
+  defp submission_account_views(
+         %{kind: :workspace, view: nil},
+         principal,
+         objects,
+         submission,
+         account_view_fn
+       ) do
+    case account_view_fn.(principal) do
       {:ok, v} when v != nil ->
         extras =
           objects
           |> referenced_accounts(submission)
           |> Enum.reject(&(&1 == principal))
           |> ScopeStore.existing_account_scopes()
-          |> load_account_views()
+          |> load_account_views(account_view_fn)
 
         {:ok, [v | extras]}
 
@@ -221,7 +234,8 @@ defmodule Refmd.Sync.ScopeServer.Storage do
          %{kind: :workspace, view: view} = state,
          _principal,
          objects,
-         submission
+         submission,
+         account_view_fn
        )
        when view != nil do
     missing =
@@ -232,11 +246,13 @@ defmodule Refmd.Sync.ScopeServer.Storage do
     if missing == [] do
       {:ok, []}
     else
-      {:ok, missing |> ScopeStore.existing_account_scopes() |> load_account_views()}
+      {:ok,
+       missing |> ScopeStore.existing_account_scopes() |> load_account_views(account_view_fn)}
     end
   end
 
-  defp submission_account_views(_state, _principal, _objects, _submission), do: {:ok, []}
+  defp submission_account_views(_state, _principal, _objects, _submission, _account_view_fn),
+    do: {:ok, []}
 
   defp referenced_accounts(objects, submission) do
     if Enum.any?(objects, fn {type, _} -> account_referencing_type?(type) end) do
@@ -257,9 +273,9 @@ defmodule Refmd.Sync.ScopeServer.Storage do
     ]
   end
 
-  defp load_account_views(account_ids) do
+  defp load_account_views(account_ids, account_view_fn) do
     Enum.flat_map(account_ids, fn acct ->
-      case ScopeServer.view(:account, acct) do
+      case account_view_fn.(acct) do
         {:ok, v} when v != nil -> [v]
         _ -> []
       end

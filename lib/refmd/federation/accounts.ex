@@ -118,11 +118,7 @@ defmodule Refmd.Federation.Accounts do
 
   @doc "Whether `account` belongs to a local user on this homeserver."
   @spec local_account?(binary()) :: boolean()
-  def local_account?(<<_::128>> = account) do
-    match?({:ok, _}, Refmd.Accounts.get_user_by_account(account))
-  end
-
-  def local_account?(_), do: false
+  defdelegate local_account?(account), to: Refmd.Accounts
 
   @doc """
   Whether `origin` is permitted to read `account`'s cached `AccountRecord`s:

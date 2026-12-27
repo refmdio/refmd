@@ -6,15 +6,11 @@ defmodule Refmd.Accounts.SignOut do
   """
 
   alias Refmd.Accounts
-  alias Refmd.Accounts.Tokens
+  alias Refmd.Accounts.{Tokens, User}
 
   @doc "Whether a credential issued at `issued_ms` predates the user's sign-out."
-  @spec revoked?(Refmd.Accounts.User.t(), integer() | nil) :: boolean()
-  def revoked?(%{signed_out_at: nil}, _issued_ms), do: false
-  def revoked?(_user, nil), do: true
-
-  def revoked?(%{signed_out_at: signed_out_at}, issued_ms),
-    do: issued_ms < DateTime.to_unix(signed_out_at, :millisecond)
+  @spec revoked?(User.t(), integer() | nil) :: boolean()
+  defdelegate revoked?(user, issued_ms), to: User
 
   @doc "The PubSub disconnect topic for a user's sockets."
   @spec user_topic(Ecto.UUID.t()) :: String.t()

@@ -79,23 +79,9 @@ defmodule Refmd.Sync.Attachments do
     if rows == [], do: {:error, :forbidden}, else: :ok
   end
 
-  @doc "Reads a stored chunk, or fetches and caches it from a participating federated peer on miss."
+  @doc "Reads a stored chunk from local storage."
   def get_chunk(workspace, attachment, index) do
     Storage.get(Storage.chunk_key(workspace, attachment, index))
-  end
-
-  @doc "Reads a local chunk or fetches it from a participating federated peer and caches it locally."
-  def get_chunk_or_fetch(workspace, attachment, index) do
-    case get_chunk(workspace, attachment, index) do
-      {:ok, data} ->
-        {:ok, data}
-
-      {:error, :not_found} ->
-        Refmd.Federation.Sync.fetch_remote_chunk(workspace, attachment, index)
-
-      error ->
-        error
-    end
   end
 
   @doc "Caches a manifest-verified chunk fetched from a participating federated peer."

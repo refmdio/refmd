@@ -179,6 +179,7 @@ defmodule Refmd.Sync.ScopeServer do
   defp storage_hooks do
     %{
       ensure_view: &ensure_view/1,
+      account_view: &view(:account, &1),
       reset: &reset/1,
       refresh_accounts: &refresh_accounts/1,
       track_accounts: &track_accounts/2,

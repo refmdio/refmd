@@ -141,10 +141,6 @@ defmodule Refmd.Federation.Sync.RemovalProofs do
   end
 
   defp purge_local_workspace_state(workspace) do
-    from(p in "workspace_federation_peers", where: p.workspace == ^workspace)
-    |> Repo.delete_all()
-
-    Refmd.Federation.State.invalidate_cached_peers(workspace)
-    Refmd.Sync.Retention.purge_workspace(workspace)
+    Refmd.Sync.Retention.Cleanup.purge_workspace(workspace)
   end
 end

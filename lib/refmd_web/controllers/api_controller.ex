@@ -38,14 +38,17 @@ defmodule RefmdWeb.ApiController do
 
     {account_bytes_used, workspaces} =
       if is_binary(account) do
+        workspace_ids = Memberships.list(account)
+        by_ws = Quotas.workspaces_usage_and_creators(workspace_ids)
+
         ws =
-          account
-          |> Memberships.list()
-          |> Enum.map(fn workspace ->
+          Enum.map(workspace_ids, fn workspace ->
+            info = Map.get(by_ws, workspace, %{bytes_used: 0, creator: nil})
+
             %{
               workspace: encode_id(workspace),
-              bytes_used: Quotas.workspace_usage(workspace),
-              attributed_to_you: Quotas.workspace_creator(workspace) == account
+              bytes_used: info.bytes_used,
+              attributed_to_you: info.creator == account
             }
           end)
 

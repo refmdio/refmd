@@ -63,7 +63,5 @@ defmodule RefmdWeb.OAuth.ConsentPolicy do
   end
 
   @doc "Identifies an authorization request by its query string."
-  def digest_of(query_string) do
-    :crypto.hash(:sha256, query_string) |> Base.url_encode64(padding: false)
-  end
+  defdelegate digest_of(query_string), to: RefmdWeb.OAuth
 end

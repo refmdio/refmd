@@ -39,7 +39,7 @@ defmodule Refmd.Federation.FederationSuiteTest do
 
     ServerKeyStore.clear_cache()
     HttpClient.clear_caches()
-    RefmdWeb.Plugs.S2sAuth.clear_nonces()
+    Refmd.Federation.S2sAuth.clear_nonces()
     :ets.delete_all_objects(Refmd.RateLimit)
 
     on_exit(fn ->
@@ -52,7 +52,7 @@ defmodule Refmd.Federation.FederationSuiteTest do
       Application.put_env(:refmd, Quotas, prev_quotas || [])
       ServerKeyStore.clear_cache()
       HttpClient.clear_caches()
-      RefmdWeb.Plugs.S2sAuth.clear_nonces()
+      Refmd.Federation.S2sAuth.clear_nonces()
     end)
 
     %{scenario: ScenarioFixtures.sync_scenario()}
@@ -339,9 +339,21 @@ defmodule Refmd.Federation.FederationSuiteTest do
       assert Objects.exists?(:workspace, workspace)
       assert RemovalProofs.stored_removal_proof(workspace, owner) == nil
 
-      # Disable the only local member -> no active local members remain -> persists proof & purges
+      # Disable the only local member -> enqueue via MaintenanceQueue & run via Retention Oban worker
       {:ok, _} = Refmd.Accounts.disable_user(owner_user)
-      assert :ok = RemovalProofs.handle_last_local_member_left(workspace)
+      assert :ok = Refmd.Sync.MaintenanceQueue.schedule_last_local_member_left(workspace)
+
+      ws_b64 = Base.url_encode64(workspace, padding: false)
+
+      assert :ok =
+               Refmd.Sync.Retention.perform(%Oban.Job{
+                 args: %{"action" => "last_local_member_left", "workspace" => ws_b64}
+               })
+
+      assert :ok =
+               Refmd.Sync.Retention.perform(%Oban.Job{
+                 args: %{"action" => "last_local_member_left", "workspace" => "!!!bad!!!"}
+               })
 
       refute Objects.exists?(:workspace, workspace)
       proof = RemovalProofs.stored_removal_proof(workspace, owner)

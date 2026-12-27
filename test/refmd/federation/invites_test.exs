@@ -23,7 +23,7 @@ defmodule Refmd.Federation.InvitesTest do
 
     ServerKeyStore.clear_cache()
     HttpClient.clear_caches()
-    RefmdWeb.Plugs.S2sAuth.clear_nonces()
+    Refmd.Federation.S2sAuth.clear_nonces()
 
     on_exit(fn ->
       Application.put_env(:refmd, Refmd.Federation, prev_fed || [])
@@ -34,7 +34,7 @@ defmodule Refmd.Federation.InvitesTest do
 
       ServerKeyStore.clear_cache()
       HttpClient.clear_caches()
-      RefmdWeb.Plugs.S2sAuth.clear_nonces()
+      Refmd.Federation.S2sAuth.clear_nonces()
     end)
 
     :ok

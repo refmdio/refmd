@@ -63,7 +63,7 @@ defmodule RefmdWeb.ConsentController do
   def decide(conn, %{"digest" => digest, "decision" => decision, "return_to" => return_to})
       when decision in ["approve", "deny"] do
     if String.starts_with?(return_to, "/oauth/authorize?") and
-         RefmdWeb.OAuth.ConsentPolicy.digest_of(URI.parse(return_to).query || "") == digest do
+         RefmdWeb.OAuth.digest_of(URI.parse(return_to).query || "") == digest do
       conn
       |> put_session(:oauth_consent, %{
         "digest" => digest,

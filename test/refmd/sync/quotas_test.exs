@@ -61,6 +61,11 @@ defmodule Refmd.Sync.QuotasTest do
     assert {:ok, _} = submit(add, owner)
 
     assert Quotas.workspace_creator(workspace) == owner
+    assert Quotas.workspaces_usage_and_creators([]) == %{}
+    unknown_ws = :crypto.strong_rand_bytes(16)
+    batched = Quotas.workspaces_usage_and_creators([workspace, unknown_ws])
+    assert batched[workspace] == %{bytes_used: Quotas.workspace_usage(workspace), creator: owner}
+    assert batched[unknown_ws] == %{bytes_used: 0, creator: nil}
     owner_before = Quotas.account_usage(owner)
     member_before = Quotas.account_usage(member)
 

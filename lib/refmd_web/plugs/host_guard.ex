@@ -130,15 +130,11 @@ defmodule RefmdWeb.Plugs.HostGuard do
   end
 
   defp configured_app_host do
-    case RefmdWeb.Endpoint.config(:url) do
-      opts when is_list(opts) ->
-        case Keyword.get(opts, :host) do
-          host when is_binary(host) and host != "" -> String.downcase(host)
-          _ -> nil
-        end
-
-      _ ->
-        nil
+    with url when is_binary(url) <- Application.get_env(:refmd, :public_url),
+         %URI{host: host} when is_binary(host) and host != "" <- URI.parse(url) do
+      String.downcase(host)
+    else
+      _ -> nil
     end
   end
 

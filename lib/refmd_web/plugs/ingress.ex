@@ -6,7 +6,7 @@ defmodule RefmdWeb.Plugs.Ingress do
   `HostGuard`, and `Plug.SSL` just like HTTP routes.
   """
 
-  use Plug.Builder
+  use Plug.Builder, init_mode: Phoenix.plug_init_mode()
 
   plug RefmdWeb.Plugs.TrustedProxy
   plug RefmdWeb.Plugs.Health

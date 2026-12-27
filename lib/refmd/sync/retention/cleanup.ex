@@ -162,7 +162,9 @@ defmodule Refmd.Sync.Retention.Cleanup do
       end)
 
     Enum.each(attachments, &delete_chunks(workspace, &1))
-    Refmd.Publishing.delete_resource(workspace, resource)
+
+    from(p in "publications", where: p.workspace == ^workspace and p.resource == ^resource)
+    |> Repo.delete_all()
 
     from(o in "objects",
       where:
@@ -204,7 +206,7 @@ defmodule Refmd.Sync.Retention.Cleanup do
 
   def purge_workspace(workspace) do
     cleanup_workspace_dependents(workspace)
-    Refmd.Federation.Sync.delete_workspace(workspace)
+    Refmd.Federation.PeerStore.delete_workspace(workspace)
 
     from(o in "objects", where: o.scope_kind == "workspace" and o.scope_id == ^workspace)
     |> Repo.delete_all()
@@ -343,9 +345,10 @@ defmodule Refmd.Sync.Retention.Cleanup do
 
   defp cleanup_workspace_dependents(workspace) do
     delete_workspace_chunks(workspace)
-    Refmd.Publishing.delete_workspace(workspace)
-    Refmd.Accounts.Invitations.delete_workspace(workspace)
 
+    from(p in "publications", where: p.workspace == ^workspace) |> Repo.delete_all()
+    from(ps in "publication_sites", where: ps.workspace == ^workspace) |> Repo.delete_all()
+    from(i in "invitations", where: i.workspace == ^workspace) |> Repo.delete_all()
     from(g in "guests", where: g.workspace == ^workspace) |> Repo.delete_all()
     from(t in "trashed_resources", where: t.workspace == ^workspace) |> Repo.delete_all()
   end

@@ -11,6 +11,17 @@ defmodule Refmd.Federation.Sync.Attachments do
 
   require ObjectType
 
+  @doc "Reads a local chunk or fetches it from a participating federated peer and caches it locally."
+  @spec get_or_fetch_chunk(binary(), binary(), non_neg_integer()) ::
+          {:ok, binary()} | {:error, atom()}
+  def get_or_fetch_chunk(workspace, attachment, index) do
+    case Attachments.get_chunk(workspace, attachment, index) do
+      {:ok, data} -> {:ok, data}
+      {:error, :not_found} -> fetch_remote_chunk(workspace, attachment, index)
+      error -> error
+    end
+  end
+
   @doc """
   Fetches attachment chunk `index` from a participating peer after verifying all
   chunks against the stored attachment manifest before persisting to cache.

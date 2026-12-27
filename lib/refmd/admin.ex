@@ -258,10 +258,11 @@ defmodule Refmd.Admin do
   defp list_workspaces(email) do
     case Accounts.get_user_by_email(email) do
       {:ok, %{account_id: <<_::128>> = account}} ->
-        account
-        |> Refmd.Sync.Memberships.list()
-        |> Enum.each(fn id ->
-          usage = Refmd.Sync.Quotas.workspace_usage(id)
+        workspace_ids = Refmd.Sync.Memberships.list(account)
+        by_ws = Refmd.Sync.Quotas.workspaces_usage_and_creators(workspace_ids)
+
+        Enum.each(workspace_ids, fn id ->
+          usage = Map.get(by_ws, id, %{bytes_used: 0}).bytes_used
           owners = Refmd.Sync.Memberships.owners(id)
           role = if account in owners, do: "owner", else: "member"
 

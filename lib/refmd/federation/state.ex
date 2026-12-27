@@ -27,6 +27,7 @@ defmodule Refmd.Federation.State do
     :refmd_federation_peer_cache
   ]
 
+  @keys_table :refmd_federation_keys
   @cooldown_table :refmd_federation_cooldowns
   @max_cooldown_entries 4_096
   @presence_nonce_table :refmd_federation_presence_nonces
@@ -34,6 +35,10 @@ defmodule Refmd.Federation.State do
   @peer_cache_table :refmd_federation_peer_cache
   @max_peer_cache_entries 4_096
   @peer_cache_topic "federation:peer_cache"
+  @day_ms 24 * 60 * 60 * 1000
+
+  @doc false
+  def keys_table, do: @keys_table
 
   def start_link(opts \\ []) do
     GenServer.start_link(__MODULE__, opts, name: __MODULE__)
@@ -256,6 +261,21 @@ defmodule Refmd.Federation.State do
       )
     end
 
+    :ok
+  end
+
+  @doc "Purges expired federation proofs, pending invites, S2S nonces, and stale outbox rows."
+  @spec delete_expired_records(DateTime.t()) :: :ok
+  def delete_expired_records(%DateTime{} = now) do
+    from(p in "removed_workspace_proofs", where: p.expires_at < ^now) |> Repo.delete_all()
+
+    from(i in "federated_invites", where: i.expires_at < ^now and i.status == "pending")
+    |> Repo.delete_all()
+
+    from(n in "federation_s2s_nonces", where: n.expires_at < ^now) |> Repo.delete_all()
+
+    outbox_cutoff = DateTime.add(now, -7 * @day_ms, :millisecond)
+    from(o in "federation_outbox", where: o.inserted_at < ^outbox_cutoff) |> Repo.delete_all()
     :ok
   end
 

@@ -11,7 +11,7 @@ defmodule Refmd.Accounts do
   import Ecto.Changeset
   import Ecto.Query
 
-  alias Refmd.Accounts.{Invitations, User}
+  alias Refmd.Accounts.{Invitation, User}
   alias Refmd.Repo
 
   @min_password_length 12
@@ -222,12 +222,29 @@ defmodule Refmd.Accounts do
     |> Repo.delete_all()
   end
 
+  @doc "Whether `account_id` belongs to a local user on this server."
+  @spec local_account?(binary()) :: boolean()
+  def local_account?(<<_::128>> = account_id) do
+    from(u in User, where: u.account_id == ^account_id) |> Repo.exists?()
+  end
+
+  def local_account?(_), do: false
+
+  @doc "Whether `email` has an invitation that no account has accepted yet."
+  @spec pending_invitation?(String.t()) :: boolean()
+  def pending_invitation?(email) when is_binary(email) do
+    from(i in Invitation,
+      where: fragment("? = ?::citext", i.email, ^email) and is_nil(i.accepted_account)
+    )
+    |> Repo.exists?()
+  end
+
+  def pending_invitation?(_), do: false
+
   defp email_exists?(email) do
     from(u in User, where: fragment("? = ?::citext", u.email, ^email))
     |> Repo.exists?()
   end
-
-  defp pending_invitation?(email), do: Invitations.pending?(email)
 
   defp validate_registration(changeset, email, opts) do
     if is_binary(email) and not registration_allowed?(email, opts) do

@@ -3,7 +3,7 @@ defmodule Refmd.Federation.ServerKeyStore.Remote do
 
   import Ecto.Query
 
-  alias Refmd.Federation.{HttpClient, ServerKeyStore}
+  alias Refmd.Federation.{HttpTransport, State}
   alias Refmd.{Protocol, Repo}
   alias Refmd.Sync.Objects
 
@@ -40,7 +40,7 @@ defmodule Refmd.Federation.ServerKeyStore.Remote do
   end
 
   defp lookup_cached_remote_key(server, key_id, now_ms) do
-    case :ets.lookup(ServerKeyStore.ets_table(), {:remote, server, key_id}) do
+    case :ets.lookup(State.keys_table(), {:remote, server, key_id}) do
       [{_, %{public_key: pk, valid_until_ms: valid_until, expired_at_ms: expired_at}}] ->
         if key_usable_at?(valid_until, expired_at, now_ms), do: {:ok, pk}, else: :miss
 
@@ -93,7 +93,7 @@ defmodule Refmd.Federation.ServerKeyStore.Remote do
         )
 
         with {:ok, %{status: 200, body: body}} <-
-               HttpClient.unsigned_get(server, "/_refmd/key/v1/server",
+               HttpTransport.unsigned_get(server, "/_refmd/key/v1/server",
                  deadline_ms: 4_000,
                  body_limit: 256 * 1024
                ),
@@ -206,12 +206,12 @@ defmodule Refmd.Federation.ServerKeyStore.Remote do
   end
 
   defp put_remote_cache(server, key_id, pk, valid_ms, exp_ms) do
-    if :ets.info(ServerKeyStore.ets_table(), :size) >= @max_cached_keys do
-      :ets.select_delete(ServerKeyStore.ets_table(), [{{{:remote, :_, :_}, :_}, [], [true]}])
+    if :ets.info(State.keys_table(), :size) >= @max_cached_keys do
+      :ets.select_delete(State.keys_table(), [{{{:remote, :_, :_}, :_}, [], [true]}])
     end
 
     :ets.insert(
-      ServerKeyStore.ets_table(),
+      State.keys_table(),
       {{:remote, server, key_id},
        %{public_key: pk, valid_until_ms: valid_ms, expired_at_ms: exp_ms}}
     )

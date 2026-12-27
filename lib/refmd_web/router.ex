@@ -1,7 +1,7 @@
 defmodule RefmdWeb.Router do
   use RefmdWeb, :router
 
-  import RefmdWeb.Session, only: [load_current_user: 2]
+  defp load_current_user(conn, opts), do: RefmdWeb.Session.load_current_user(conn, opts)
 
   pipeline :browser do
     plug :accepts, ["html"]

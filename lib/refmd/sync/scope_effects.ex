@@ -7,9 +7,9 @@ defmodule Refmd.Sync.ScopeEffects do
   broadcasts.
   """
 
-  alias Refmd.Federation.{Outbox, Sync}
+  alias Refmd.Federation.{Outbox, PeerStore}
   alias Refmd.Protocol
-  alias Refmd.Sync.{Events, ObjectType, Quotas, Retention}
+  alias Refmd.Sync.{Events, MaintenanceQueue, ObjectType, Quotas}
 
   require ObjectType
 
@@ -57,8 +57,8 @@ defmodule Refmd.Sync.ScopeEffects do
       # `workspace_federation_peers`.
       pre_peers =
         if Enum.any?(admitted, &(&1.object_type in auth_types)) do
-          peers_before = Sync.list_peers(workspace)
-          Sync.reconcile_peers_and_leave(workspace, view, opts)
+          peers_before = PeerStore.list_peers(workspace)
+          PeerStore.reconcile_peers_and_leave(workspace, view, opts)
           peers_before
         else
           []
@@ -91,7 +91,7 @@ defmodule Refmd.Sync.ScopeEffects do
         # concurrent higher-tier RemoveMember reversing DeleteWorkspace cannot
         # destroy data.
         schedule_in = if view_state.is_v2, do: 24 * 60 * 60, else: 0
-        Retention.schedule_deleted_workspace_cleanup(workspace, schedule_in)
+        MaintenanceQueue.schedule_deleted_workspace_cleanup(workspace, schedule_in)
       end
     end
   end

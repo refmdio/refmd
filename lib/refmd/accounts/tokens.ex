@@ -6,7 +6,7 @@ defmodule Refmd.Accounts.Tokens do
 
   import Ecto.Query
 
-  alias Refmd.Accounts.{Dbsc, SignOut, Token, User}
+  alias Refmd.Accounts.{Dbsc, Token, User}
   alias Refmd.Repo
 
   @salt "user_session"
@@ -73,7 +73,7 @@ defmodule Refmd.Accounts.Tokens do
            Plug.Crypto.verify(signing_secret(), @salt, token, max_age: @lifetime_seconds),
          %Token{} = token_row <- live_token(jti, subject(user_id)),
          {:ok, user} <- Refmd.Accounts.get_active_user(user_id),
-         false <- SignOut.revoked?(user, issued_ms) do
+         false <- User.revoked?(user, issued_ms) do
       {:ok, user, token_row}
     else
       _ -> :error

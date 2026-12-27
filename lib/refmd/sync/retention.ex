@@ -13,8 +13,9 @@ defmodule Refmd.Sync.Retention do
   import Ecto.Query
 
   alias Refmd.{Protocol, Repo}
+  alias Refmd.Federation.Sync.RemovalProofs
+  alias Refmd.Sync.{MaintenanceQueue, Scopes}
   alias Refmd.Sync.Retention.Cleanup
-  alias Refmd.Sync.Scopes
 
   @day_ms 24 * 60 * 60 * 1000
 
@@ -43,19 +44,24 @@ defmodule Refmd.Sync.Retention do
   end
 
   @doc "Schedules asynchronous cleanup of a deleted workspace's storage and dependents."
-  def schedule_deleted_workspace_cleanup(workspace, schedule_in \\ 0)
-      when is_binary(workspace) and is_integer(schedule_in) and schedule_in >= 0 do
-    %{
-      "action" => "cleanup_deleted_workspace",
-      "workspace" => Base.url_encode64(workspace, padding: false)
-    }
-    |> new(schedule_in: schedule_in)
-    |> Oban.insert()
-
-    :ok
+  def schedule_deleted_workspace_cleanup(workspace, schedule_in \\ 0) do
+    MaintenanceQueue.schedule_deleted_workspace_cleanup(workspace, schedule_in)
   end
 
   @impl Oban.Worker
+  def perform(%Oban.Job{
+        args: %{"action" => "last_local_member_left", "workspace" => encoded}
+      }) do
+    case Base.url_decode64(encoded, padding: false) do
+      {:ok, workspace} ->
+        RemovalProofs.handle_last_local_member_left(workspace)
+        :ok
+
+      :error ->
+        :ok
+    end
+  end
+
   def perform(%Oban.Job{
         args: %{"action" => "cleanup_deleted_workspace", "workspace" => encoded}
       }) do
@@ -94,7 +100,7 @@ defmodule Refmd.Sync.Retention do
     Cleanup.delete_expired_deleted_workspaces(now)
     Cleanup.delete_unreferenced_chunks(now)
     Cleanup.delete_messages(now)
-    Refmd.Federation.Sync.delete_expired_records(now)
+    Refmd.Federation.State.delete_expired_records(now)
     Refmd.Accounts.purge_unconfirmed_users(DateTime.add(now, -@day_ms, :millisecond))
     :ok
   end

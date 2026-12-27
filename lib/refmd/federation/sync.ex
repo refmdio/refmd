@@ -22,5 +22,6 @@ defmodule Refmd.Federation.Sync do
   defdelegate export_state(workspace, opts \\ []), to: Replication
   defdelegate export_missing(workspace, known_heads, limit), to: Replication
 
+  defdelegate get_or_fetch_chunk(workspace, attachment, index), to: Attachments
   defdelegate fetch_remote_chunk(workspace, attachment, index), to: Attachments
 end

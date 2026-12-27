@@ -135,6 +135,31 @@ defmodule Refmd.Sync.Quotas do
     Enum.sum(for {_, _, bytes} <- scopes, do: bytes) + chunk_bytes(workspaces)
   end
 
+  @doc """
+  Batch-fetches `{bytes_used, creator}` for `workspaces` in at most 2 SQL
+  queries (`scopes` + `attachment_chunks`), avoiding N+1 queries.
+  """
+  @spec workspaces_usage_and_creators([binary()]) ::
+          %{optional(binary()) => %{bytes_used: non_neg_integer(), creator: binary() | nil}}
+  def workspaces_usage_and_creators([]), do: %{}
+
+  def workspaces_usage_and_creators(workspaces) when is_list(workspaces) do
+    scope_rows =
+      from(s in "scopes",
+        where: s.kind == "workspace" and s.scope_id in ^workspaces,
+        select: {s.scope_id, s.bytes, s.creator}
+      )
+      |> Repo.all()
+      |> Map.new(fn {id, bytes, creator} -> {id, {bytes || 0, creator}} end)
+
+    chunks = chunk_bytes_by_workspace(workspaces)
+
+    Map.new(workspaces, fn ws ->
+      {obj_bytes, creator} = Map.get(scope_rows, ws, {0, nil})
+      {ws, %{bytes_used: obj_bytes + Map.get(chunks, ws, 0), creator: creator}}
+    end)
+  end
+
   @doc "Batch-fetches attachment chunk bytes keyed by workspace ID (avoids N+1 queries)."
   @spec chunk_bytes_by_workspace([binary()]) :: %{optional(binary()) => non_neg_integer()}
   def chunk_bytes_by_workspace([]), do: %{}

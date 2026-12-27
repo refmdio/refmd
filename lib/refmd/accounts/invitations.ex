@@ -20,12 +20,7 @@ defmodule Refmd.Accounts.Invitations do
 
   @doc "Whether `email` has an invitation that no account has accepted yet."
   @spec pending?(String.t()) :: boolean()
-  def pending?(email) do
-    from(i in Invitation,
-      where: fragment("? = ?::citext", i.email, ^email) and is_nil(i.accepted_account)
-    )
-    |> Repo.exists?()
-  end
+  defdelegate pending?(email), to: Refmd.Accounts, as: :pending_invitation?
 
   @doc """
   Records a signed invitation. A later invitation of the same address to the

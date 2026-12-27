@@ -13,7 +13,7 @@ defmodule Refmd.Accounts.Dbsc do
 
   import Ecto.Query
 
-  alias Refmd.Accounts.{DbscSession, SignOut, Token, User}
+  alias Refmd.Accounts.{DbscSession, Token, User}
   alias Refmd.Repo
 
   @cookie_salt "dbsc_bound_cookie"
@@ -26,6 +26,59 @@ defmodule Refmd.Accounts.Dbsc do
   @doc "Lifetime in seconds of the signed short-lived DBSC cookie."
   @spec cookie_max_age() :: pos_integer()
   def cookie_max_age, do: @cookie_max_age
+
+  @doc "DBSC short-lived cookie name (`__Host-` prefixed when HTTPS cookies are enabled)."
+  @spec cookie_name() :: String.t()
+  def cookie_name do
+    if secure_cookies?(), do: "__Host-refmd_dbsc", else: "refmd_dbsc"
+  end
+
+  @doc "Whether the DBSC cookie carries the `Secure` attribute."
+  @spec secure_cookies?() :: boolean()
+  def secure_cookies? do
+    Application.get_env(:refmd, :secure_cookies, false)
+  end
+
+  @doc "Cookie options for `Plug.Conn.put_resp_cookie/4` and `delete_resp_cookie/3`."
+  @spec cookie_opts() :: keyword()
+  def cookie_opts do
+    [
+      path: "/",
+      http_only: true,
+      same_site: "Lax",
+      secure: secure_cookies?(),
+      max_age: @cookie_max_age
+    ]
+  end
+
+  @doc "Cookie attributes string for DBSC JSON session instructions."
+  @spec cookie_attributes() :: String.t()
+  def cookie_attributes do
+    if secure_cookies?() do
+      "Path=/; HttpOnly; SameSite=Lax; Secure"
+    else
+      "Path=/; HttpOnly; SameSite=Lax"
+    end
+  end
+
+  @doc """
+  Formats the RFC 9651 `Secure-Session-Registration` response header value for
+  `challenge`.
+  """
+  @spec registration_header(String.t()) :: String.t()
+  def registration_header(challenge) when is_binary(challenge) do
+    ~s|(ES384 ES256 RS256); path="/api/dbsc/register"; challenge="#{challenge}"|
+  end
+
+  @doc """
+  Formats the RFC 9651 `Secure-Session-Challenge` response header value for
+  `challenge` and `session_id`.
+  """
+  @spec challenge_header(String.t(), String.t()) :: String.t()
+  def challenge_header(challenge, session_id)
+      when is_binary(challenge) and is_binary(session_id) do
+    ~s|"#{challenge}"; id="#{session_id}"|
+  end
 
   @doc """
   Generates the `extra_data` map containing a single-use registration challenge
@@ -191,7 +244,7 @@ defmodule Refmd.Accounts.Dbsc do
          true <- token.purpose == "dbsc",
          true <- DateTime.compare(token.expires_at, now) == :gt,
          {:ok, user} <- Refmd.Accounts.get_active_user(session.user_id),
-         false <- SignOut.revoked?(user, DateTime.to_unix(token.created_at, :millisecond)) do
+         false <- User.revoked?(user, DateTime.to_unix(token.created_at, :millisecond)) do
       {:ok, session}
     else
       _ -> :error

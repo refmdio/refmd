@@ -66,4 +66,12 @@ defmodule Refmd.Accounts.User do
     |> validate_required([:handle])
     |> unique_constraint(:handle, name: :users_unique_handle_index)
   end
+
+  @doc "Whether a credential issued at `issued_ms` predates the user's sign-out."
+  @spec revoked?(t(), integer() | nil) :: boolean()
+  def revoked?(%__MODULE__{signed_out_at: nil}, _issued_ms), do: false
+  def revoked?(_user, nil), do: true
+
+  def revoked?(%__MODULE__{signed_out_at: signed_out_at}, issued_ms),
+    do: issued_ms < DateTime.to_unix(signed_out_at, :millisecond)
 end
