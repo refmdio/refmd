@@ -1,6 +1,6 @@
 .{
     .name = .refmd_sdk,
-    .version = "0.0.0",
+    .version = "0.0.1",
     .fingerprint = 0x8ec13a7a2a3edf49,
     .minimum_zig_version = "0.14.0",
     .paths = .{

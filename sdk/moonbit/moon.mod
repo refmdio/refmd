@@ -1,6 +1,6 @@
 name = "refmdio/sdk"
 
-version = "0.0.0"
+version = "0.0.1"
 
 repository = "https://github.com/refmdio/refmd"
 
