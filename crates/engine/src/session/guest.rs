@@ -326,20 +326,19 @@ async fn fetch_accounts(
     for (account, from) in requests {
         let mut request = account.0.to_vec();
         request.extend_from_slice(&from.to_be_bytes());
-        let Ok(reply) = channel
+        let reply = channel
             .call("account_records", Payload::Binary(request))
             .await
-        else {
-            continue;
-        };
+            .map_err(|error| format!("account_records RPC failed: {error}"))?;
         if reply.status != ReplyStatus::Ok {
-            continue;
+            return Err(format!(
+                "account_records rejected with status {:?}",
+                reply.status
+            ));
         }
-        let Some(batch) =
-            binary(&reply.response).and_then(|bytes| decode::<ObjectBatch>(bytes).ok())
-        else {
-            continue;
-        };
+        let batch = binary(&reply.response)
+            .and_then(|bytes| decode::<ObjectBatch>(bytes).ok())
+            .ok_or_else(|| "invalid account_records response".to_owned())?;
         for stored in &batch.objects {
             if let Ok(AnyObject::AccountRecord(record)) = stored.object.parse() {
                 engine

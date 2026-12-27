@@ -371,33 +371,41 @@ impl Engine {
                     continue;
                 }
                 let mut ws_replayed = 0usize;
+                let mut pending_replay: Vec<refmd_protocol::sync::Object> = Vec::new();
                 let mut replay_row = |raw_object: &[u8]| -> Result<(), Error> {
                     let object: refmd_protocol::sync::Object = decode(raw_object)?;
                     match workspaces.get_mut(&workspace) {
-                        Some(view) => {
-                            let _ = view.replay_object(&object);
-                        }
+                        Some(view) => match view.replay_object(&object) {
+                            Ok(_) => {}
+                            Err(refmd_protocol::sync::Rejection::Pending) => {
+                                pending_replay.push(object);
+                            }
+                            Err(rejection) => {
+                                return Err(Error::Refused(rejection.reason()));
+                            }
+                        },
                         None => match object.parse() {
                             Ok(AnyObject::AuthorizationEntry(entry))
                                 if entry.tbs.workspace == workspace =>
                             {
-                                if let Ok(view) = FederatedWorkspaceView::create_legacy_v1(
+                                let view = FederatedWorkspaceView::create_legacy_v1(
                                     &entry,
                                     accounts.clone(),
-                                ) {
-                                    workspaces.insert(workspace, view);
-                                }
+                                )
+                                .map_err(|rejection| Error::Refused(rejection.reason()))?;
+                                workspaces.insert(workspace, view);
                             }
                             Ok(AnyObject::AuthorizationEntryV2(entry))
                                 if entry.tbs.workspace == workspace =>
                             {
-                                if let Ok(view) =
+                                let view =
                                     FederatedWorkspaceView::create_v2(&entry, accounts.clone())
-                                {
-                                    workspaces.insert(workspace, view);
-                                }
+                                        .map_err(|rejection| Error::Refused(rejection.reason()))?;
+                                workspaces.insert(workspace, view);
                             }
-                            _ => {}
+                            _ => {
+                                pending_replay.push(object);
+                            }
                         },
                     }
                     ws_replayed += 1;
@@ -447,6 +455,32 @@ impl Engine {
                             replay_row(raw_object)?;
                         }
                     }
+                }
+                while !pending_replay.is_empty() {
+                    let mut still_pending = Vec::new();
+                    let mut progressed = false;
+                    let mut last_rejection = refmd_protocol::sync::Rejection::Pending;
+                    for object in pending_replay {
+                        match workspaces.get_mut(&workspace) {
+                            Some(view) => match view.replay_object(&object) {
+                                Ok(_) => progressed = true,
+                                Err(refmd_protocol::sync::Rejection::Pending) => {
+                                    last_rejection = refmd_protocol::sync::Rejection::Pending;
+                                    still_pending.push(object);
+                                }
+                                Err(rejection) => {
+                                    return Err(Error::Refused(rejection.reason()));
+                                }
+                            },
+                            None => {
+                                still_pending.push(object);
+                            }
+                        }
+                    }
+                    if !progressed {
+                        return Err(Error::Refused(last_rejection.reason()));
+                    }
+                    pending_replay = still_pending;
                 }
                 if ws_replayed >= AUTO_CHECKPOINT_REPLAY_THRESHOLD {
                     replayed_per_ws.push((workspace, ws_replayed));

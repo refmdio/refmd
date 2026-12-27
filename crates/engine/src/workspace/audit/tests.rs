@@ -190,7 +190,7 @@ fn losing_view_audit_replaces_the_key_for_the_remaining_holders_only() {
     alice.add_member(workspace, &bob_log, admin, 4).unwrap();
     server.sync(&mut alice).unwrap();
     settle(&mut server, &mut [&mut alice, &mut bob], workspace, 5);
-    assert!(bob.audit_log(workspace).is_ok());
+    assert!(!bob.audit_log(workspace).unwrap().items.is_empty());
     let first_key = *alice
         .workspace(&workspace)
         .unwrap()

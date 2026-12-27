@@ -143,22 +143,15 @@ fn removing_a_member_replaces_the_keys_it_held() {
         .set_document_text(workspace, document, "after", 5)
         .unwrap();
     server.sync(&mut alice).unwrap();
-    let _ = server.catch_up(&mut bob, Scope::Workspace(workspace));
+    server
+        .catch_up(&mut bob, Scope::Workspace(workspace))
+        .unwrap();
+    assert_eq!(bob.load_workspace_key(workspace, new_ws_key).unwrap(), None);
     assert_eq!(
-        bob.load_workspace_key(workspace, new_ws_key)
-            .unwrap_or(None),
+        bob.load_workspace_key(workspace, initial_ws_key).unwrap(),
         None
     );
-    assert_eq!(
-        bob.load_workspace_key(workspace, initial_ws_key)
-            .unwrap_or(None),
-        None
-    );
-    assert!(
-        bob.document_text(workspace, document)
-            .unwrap_or_default()
-            .is_empty()
-    );
+    assert_eq!(bob.document_text(workspace, document).unwrap(), "");
 
     // A member added later recovers the earlier workspace key from the chain.
     let eve_log = alice.account_log(&e).unwrap().clone();

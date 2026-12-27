@@ -17,9 +17,22 @@ use crate::wire::ops::verify_signed;
 use crate::wire::{Hash, Id, Signed};
 
 impl FederatedWorkspaceView {
+    fn was_member_removed(&self, account: &Id) -> bool {
+        self.current_state.accepted_removals.iter().any(|h| {
+            self.dag.node(h).is_some_and(|n| {
+                matches!(
+                    n.operation,
+                    super::super::state_res::NormalizedOp::RemoveMember { account: a }
+                        if a == *account
+                )
+            })
+        })
+    }
+
     pub(super) fn admit_workspace_key_delivery_v2(
         &mut self,
         delivery: &WorkspaceKeyDeliveryV2,
+        replaying: bool,
     ) -> Result<(), Rejection> {
         let content = &delivery.tbs;
         if content.context.workspace != self.dag.workspace() {
@@ -34,19 +47,24 @@ impl FederatedWorkspaceView {
             return Err(Rejection::Invalid);
         }
         let (_, sender_cert, _) = self.verify_member_signer(&content.signer, &state, true, None)?;
-        if !state
+        if !self
+            .current_state
             .members
             .contains_key(&content.context.recipient_account)
-            || !self
-                .current_state
+        {
+            if state
                 .members
                 .contains_key(&content.context.recipient_account)
-        {
-            return Err(Rejection::Forbidden);
+                || self.was_member_removed(&content.context.recipient_account)
+            {
+                return Err(Rejection::Forbidden);
+            }
+            return Err(Rejection::Pending);
         }
         self.check_recipient_encryption_generation(
             &content.context.recipient_account,
             content.context.encryption_generation,
+            replaying,
         )?;
         verify_signed(
             &sender_cert.signing_key,
@@ -59,6 +77,7 @@ impl FederatedWorkspaceView {
     pub(super) fn admit_audit_key_delivery_v2(
         &mut self,
         delivery: &AuditKeyDeliveryV2,
+        replaying: bool,
     ) -> Result<(), Rejection> {
         let content = &delivery.tbs;
         if content.context.workspace != self.dag.workspace() {
@@ -73,21 +92,32 @@ impl FederatedWorkspaceView {
         if !sender_perms.contains(Permission::ViewAudit) {
             return Err(Rejection::Forbidden);
         }
-        let recipient_perms = state
-            .effective_permissions(&content.context.recipient_account, &DeviceKind::Full)
-            .ok_or(Rejection::Forbidden)?;
-        let cur_recipient_perms = self
+        let Some(cur_recipient_perms) = self
             .current_state
             .effective_permissions(&content.context.recipient_account, &DeviceKind::Full)
-            .ok_or(Rejection::Forbidden)?;
-        if !recipient_perms.contains(Permission::ViewAudit)
-            || !cur_recipient_perms.contains(Permission::ViewAudit)
+        else {
+            if state
+                .members
+                .contains_key(&content.context.recipient_account)
+                || self.was_member_removed(&content.context.recipient_account)
+            {
+                return Err(Rejection::Forbidden);
+            }
+            return Err(Rejection::Pending);
+        };
+        if !cur_recipient_perms.contains(Permission::ViewAudit) {
+            return Err(Rejection::Forbidden);
+        }
+        if let Some(recipient_perms) =
+            state.effective_permissions(&content.context.recipient_account, &DeviceKind::Full)
+            && !recipient_perms.contains(Permission::ViewAudit)
         {
             return Err(Rejection::Forbidden);
         }
         self.check_recipient_encryption_generation(
             &content.context.recipient_account,
             content.context.encryption_generation,
+            replaying,
         )?;
         verify_signed(&sender_cert.signing_key, sig_label::AUDIT_KEY_V2, delivery)
             .map_err(|_| Rejection::Invalid)
@@ -308,12 +338,17 @@ impl FederatedWorkspaceView {
             .resource_dags
             .get(&content.resource)
             .ok_or(Rejection::Pending)?;
+        if res_dag.node(&content.resource_key_id).is_none() {
+            return Err(Rejection::Pending);
+        }
         if !res_dag
             .current_at(&self.dag, &content.signer.authorization)
             .contains(&content.resource_key_id)
-            || !res_dag.is_wrapped_for_link(&content.resource_key_id, &link_id)
         {
             return Err(Rejection::Forbidden);
+        }
+        if !res_dag.is_wrapped_for_link(&content.resource_key_id, &link_id) {
+            return Err(Rejection::Pending);
         }
         if content.display_name.sender_certificate != content.signer.certificate {
             return Err(Rejection::Invalid);
@@ -419,6 +454,9 @@ impl FederatedWorkspaceView {
             .resource_dags
             .get(&header.resource)
             .ok_or(Rejection::Pending)?;
+        if res_dag.node(&header.resource_key_id).is_none() {
+            return Err(Rejection::Pending);
+        }
         // Rule 3: content MUST be encrypted under a maximal (non-superseded,
         // non-poisoned) resource key valid at `header.signer.authorization`.
         if !res_dag
@@ -445,7 +483,7 @@ impl FederatedWorkspaceView {
                     return Err(Rejection::Forbidden);
                 }
                 if !res_dag.is_wrapped_for_link(&header.resource_key_id, &link) {
-                    return Err(Rejection::Forbidden);
+                    return Err(Rejection::Pending);
                 }
             }
         }
@@ -479,6 +517,7 @@ impl FederatedWorkspaceView {
     pub(super) fn admit_notification_v2(
         &mut self,
         notification: &NotificationV2,
+        replaying: bool,
     ) -> Result<(), Rejection> {
         let content = &notification.tbs;
         if content.context.workspace != self.dag.workspace() {
@@ -487,19 +526,24 @@ impl FederatedWorkspaceView {
         let state = self.resolve_state(&content.context.signer.authorization)?;
         let (_, sender_cert, _) =
             self.verify_member_signer(&content.context.signer, &state, false, None)?;
-        if !state
+        if !self
+            .current_state
             .members
             .contains_key(&content.context.recipient_account)
-            || !self
-                .current_state
+        {
+            if state
                 .members
                 .contains_key(&content.context.recipient_account)
-        {
-            return Err(Rejection::Forbidden);
+                || self.was_member_removed(&content.context.recipient_account)
+            {
+                return Err(Rejection::Forbidden);
+            }
+            return Err(Rejection::Pending);
         }
         self.check_recipient_encryption_generation(
             &content.context.recipient_account,
             content.context.encryption_generation,
+            replaying,
         )?;
         verify_signed(
             &sender_cert.signing_key,

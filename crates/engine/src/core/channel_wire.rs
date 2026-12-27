@@ -503,7 +503,7 @@ pub async fn request_account_records_on<C: ChannelRpc>(
     let Some(batch) =
         reply_binary(&reply.response).and_then(|bytes| decode::<ObjectBatch>(bytes).ok())
     else {
-        return Ok(Changes::default());
+        return Err(ClientError::Forbidden);
     };
     with_engine(&mut |engine| add_records(engine, &batch))
 }

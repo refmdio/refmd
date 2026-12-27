@@ -30,10 +30,10 @@ impl FederatedWorkspaceView {
     /// member's `AuthorizationEntryV2`) can never pollute `self.dag`.
     pub fn replay_object(&mut self, object: &Object) -> Result<Admitted, Rejection> {
         if self.is_v2() && !object.object_type.changes_view() && object.object_type.is_v2() {
-            return self.admit(object);
+            return self.admit_inner(object, true);
         }
         let saved = self.clone();
-        match self.admit(object) {
+        match self.admit_inner(object, true) {
             Ok(admitted) => Ok(admitted),
             Err(rejection) => {
                 *self = saved;
@@ -51,7 +51,7 @@ impl FederatedWorkspaceView {
         }
         let saved = self.clone();
         for (index, object) in objects.iter().enumerate() {
-            if let Err(rejection) = self.admit(object) {
+            if let Err(rejection) = self.admit_inner(object, true) {
                 *self = saved;
                 return Err((index, rejection));
             }
@@ -175,6 +175,10 @@ impl FederatedWorkspaceView {
     }
 
     fn admit(&mut self, object: &Object) -> Result<Admitted, Rejection> {
+        self.admit_inner(object, false)
+    }
+
+    fn admit_inner(&mut self, object: &Object, replaying: bool) -> Result<Admitted, Rejection> {
         let parsed = object.parse().map_err(|_| Rejection::Invalid)?;
 
         // While still in legacy v1 mode:
@@ -254,13 +258,13 @@ impl FederatedWorkspaceView {
             }
 
             AnyObject::WorkspaceKeyDeliveryV2(delivery) => {
-                self.admit_workspace_key_delivery_v2(delivery)?;
+                self.admit_workspace_key_delivery_v2(delivery, replaying)?;
                 summary.recipient_account = Some(delivery.tbs.context.recipient_account);
                 summary.signer_certificate = Some(delivery.tbs.signer.certificate);
             }
 
             AnyObject::AuditKeyDeliveryV2(delivery) => {
-                self.admit_audit_key_delivery_v2(delivery)?;
+                self.admit_audit_key_delivery_v2(delivery, replaying)?;
                 summary.recipient_account = Some(delivery.tbs.context.recipient_account);
                 summary.signer_certificate = Some(delivery.tbs.signer.certificate);
             }
@@ -374,7 +378,7 @@ impl FederatedWorkspaceView {
             }
 
             AnyObject::NotificationV2(notification) => {
-                self.admit_notification_v2(notification)?;
+                self.admit_notification_v2(notification, replaying)?;
                 summary.recipient_account = Some(notification.tbs.context.recipient_account);
                 summary.signer_certificate = Some(notification.tbs.context.signer.certificate);
             }
@@ -541,12 +545,22 @@ impl FederatedWorkspaceView {
         &self,
         recipient_account: &Id,
         expected_generation: u32,
+        replaying: bool,
     ) -> Result<(), Rejection> {
         let recipient_log = self
             .directory
             .accounts
             .get(recipient_account)
             .ok_or(Rejection::Pending)?;
+        let current_enc = recipient_log.encryption_key().ok_or(Rejection::Pending)?;
+        if expected_generation > current_enc.generation {
+            return Err(Rejection::Pending);
+        }
+        if replaying {
+            // `AccountLog` enforces consecutive generations `0..=current_enc.generation`,
+            // so any generation `<= current_enc.generation` was valid historically.
+            return Ok(());
+        }
         // Must use `usable_encryption_key()` so keys are NEVER delivered to a
         // compromised encryption generation after a full-device revocation.
         let enc_key = recipient_log
@@ -590,8 +604,10 @@ impl FederatedWorkspaceView {
             return Err(Rejection::Forbidden);
         }
         let mut matched: Option<(Id, DeviceCertificate)> = None;
+        let mut any_account_behind = false;
         for (member_id, member) in &state.members {
             let Some(log) = self.directory.accounts.get(member_id) else {
+                any_account_behind = true;
                 continue;
             };
             if log.contains_certificate(&signer.certificate) {
@@ -625,8 +641,15 @@ impl FederatedWorkspaceView {
                 matched = Some((*member_id, cert.clone()));
                 break;
             }
+            if member.fingerprint == log.fingerprint() && signer.account_sequence > log.sequence() {
+                any_account_behind = true;
+            }
         }
-        let (account, cert) = matched.ok_or(Rejection::Forbidden)?;
+        let (account, cert) = matched.ok_or(if any_account_behind {
+            Rejection::Pending
+        } else {
+            Rejection::Forbidden
+        })?;
         if require_full_device && !matches!(cert.kind, DeviceKind::Full) {
             return Err(Rejection::Forbidden);
         }
@@ -706,7 +729,7 @@ mod tests {
         WorkspaceKeyIdContext, WorkspaceSettingsV2, build_resource_key_item_v2,
         seal_update_batch_v2, workspace_key_id, workspace_metadata_key_v2,
     };
-    use crate::testing::TestAccount;
+    use crate::testing::{CloneKey, TestAccount};
     use crate::wire::label::aead;
     use crate::wire::ops::{encrypt_v2, signed};
 
@@ -1027,5 +1050,660 @@ mod tests {
         );
         assert_eq!(view.dag().all_heads(), heads_before);
         assert_eq!(view.dag().current_heads(), current_heads_before);
+    }
+
+    #[test]
+    fn verify_member_signer_returns_pending_when_account_log_is_behind_new_device() {
+        let mut acct = TestAccount::new();
+        let dev1 = acct.device(DeviceKind::Full);
+        let stale_log = acct.log();
+        let ws = Id([0xB1; 16]);
+        let res = Id([0xB2; 16]);
+        let wk = [0x31; 32];
+        let rk = [0x32; 32];
+
+        let wk_id = workspace_key_id(
+            &WorkspaceKeyIdContext {
+                workspace: ws,
+                auth_parents: vec![],
+                key_parents: vec![],
+                author_certificate: dev1.certificate,
+            },
+            &wk,
+        );
+        let meta_ctx = WorkspaceKeyContextId {
+            workspace: ws,
+            workspace_key_id: wk_id,
+        };
+        let meta_key = workspace_metadata_key_v2(&wk, &meta_ctx).unwrap();
+        let private_settings = EncryptedMetadataV2 {
+            workspace_key_id: wk_id,
+            ciphertext: encrypt_v2(
+                meta_key.as_slice(),
+                aead::WORKSPACE_METADATA_V2,
+                &meta_ctx,
+                b"ws",
+                &dev1.certificate,
+                0,
+            )
+            .unwrap(),
+        };
+        let create = signed(
+            &dev1.key,
+            sig_label::AUTHORIZATION_ENTRY_V2,
+            AuthorizationEntryContentV2 {
+                workspace: ws,
+                parents: vec![],
+                auth_parents: vec![],
+                author_account: acct.account,
+                author_account_sequence: stale_log.sequence(),
+                author_certificate: dev1.certificate,
+                created: 1,
+                operation: OperationV2::CreateWorkspace(CreateWorkspaceV2 {
+                    owner_fingerprint: stale_log.fingerprint(),
+                    roles: vec![],
+                    settings: WorkspaceSettingsV2 {
+                        trash_retention_days: 30,
+                        history_retention_days: 30,
+                        private_settings,
+                    },
+                    key_id: wk_id,
+                }),
+            },
+        )
+        .unwrap();
+        let h0 = authorization_entry_hash_v2(&create);
+        let mut view = FederatedWorkspaceView::create_v2(
+            &create,
+            BTreeMap::from([(acct.account, stale_log.clone())]),
+        )
+        .unwrap();
+
+        let rk_item =
+            build_resource_key_item_v2(ws, res, wk_id, &wk, &rk, &[], &dev1.certificate, 0, 0)
+                .unwrap();
+        let rk_id = rk_item.key_id;
+        let rk_obj = AnyObject::ResourceKeysV2(
+            ResourceKeysV2::sign(
+                ws,
+                wk_id,
+                SignerV2 {
+                    authorization: AuthorizationRefV2 { heads: vec![h0] },
+                    account_sequence: stale_log.sequence(),
+                    certificate: dev1.certificate,
+                },
+                vec![rk_item],
+                &dev1.key,
+            )
+            .unwrap(),
+        )
+        .to_object();
+        view.replay_object(&rk_obj).unwrap();
+
+        // Enroll a second device on `acct`, advancing `account_sequence`, without
+        // updating `view`'s AccountLog yet.
+        let dev2 = acct.device(DeviceKind::Full);
+        let fresh_log = acct.log();
+        assert!(fresh_log.sequence() > stale_log.sequence());
+
+        let batch = seal_update_batch_v2(
+            ContentHeaderV2 {
+                workspace: ws,
+                resource: res,
+                resource_key_id: rk_id,
+                signer: SignerV2 {
+                    authorization: AuthorizationRefV2 { heads: vec![h0] },
+                    account_sequence: fresh_log.sequence(),
+                    certificate: dev2.certificate,
+                },
+                sequence: 1,
+            },
+            b"from new device",
+            &rk,
+            &dev2.key,
+            0,
+        )
+        .unwrap();
+        let sub = Submission {
+            objects: vec![AnyObject::UpdateBatchV2(batch).to_object()],
+        };
+
+        // Before `fresh_log` arrives, the view must park this as Pending, NOT Forbidden.
+        assert_eq!(view.apply(&sub), Err((0, Rejection::Pending)));
+
+        // Once `fresh_log` arrives, admission succeeds.
+        view.update_account(fresh_log);
+        assert!(view.apply(&sub).is_ok());
+    }
+
+    #[test]
+    fn recipient_encryption_generation_pending_when_ahead_and_ok_on_historical_replay() {
+        use crate::federation::{AddMemberV2, WorkspaceKeyContextV2, deliver_workspace_key_v2};
+
+        let mut alice = TestAccount::new();
+        let alice_dev = alice.device(DeviceKind::Full);
+        let alice_log = alice.log();
+
+        let mut bob = TestAccount::new();
+        let bob_dev1 = bob.device(DeviceKind::Full);
+        let bob_dev2 = bob.device(DeviceKind::Full);
+        let cert_key = bob.certification.clone_key();
+        bob.push(
+            &cert_key,
+            sig_label::ACCOUNT_ENCRYPTION_KEY,
+            crate::account::AccountRecordBody::AccountEncryptionKey(crate::account::KeyRecord {
+                generation: 0,
+                key: crate::testing::kem_public(),
+            }),
+        );
+        let bob_log_gen0 = bob.log();
+        let bob_enc0 = bob_log_gen0.usable_encryption_key().unwrap().clone();
+        assert_eq!(bob_enc0.generation, 0);
+
+        let ws = Id([0xC1; 16]);
+        let wk = [0x71; 32];
+        let wk_id = workspace_key_id(
+            &WorkspaceKeyIdContext {
+                workspace: ws,
+                auth_parents: vec![],
+                key_parents: vec![],
+                author_certificate: alice_dev.certificate,
+            },
+            &wk,
+        );
+        let meta_ctx = WorkspaceKeyContextId {
+            workspace: ws,
+            workspace_key_id: wk_id,
+        };
+        let meta_key = workspace_metadata_key_v2(&wk, &meta_ctx).unwrap();
+        let private_settings = EncryptedMetadataV2 {
+            workspace_key_id: wk_id,
+            ciphertext: encrypt_v2(
+                meta_key.as_slice(),
+                aead::WORKSPACE_METADATA_V2,
+                &meta_ctx,
+                b"ws",
+                &alice_dev.certificate,
+                0,
+            )
+            .unwrap(),
+        };
+        let create = signed(
+            &alice_dev.key,
+            sig_label::AUTHORIZATION_ENTRY_V2,
+            AuthorizationEntryContentV2 {
+                workspace: ws,
+                parents: vec![],
+                auth_parents: vec![],
+                author_account: alice.account,
+                author_account_sequence: alice_log.sequence(),
+                author_certificate: alice_dev.certificate,
+                created: 1,
+                operation: OperationV2::CreateWorkspace(CreateWorkspaceV2 {
+                    owner_fingerprint: alice_log.fingerprint(),
+                    roles: vec![],
+                    settings: WorkspaceSettingsV2 {
+                        trash_retention_days: 30,
+                        history_retention_days: 30,
+                        private_settings,
+                    },
+                    key_id: wk_id,
+                }),
+            },
+        )
+        .unwrap();
+        let h0 = authorization_entry_hash_v2(&create);
+
+        let mut view = FederatedWorkspaceView::create_v2(
+            &create,
+            BTreeMap::from([
+                (alice.account, alice_log.clone()),
+                (bob.account, bob_log_gen0.clone()),
+            ]),
+        )
+        .unwrap();
+
+        let add_bob = signed(
+            &alice_dev.key,
+            sig_label::AUTHORIZATION_ENTRY_V2,
+            AuthorizationEntryContentV2 {
+                workspace: ws,
+                parents: vec![h0],
+                auth_parents: vec![h0],
+                author_account: alice.account,
+                author_account_sequence: alice_log.sequence(),
+                author_certificate: alice_dev.certificate,
+                created: 2,
+                operation: OperationV2::AddMember(AddMemberV2 {
+                    account: bob.account,
+                    identity_fingerprint: bob_log_gen0.fingerprint(),
+                    role: Id::OWNER_ROLE,
+                    home_server: None,
+                    address: None,
+                }),
+            },
+        )
+        .unwrap();
+        let h_add = authorization_entry_hash_v2(&add_bob);
+        view.replay_object(&AnyObject::AuthorizationEntryV2(add_bob).to_object())
+            .unwrap();
+
+        let signer = SignerV2 {
+            authorization: AuthorizationRefV2 { heads: vec![h_add] },
+            account_sequence: alice_log.sequence(),
+            certificate: alice_dev.certificate,
+        };
+        let delivery_gen0 = AnyObject::WorkspaceKeyDeliveryV2(
+            deliver_workspace_key_v2(
+                WorkspaceKeyContextV2 {
+                    workspace: ws,
+                    workspace_key_id: wk_id,
+                    recipient_account: bob.account,
+                    encryption_generation: 0,
+                },
+                &wk,
+                &bob_enc0.key,
+                signer.clone(),
+                &alice_dev.key,
+            )
+            .unwrap(),
+        )
+        .to_object();
+
+        // Bob revokes dev2 and rotates encryption key to generation 1.
+        let _ = bob_dev1;
+        bob.revoke(&bob_dev2);
+        let cert_key = bob.certification.clone_key();
+        bob.push(
+            &cert_key,
+            sig_label::ACCOUNT_ENCRYPTION_KEY,
+            crate::account::AccountRecordBody::AccountEncryptionKey(crate::account::KeyRecord {
+                generation: 1,
+                key: crate::testing::kem_public(),
+            }),
+        );
+        let bob_log_gen1 = bob.log();
+        let bob_enc1 = bob_log_gen1.usable_encryption_key().unwrap().clone();
+        assert_eq!(bob_enc1.generation, 1);
+
+        let delivery_gen1 = AnyObject::WorkspaceKeyDeliveryV2(
+            deliver_workspace_key_v2(
+                WorkspaceKeyContextV2 {
+                    workspace: ws,
+                    workspace_key_id: wk_id,
+                    recipient_account: bob.account,
+                    encryption_generation: 1,
+                },
+                &wk,
+                &bob_enc1.key,
+                signer,
+                &alice_dev.key,
+            )
+            .unwrap(),
+        )
+        .to_object();
+
+        // 1. View still has bob_log_gen0 -> delivery_gen1 must be Pending (not Invalid).
+        assert_eq!(
+            view.apply(&Submission {
+                objects: vec![delivery_gen1.clone()],
+            }),
+            Err((0, Rejection::Pending))
+        );
+
+        // 2. Update view to bob_log_gen1 -> delivery_gen1 succeeds.
+        view.update_account(bob_log_gen1);
+        assert!(
+            view.apply(&Submission {
+                objects: vec![delivery_gen1],
+            })
+            .is_ok()
+        );
+
+        // 3. Live admission of stale delivery_gen0 is still Invalid,
+        //    but historical replay via `replay_object` succeeds!
+        assert_eq!(
+            view.apply(&Submission {
+                objects: vec![delivery_gen0.clone()],
+            }),
+            Err((0, Rejection::Invalid))
+        );
+        assert!(view.replay_object(&delivery_gen0).is_ok());
+    }
+
+    #[test]
+    fn delivery_before_add_member_returns_pending_and_after_removal_returns_forbidden() {
+        use crate::authorization::RemoveMember;
+        use crate::federation::{AddMemberV2, WorkspaceKeyContextV2, deliver_workspace_key_v2};
+
+        let mut alice = TestAccount::new();
+        let alice_dev = alice.device(DeviceKind::Full);
+        let alice_log = alice.log();
+
+        let mut bob = TestAccount::new();
+        let _bob_dev = bob.device(DeviceKind::Full);
+        let cert_key = bob.certification.clone_key();
+        bob.push(
+            &cert_key,
+            sig_label::ACCOUNT_ENCRYPTION_KEY,
+            crate::account::AccountRecordBody::AccountEncryptionKey(crate::account::KeyRecord {
+                generation: 0,
+                key: crate::testing::kem_public(),
+            }),
+        );
+        let bob_log = bob.log();
+        let bob_enc = bob_log.usable_encryption_key().unwrap().clone();
+
+        let ws = Id([0xD1; 16]);
+        let wk = [0x81; 32];
+        let wk_id = workspace_key_id(
+            &WorkspaceKeyIdContext {
+                workspace: ws,
+                auth_parents: vec![],
+                key_parents: vec![],
+                author_certificate: alice_dev.certificate,
+            },
+            &wk,
+        );
+        let meta_ctx = WorkspaceKeyContextId {
+            workspace: ws,
+            workspace_key_id: wk_id,
+        };
+        let meta_key = workspace_metadata_key_v2(&wk, &meta_ctx).unwrap();
+        let private_settings = EncryptedMetadataV2 {
+            workspace_key_id: wk_id,
+            ciphertext: encrypt_v2(
+                meta_key.as_slice(),
+                aead::WORKSPACE_METADATA_V2,
+                &meta_ctx,
+                b"ws",
+                &alice_dev.certificate,
+                0,
+            )
+            .unwrap(),
+        };
+        let create = signed(
+            &alice_dev.key,
+            sig_label::AUTHORIZATION_ENTRY_V2,
+            AuthorizationEntryContentV2 {
+                workspace: ws,
+                parents: vec![],
+                auth_parents: vec![],
+                author_account: alice.account,
+                author_account_sequence: alice_log.sequence(),
+                author_certificate: alice_dev.certificate,
+                created: 1,
+                operation: OperationV2::CreateWorkspace(CreateWorkspaceV2 {
+                    owner_fingerprint: alice_log.fingerprint(),
+                    roles: vec![],
+                    settings: WorkspaceSettingsV2 {
+                        trash_retention_days: 30,
+                        history_retention_days: 30,
+                        private_settings,
+                    },
+                    key_id: wk_id,
+                }),
+            },
+        )
+        .unwrap();
+        let h0 = authorization_entry_hash_v2(&create);
+
+        let mut view = FederatedWorkspaceView::create_v2(
+            &create,
+            BTreeMap::from([
+                (alice.account, alice_log.clone()),
+                (bob.account, bob_log.clone()),
+            ]),
+        )
+        .unwrap();
+
+        // Delivery citing h0 (before AddMember / AcceptInvite arrives) must be Pending.
+        let delivery = AnyObject::WorkspaceKeyDeliveryV2(
+            deliver_workspace_key_v2(
+                WorkspaceKeyContextV2 {
+                    workspace: ws,
+                    workspace_key_id: wk_id,
+                    recipient_account: bob.account,
+                    encryption_generation: bob_enc.generation,
+                },
+                &wk,
+                &bob_enc.key,
+                SignerV2 {
+                    authorization: AuthorizationRefV2 { heads: vec![h0] },
+                    account_sequence: alice_log.sequence(),
+                    certificate: alice_dev.certificate,
+                },
+                &alice_dev.key,
+            )
+            .unwrap(),
+        )
+        .to_object();
+
+        assert_eq!(
+            view.apply(&Submission {
+                objects: vec![delivery.clone()],
+            }),
+            Err((0, Rejection::Pending))
+        );
+
+        // Once AddMember(bob) arrives, retrying delivery succeeds.
+        let add_bob = signed(
+            &alice_dev.key,
+            sig_label::AUTHORIZATION_ENTRY_V2,
+            AuthorizationEntryContentV2 {
+                workspace: ws,
+                parents: vec![h0],
+                auth_parents: vec![h0],
+                author_account: alice.account,
+                author_account_sequence: alice_log.sequence(),
+                author_certificate: alice_dev.certificate,
+                created: 2,
+                operation: OperationV2::AddMember(AddMemberV2 {
+                    account: bob.account,
+                    identity_fingerprint: bob_log.fingerprint(),
+                    role: Id::OWNER_ROLE,
+                    home_server: None,
+                    address: None,
+                }),
+            },
+        )
+        .unwrap();
+        let h_add = authorization_entry_hash_v2(&add_bob);
+        view.replay_object(&AnyObject::AuthorizationEntryV2(add_bob).to_object())
+            .unwrap();
+        assert!(
+            view.apply(&Submission {
+                objects: vec![delivery.clone()],
+            })
+            .is_ok()
+        );
+
+        // Once bob is removed, delivery to bob must be Forbidden (not Pending).
+        let remove_bob = signed(
+            &alice_dev.key,
+            sig_label::AUTHORIZATION_ENTRY_V2,
+            AuthorizationEntryContentV2 {
+                workspace: ws,
+                parents: vec![h_add],
+                auth_parents: vec![h_add],
+                author_account: alice.account,
+                author_account_sequence: alice_log.sequence(),
+                author_certificate: alice_dev.certificate,
+                created: 3,
+                operation: OperationV2::RemoveMember(RemoveMember {
+                    account: bob.account,
+                }),
+            },
+        )
+        .unwrap();
+        view.replay_object(&AnyObject::AuthorizationEntryV2(remove_bob).to_object())
+            .unwrap();
+        assert_eq!(
+            view.apply(&Submission {
+                objects: vec![delivery],
+            }),
+            Err((0, Rejection::Forbidden))
+        );
+    }
+
+    #[test]
+    fn admit_content_v2_returns_pending_for_unseen_rotated_resource_key() {
+        let mut acct = TestAccount::new();
+        let dev = acct.device(DeviceKind::Full);
+        let log = acct.log();
+        let ws = Id([0xE1; 16]);
+        let res = Id([0xE2; 16]);
+        let wk = [0x91; 32];
+        let rk1 = [0x92; 32];
+        let rk2 = [0x93; 32];
+
+        let wk_id = workspace_key_id(
+            &WorkspaceKeyIdContext {
+                workspace: ws,
+                auth_parents: vec![],
+                key_parents: vec![],
+                author_certificate: dev.certificate,
+            },
+            &wk,
+        );
+        let meta_ctx = WorkspaceKeyContextId {
+            workspace: ws,
+            workspace_key_id: wk_id,
+        };
+        let meta_key = workspace_metadata_key_v2(&wk, &meta_ctx).unwrap();
+        let private_settings = EncryptedMetadataV2 {
+            workspace_key_id: wk_id,
+            ciphertext: encrypt_v2(
+                meta_key.as_slice(),
+                aead::WORKSPACE_METADATA_V2,
+                &meta_ctx,
+                b"ws",
+                &dev.certificate,
+                0,
+            )
+            .unwrap(),
+        };
+        let create = signed(
+            &dev.key,
+            sig_label::AUTHORIZATION_ENTRY_V2,
+            AuthorizationEntryContentV2 {
+                workspace: ws,
+                parents: vec![],
+                auth_parents: vec![],
+                author_account: acct.account,
+                author_account_sequence: log.sequence(),
+                author_certificate: dev.certificate,
+                created: 1,
+                operation: OperationV2::CreateWorkspace(CreateWorkspaceV2 {
+                    owner_fingerprint: log.fingerprint(),
+                    roles: vec![],
+                    settings: WorkspaceSettingsV2 {
+                        trash_retention_days: 30,
+                        history_retention_days: 30,
+                        private_settings,
+                    },
+                    key_id: wk_id,
+                }),
+            },
+        )
+        .unwrap();
+        let h0 = authorization_entry_hash_v2(&create);
+        let mut view = FederatedWorkspaceView::create_v2(
+            &create,
+            BTreeMap::from([(acct.account, log.clone())]),
+        )
+        .unwrap();
+
+        let signer = SignerV2 {
+            authorization: AuthorizationRefV2 { heads: vec![h0] },
+            account_sequence: log.sequence(),
+            certificate: dev.certificate,
+        };
+        let rk1_item =
+            build_resource_key_item_v2(ws, res, wk_id, &wk, &rk1, &[], &dev.certificate, 0, 0)
+                .unwrap();
+        let rk1_id = rk1_item.key_id;
+        let rk1_obj = AnyObject::ResourceKeysV2(
+            ResourceKeysV2::sign(ws, wk_id, signer.clone(), vec![rk1_item], &dev.key).unwrap(),
+        )
+        .to_object();
+        view.replay_object(&rk1_obj).unwrap();
+
+        // Build rotated rk2 (chained onto rk1) and an UpdateBatchV2 under rk2.
+        let rk2_item = build_resource_key_item_v2(
+            ws,
+            res,
+            wk_id,
+            &wk,
+            &rk2,
+            &[(rk1_id, &rk1)],
+            &dev.certificate,
+            1,
+            1,
+        )
+        .unwrap();
+        let rk2_id = rk2_item.key_id;
+        let rk2_obj = AnyObject::ResourceKeysV2(
+            ResourceKeysV2::sign(ws, wk_id, signer.clone(), vec![rk2_item], &dev.key).unwrap(),
+        )
+        .to_object();
+
+        let update_rk2 = AnyObject::UpdateBatchV2(
+            seal_update_batch_v2(
+                ContentHeaderV2 {
+                    workspace: ws,
+                    resource: res,
+                    resource_key_id: rk2_id,
+                    signer: signer.clone(),
+                    sequence: 1,
+                },
+                b"encrypted under rk2",
+                &rk2,
+                &dev.key,
+                0,
+            )
+            .unwrap(),
+        )
+        .to_object();
+
+        // Before rk2_obj arrives, update_rk2 must be Pending (not Forbidden).
+        assert_eq!(
+            view.apply(&Submission {
+                objects: vec![update_rk2.clone()],
+            }),
+            Err((0, Rejection::Pending))
+        );
+
+        // Once rk2_obj arrives, update_rk2 succeeds, while superseded rk1 is Forbidden.
+        view.replay_object(&rk2_obj).unwrap();
+        assert!(
+            view.apply(&Submission {
+                objects: vec![update_rk2],
+            })
+            .is_ok()
+        );
+        let stale_rk1_update = AnyObject::UpdateBatchV2(
+            seal_update_batch_v2(
+                ContentHeaderV2 {
+                    workspace: ws,
+                    resource: res,
+                    resource_key_id: rk1_id,
+                    signer,
+                    sequence: 2,
+                },
+                b"stale rk1",
+                &rk1,
+                &dev.key,
+                1,
+            )
+            .unwrap(),
+        )
+        .to_object();
+        assert_eq!(
+            view.apply(&Submission {
+                objects: vec![stale_rk1_update],
+            }),
+            Err((0, Rejection::Forbidden))
+        );
     }
 }

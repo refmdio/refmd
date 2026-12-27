@@ -103,20 +103,25 @@ pub(crate) async fn fetch_opened<H: SyncHost>(
     host: &H,
     joined: &BTreeMap<Scope, H::Channel>,
 ) -> Result<(), H::Error> {
-    // Each stays requested, and shown as loading, until its fetch ends.
+    // Each stays requested, and shown as loading, until its fetch succeeds.
     let requested = host.pending_fetches()?;
     for (workspace, resource) in requested {
-        let mut changes = Changes::default();
         let held = host.with_engine(|engine| engine.holds_document(workspace, resource))?;
-        if let Some(channel) = joined.get(&Scope::Workspace(workspace))
-            && !held
-            && let Ok(fetched) = host.fetch_resource(channel, resource).await
-        {
-            changes = fetched;
+        if held {
+            host.finish_fetch(workspace, resource)?;
+            let mut changes = Changes::default();
+            changes.documents.insert((workspace, resource));
+            host.emit_changed(changes);
+            continue;
         }
-        host.finish_fetch(workspace, resource)?;
-        changes.documents.insert((workspace, resource));
-        host.emit_changed(changes);
+        let Some(channel) = joined.get(&Scope::Workspace(workspace)) else {
+            continue;
+        };
+        if let Ok(mut changes) = host.fetch_resource(channel, resource).await {
+            host.finish_fetch(workspace, resource)?;
+            changes.documents.insert((workspace, resource));
+            host.emit_changed(changes);
+        }
     }
     Ok(())
 }
@@ -360,9 +365,10 @@ pub(crate) async fn flush_scope<H: SyncHost>(
         }
         if !RETRYABLE.contains(&reason.as_str()) {
             // A change the server will never accept would block every later
-            // one; it is dropped and reported.
+            // one; remove the exact head item that `flush_channel` attempted
+            // (ordered by `engine.sendable(scope)` tier, not raw outbox ID).
             host.with_engine(|engine| {
-                if let Some(first) = outbox::pending(engine.store().connection(), scope)?.first() {
+                if let Some(first) = engine.sendable(scope)?.first() {
                     outbox::remove(engine.store().connection(), first.id)?;
                 }
                 Ok(())

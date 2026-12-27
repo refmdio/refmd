@@ -74,19 +74,22 @@ impl Engine {
             }
         }
         let before = self.covering_links(workspace, resource)?;
+        let after = self.covering_links_under(workspace, resource, Some(parent))?;
+        // A move under different share links replaces the keys of what moved
+        // before sealing the post-move metadata change (key hierarchy, sections
+        // 5.4 and 5.5), then wraps the new keys for the links that cover it now.
+        let moved = if before != after {
+            let moved = self.subtree(workspace, resource)?;
+            self.replace_resource_keys(workspace, &moved, created)?;
+            moved
+        } else {
+            Vec::new()
+        };
         self.edit_document(workspace, resource, created, |document| {
             document.set_parent(parent)
         })?;
-        // A move under different share links replaces the keys of what moved
-        // (key hierarchy, sections 5.4 and 5.5), and wraps them for the links
-        // that cover it now.
-        let after = self.covering_links(workspace, resource)?;
-        if before != after {
-            let moved = self.subtree(workspace, resource)?;
-            self.replace_resource_keys(workspace, &moved, created)?;
-            for item in moved {
-                self.wrap_for_covering_links(workspace, item, created)?;
-            }
+        for item in moved {
+            self.wrap_for_covering_links(workspace, item, created)?;
         }
         self.record_audit(
             workspace,

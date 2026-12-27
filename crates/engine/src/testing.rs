@@ -171,11 +171,12 @@ impl LocalServer {
     }
 
     /// Sends an engine's outbox for a scope, as its client would, removing
-    /// what was admitted.
+    /// what was admitted. Returns an error if the server rejects any queued
+    /// submission so tests never silently swallow rejected outbox items.
     pub fn flush(&mut self, engine: &mut Engine, scope: Scope) -> Result<(), Error> {
         for item in engine.sendable(scope)? {
             if !self.submit(scope, &item.submission) {
-                break;
+                return Err(Error::Internal("LocalServer rejected outbox submission"));
             }
             let positions = self.last_positions(scope, item.submission.objects.len());
             engine.acknowledge(&item, &positions)?;
@@ -184,7 +185,7 @@ impl LocalServer {
     }
 
     /// The positions of the last `count` objects stored in a scope.
-    fn last_positions(&self, scope: Scope, count: usize) -> Vec<u64> {
+    pub fn last_positions(&self, scope: Scope, count: usize) -> Vec<u64> {
         let stored = match scope {
             Scope::Account(account) => self.accounts.get(&account).map(|(_, stored)| stored),
             Scope::Workspace(workspace) => {

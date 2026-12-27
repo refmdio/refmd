@@ -476,10 +476,29 @@ impl Engine {
         workspace: Id,
         resource: Id,
     ) -> Result<std::collections::BTreeSet<Id>, Error> {
+        self.covering_links_under(workspace, resource, None)
+    }
+
+    /// The active links that cover `resource`, optionally evaluating its
+    /// ancestor chain as if its immediate parent were `parent_override`.
+    pub(crate) fn covering_links_under(
+        &self,
+        workspace: Id,
+        resource: Id,
+        parent_override: Option<Option<Id>>,
+    ) -> Result<std::collections::BTreeSet<Id>, Error> {
         if self.workspace(&workspace).is_none() && self.has_pending_workspace_creation(workspace)? {
             return Ok(std::collections::BTreeSet::new());
         }
-        let ancestors = self.ancestors(workspace, resource)?;
+        let ancestors = match parent_override {
+            None => self.ancestors(workspace, resource)?,
+            Some(None) => vec![resource],
+            Some(Some(parent)) => {
+                let mut chain = vec![resource];
+                chain.extend(self.ancestors(workspace, parent)?);
+                chain
+            }
+        };
         Ok(self
             .share_links(workspace)?
             .into_iter()

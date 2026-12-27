@@ -228,7 +228,24 @@ impl Engine {
         // references it, while keeping all control/key submissions strictly
         // ahead of both.
         if matches!(scope, Scope::Workspace(_)) && queued.len() > 1 {
-            queued.sort_by_key(workspace_outbox_tier);
+            // Key-replacing `ResourceKeysV2` submissions supersede an existing
+            // resource key at the current authorization frontier, so earlier
+            // edits sealed under the superseded key must never be reordered
+            // after the rotation, and post-rotation edits must never be
+            // reordered ahead of it. Sort by `workspace_outbox_tier` within
+            // each contiguous slice between rotation barriers.
+            let mut start = 0;
+            for idx in 0..queued.len() {
+                if is_resource_key_replacement(&queued[idx]) {
+                    if idx > start + 1 {
+                        queued[start..idx].sort_by_key(workspace_outbox_tier);
+                    }
+                    start = idx + 1;
+                }
+            }
+            if queued.len() > start + 1 {
+                queued[start..].sort_by_key(workspace_outbox_tier);
+            }
         }
         Ok(queued)
     }
@@ -291,6 +308,18 @@ impl Engine {
                 sequence: record.tbs.sequence,
             }))
     }
+}
+
+fn is_resource_key_replacement(item: &crate::outbox::Queued) -> bool {
+    use refmd_protocol::sync::{AnyObject, ObjectType};
+    item.submission.objects.iter().any(|object| {
+        object.object_type == ObjectType::ResourceKeysV2
+            && matches!(
+                object.parse(),
+                Ok(AnyObject::ResourceKeysV2(batch))
+                    if batch.items.iter().any(|rk| !rk.key_parents.is_empty())
+            )
+    })
 }
 
 fn workspace_outbox_tier(item: &crate::outbox::Queued) -> u8 {

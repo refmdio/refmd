@@ -1061,6 +1061,7 @@ struct GuestMockState {
     send_removed: bool,
     uploaded_chunks: Vec<String>,
     guest_cert_hash: Option<refmd_protocol::wire::Hash>,
+    admitted_certs: std::collections::BTreeSet<refmd_protocol::wire::Hash>,
     workspace: Id,
     link: Id,
 }
@@ -1244,15 +1245,21 @@ fn spawn_guest_mock_server(state: Arc<Mutex<GuestMockState>>) -> String {
                     && let Ok(cert_bytes) = Base64UrlUnpadded::decode_vec(cert_b64)
                     && let Ok(cert) = decode::<GuestCertificate>(&cert_bytes)
                 {
+                    let cert_hash = refmd_protocol::keys::guest_certificate_hash(&cert);
                     let mut st = state.lock().unwrap();
-                    st.guest_cert_hash = Some(refmd_protocol::keys::guest_certificate_hash(&cert));
-                    let ws = st.workspace;
-                    let _ = st.server.submit(
-                        crate::Scope::Workspace(ws),
-                        &Submission {
-                            objects: vec![AnyObject::GuestCertificate(cert).to_object()],
-                        },
-                    );
+                    st.guest_cert_hash = Some(cert_hash);
+                    if st.admitted_certs.insert(cert_hash) {
+                        let ws = st.workspace;
+                        assert!(
+                            st.server.submit(
+                                crate::Scope::Workspace(ws),
+                                &Submission {
+                                    objects: vec![AnyObject::GuestCertificate(cert).to_object()],
+                                },
+                            ),
+                            "LocalServer must admit newly registered GuestCertificate"
+                        );
+                    }
                 }
                 ("200 OK", r#"{"token":"guest-token-1"}"#.to_owned())
             } else if first_line.starts_with("PUT /api/guests/workspaces/") {
@@ -1300,6 +1307,7 @@ fn guest_link_session_syncs_edits_uploads_chunks_reopens_and_handles_errors() {
         send_removed: false,
         uploaded_chunks: Vec::new(),
         guest_cert_hash: None,
+        admitted_certs: std::collections::BTreeSet::new(),
         workspace,
         link,
     }));
@@ -1340,13 +1348,39 @@ fn guest_link_session_syncs_edits_uploads_chunks_reopens_and_handles_errors() {
             "Edited by guest"
         );
 
-        // 2. Permanent submit rejection clears the outbox item and surfaces the
-        //    refusal directly without masking it behind a token-renewal retry;
-        //    retryable rejection keeps the item in the outbox and fails.
+        // 2. Retryable rejection keeps the item in the outbox and converges once
+        //    cleared; permanent submit rejection clears the blocked outbox item
+        //    and surfaces the refusal directly without masking it behind a retry.
+        state.lock().unwrap().submit_reject = Some("rate_limited");
+        mem_session
+            .engine_mut()
+            .set_document_text(doc, "Rate limited edit", 12)
+            .unwrap();
+        let err = mem_session.sync(Duration::from_secs(30)).await.unwrap_err();
+        assert!(err.contains("rate_limited"), "got: {err}");
+        assert!(
+            !crate::outbox::pending(
+                mem_session.engine().store().connection(),
+                crate::Scope::Workspace(workspace),
+            )
+            .unwrap()
+            .is_empty(),
+            "retryable rejection must preserve the queued outbox item"
+        );
+        state.lock().unwrap().submit_reject = None;
+        // Now that rate_limited clears, the preserved outbox item flushes cleanly
+        // and converges across both member and subsequent guest sessions.
+        mem_session.sync(Duration::from_secs(30)).await.unwrap();
+        state.lock().unwrap().server.sync(&mut alice).unwrap();
+        assert_eq!(
+            alice.document_text(workspace, doc).unwrap(),
+            "Rate limited edit"
+        );
+
         state.lock().unwrap().submit_reject = Some("forbidden");
         mem_session
             .engine_mut()
-            .set_document_text(doc, "Rejected edit", 12)
+            .set_document_text(doc, "Rejected edit", 13)
             .unwrap();
         let forbidden_err = mem_session.sync(Duration::from_secs(30)).await.unwrap_err();
         assert!(forbidden_err.contains("forbidden"), "got: {forbidden_err}");
@@ -1359,16 +1393,7 @@ fn guest_link_session_syncs_edits_uploads_chunks_reopens_and_handles_errors() {
             .is_empty(),
             "non-retryable rejection must drop the blocked outbox item"
         );
-        state.lock().unwrap().submit_reject = Some("rate_limited");
-        mem_session
-            .engine_mut()
-            .set_document_text(doc, "Rate limited edit", 13)
-            .unwrap();
-        let err = mem_session.sync(Duration::from_secs(30)).await.unwrap_err();
-        assert!(err.contains("rate_limited"), "got: {err}");
         state.lock().unwrap().submit_reject = None;
-        // Now that rate_limited clears, the preserved outbox item flushes cleanly.
-        mem_session.sync(Duration::from_secs(30)).await.unwrap();
 
         // 3. Persistent open_path: create, reopen, and reject mismatched ShareLinkUrl.
         let dir = tempfile::tempdir().unwrap();
@@ -1380,7 +1405,7 @@ fn guest_link_session_syncs_edits_uploads_chunks_reopens_and_handles_errors() {
         disk_session.sync(Duration::from_secs(30)).await.unwrap();
         assert_eq!(
             disk_session.engine().document_text(doc).unwrap(),
-            "Edited by guest"
+            "Rate limited edit"
         );
         drop(disk_session);
 
@@ -1390,7 +1415,7 @@ fn guest_link_session_syncs_edits_uploads_chunks_reopens_and_handles_errors() {
             .unwrap();
         assert_eq!(
             reopened.engine().document_text(doc).unwrap(),
-            "Edited by guest"
+            "Rate limited edit"
         );
         drop(reopened);
 

@@ -90,13 +90,47 @@ fn links_wrap_what_they_cover_and_revocation_replaces_keys() {
     assert!(wrapped(&alice, workspace, notes, link));
 
     // Moving a document out of the shared folder replaces its key, which the
-    // link no longer receives; moving one in wraps it.
+    // link no longer receives; moving one in wraps it. Even an un-synced edit
+    // queued under the pre-move key before `move_document` is admitted cleanly
+    // ahead of the key rotation and replicated to collaborators along with the
+    // updated parent metadata.
+    let (mut bob, bob_id) = crate::testing::person(&mut server);
+    crate::testing::learn(&mut alice, &bob);
+    let editor = crate::testing::role(&alice, workspace, "Editor");
+    let bob_log = alice.account_log(&bob_id).unwrap().clone();
+    alice.add_member(workspace, &bob_log, editor, 5).unwrap();
+    server.sync(&mut alice).unwrap();
+    server.sync(&mut bob).unwrap();
+
     let before = active_key_ids(&alice, workspace, plan);
+    alice
+        .set_document_text(workspace, plan, "offline before move", 6)
+        .unwrap();
     alice.move_document(workspace, plan, None, 6).unwrap();
     alice
         .move_document(workspace, private, Some(shared), 6)
         .unwrap();
     server.sync(&mut alice).unwrap();
+    server.sync(&mut bob).unwrap();
+    assert_eq!(
+        bob.document_text(workspace, plan).unwrap(),
+        "offline before move"
+    );
+    let bob_docs = bob.documents(workspace).unwrap();
+    assert_eq!(
+        bob_docs
+            .iter()
+            .find(|d| d.resource == plan)
+            .and_then(|d| d.parent),
+        None
+    );
+    assert_eq!(
+        bob_docs
+            .iter()
+            .find(|d| d.resource == private)
+            .and_then(|d| d.parent),
+        Some(shared)
+    );
     assert_ne!(active_key_ids(&alice, workspace, plan), before);
     assert!(!wrapped(&alice, workspace, plan, link));
     assert!(wrapped(&alice, workspace, private, link));

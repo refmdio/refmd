@@ -361,18 +361,280 @@ fn offline_trash_then_purge_delivers_tombstone_after_prior_content_updates() {
 
     // Every queued outbox item must be admitted cleanly in causal order without
     // ResourcePurgeTombstoneV2 jumping ahead of UpdateBatchV2 / ResourceTrashEventV2.
-    for item in alice.sendable(Scope::Workspace(ws)).unwrap() {
-        assert!(
-            server.submit(Scope::Workspace(ws), &item.submission),
-            "server rejected offline trash-then-purge outbox item: {:?}",
-            item.submission
-                .objects
-                .iter()
-                .map(|o| o.object_type)
-                .collect::<Vec<_>>()
-        );
-    }
+    // `server.sync` now enforces strict admission on every queued outbox submission.
     server.sync(&mut alice).unwrap();
+    assert!(!alice.has_outbox(Scope::Workspace(ws)).unwrap());
     assert!(alice.documents(ws).unwrap().is_empty());
     assert!(alice.trashed_documents(ws).unwrap().is_empty());
+}
+
+// ============================================================================
+// 6. Out-of-Order Pending Convergence & Post-Checkpoint Encryption Key Replay
+// ============================================================================
+
+#[test]
+fn out_of_order_new_device_edit_parks_pending_and_converges_after_account_record() {
+    let mut server = LocalServer::default();
+    let (mut alice, alice_id) = person(&mut server);
+    let (mut bob, bob_id) = person(&mut server);
+    learn(&mut alice, &bob);
+
+    let ws = alice.create_workspace("OutOfOrderDevice", 2).unwrap();
+    server.sync(&mut alice).unwrap();
+    let editor = role(&alice, ws, "Editor");
+    let bob_log = alice.account_log(&bob_id).unwrap().clone();
+    alice.add_member(ws, &bob_log, editor, 3).unwrap();
+    let doc = alice
+        .create_document(ws, "Doc", KIND_MARKDOWN, None, 4)
+        .unwrap();
+    alice.set_document_text(ws, doc, "Initial", 5).unwrap();
+    server.sync(&mut alice).unwrap();
+    server.sync(&mut bob).unwrap();
+    assert_eq!(bob.document_text(ws, doc).unwrap(), "Initial");
+
+    // Alice enrolls a second full device (`laptop`) and edits `doc`.
+    let mut laptop = engine();
+    enroll_device(
+        &mut server,
+        &mut alice,
+        &mut laptop,
+        "Alice Laptop",
+        DeviceAccess::Full,
+        10,
+    )
+    .unwrap();
+    laptop
+        .set_document_text(ws, doc, "Edited from newly enrolled laptop", 15)
+        .unwrap();
+    server.flush(&mut laptop, Scope::Workspace(ws)).unwrap();
+
+    // Bob receives the workspace stream BEFORE fetching Alice's updated AccountRecord.
+    // The edit must be parked as Pending (status = 0), not rejected as Forbidden!
+    server.catch_up(&mut bob, Scope::Workspace(ws)).unwrap();
+    let pending_count: i64 = bob
+        .store()
+        .connection()
+        .query_row(
+            "SELECT COUNT(*) FROM objects WHERE scope_kind = 1 AND scope_id = ?1 AND status = 0",
+            [ws.0.as_slice()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(
+        pending_count > 0,
+        "edit from unfetched enrolled device must park as Pending (status = 0)"
+    );
+
+    // Once Bob receives Alice's updated AccountLog and retries pending objects,
+    // the parked edit admits and converges cleanly.
+    for record in server.account_records(alice_id) {
+        if bob
+            .account_log(&alice_id)
+            .is_none_or(|log| record.tbs.sequence > log.sequence())
+        {
+            bob.add_account_record(alice_id, &record).unwrap();
+        }
+    }
+    bob.retry_pending(ws).unwrap();
+    let remaining_pending: i64 = bob
+        .store()
+        .connection()
+        .query_row(
+            "SELECT COUNT(*) FROM objects WHERE scope_kind = 1 AND scope_id = ?1 AND status = 0",
+            [ws.0.as_slice()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(remaining_pending, 0);
+    assert_eq!(
+        bob.document_text(ws, doc).unwrap(),
+        "Edited from newly enrolled laptop"
+    );
+}
+
+#[test]
+fn out_of_order_rotated_resource_key_edit_parks_pending_and_converges_after_key_arrival() {
+    use refmd_protocol::sync::ObjectBatch;
+
+    let mut server = LocalServer::default();
+    let (mut alice, _) = person(&mut server);
+    let (mut bob, bob_id) = person(&mut server);
+    let (mut carol, carol_id) = person(&mut server);
+    learn(&mut alice, &bob);
+    learn(&mut alice, &carol);
+
+    let ws = alice.create_workspace("OutOfOrderKeys", 2).unwrap();
+    server.sync(&mut alice).unwrap();
+    let editor = role(&alice, ws, "Editor");
+    let bob_log = alice.account_log(&bob_id).unwrap().clone();
+    let carol_log = alice.account_log(&carol_id).unwrap().clone();
+    alice.add_member(ws, &bob_log, editor, 3).unwrap();
+    alice.add_member(ws, &carol_log, editor, 4).unwrap();
+    let doc = alice
+        .create_document(ws, "Doc", KIND_MARKDOWN, None, 5)
+        .unwrap();
+    alice.set_document_text(ws, doc, "Before", 6).unwrap();
+    server.sync(&mut alice).unwrap();
+    server.sync(&mut bob).unwrap();
+    server.sync(&mut carol).unwrap();
+    let bob_cursor_before = bob.cursor(Scope::Workspace(ws)).unwrap();
+
+    // Alice removes Carol (rotating workspace & resource keys) and edits `doc`
+    // under the newly rotated resource key.
+    alice
+        .change_members(ws, crate::Intent::RemoveMember { account: carol_id }, 10)
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+    alice
+        .set_document_text(ws, doc, "After key rotation", 11)
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+
+    let delta = server.scope_batch(Scope::Workspace(ws), bob_cursor_before, true);
+    let (update_objs, prereq_objs): (Vec<_>, Vec<_>) =
+        delta.objects.into_iter().partition(|stored| {
+            matches!(
+                stored.object.parse(),
+                Ok(AnyObject::UpdateBatchV2(_) | AnyObject::SnapshotV2(_))
+            )
+        });
+    assert!(!update_objs.is_empty());
+    assert!(!prereq_objs.is_empty());
+
+    // Deliver the rotated-key UpdateBatchV2 to Bob FIRST (simulating S2S/backfill
+    // out-of-order arrival ahead of ResourceKeysV2 & WorkspaceKeyDeliveryV2).
+    bob.ingest(
+        Scope::Workspace(ws),
+        &ObjectBatch {
+            objects: update_objs,
+            caught_up: false,
+        },
+    )
+    .unwrap();
+    let pending_count: i64 = bob
+        .store()
+        .connection()
+        .query_row(
+            "SELECT COUNT(*) FROM objects WHERE scope_kind = 1 AND scope_id = ?1 AND status = 0",
+            [ws.0.as_slice()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(
+        pending_count > 0,
+        "rotated-key UpdateBatchV2 arriving before ResourceKeysV2 must park as Pending"
+    );
+
+    // Now deliver the AuthorizationEntryV2, WorkspaceKeyDeliveryV2, and ResourceKeysV2.
+    bob.ingest(
+        Scope::Workspace(ws),
+        &ObjectBatch {
+            objects: prereq_objs,
+            caught_up: true,
+        },
+    )
+    .unwrap();
+    bob.retry_pending(ws).unwrap();
+    assert_eq!(bob.document_text(ws, doc).unwrap(), "After key rotation");
+}
+
+#[test]
+fn reopen_replays_post_checkpoint_deliveries_across_account_encryption_key_rotation() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("owner.db");
+    let db_key = DatabaseKey::generate().unwrap();
+    let mut server = LocalServer::default();
+
+    let (ws, doc) = {
+        let store = Store::open(&db_path, &db_key).unwrap();
+        let mut desktop = crate::Engine::open(store).unwrap();
+        let created = desktop.create_account(1).unwrap();
+        let recovery_key = created.recovery_key;
+        server.sync(&mut desktop).unwrap();
+
+        let ws = desktop.create_workspace("ReplayAcrossRotation", 2).unwrap();
+        server.sync(&mut desktop).unwrap();
+        let doc = desktop
+            .create_document(ws, "Doc", KIND_MARKDOWN, None, 3)
+            .unwrap();
+        // Generate >= AUTO_CHECKPOINT_REPLAY_THRESHOLD objects and persist a
+        // checkpoint at encryption generation 0 by reopening once.
+        for i in 0..35u64 {
+            desktop
+                .set_document_text(ws, doc, &format!("gen0-{i}"), 10 + i)
+                .unwrap();
+        }
+        server.sync(&mut desktop).unwrap();
+        drop(desktop);
+
+        // Reopen triggers auto-checkpoint at generation 0.
+        let store = Store::open(&db_path, &db_key).unwrap();
+        let mut desktop = crate::Engine::open(store).unwrap();
+        let cp_count: i64 = desktop
+            .store()
+            .connection()
+            .query_row("SELECT COUNT(*) FROM workspace_checkpoints", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(cp_count, 1);
+
+        // Enroll and then revoke a second full device so `desktop`'s account
+        // rotates its encryption key from generation 0 -> generation 1, while
+        // adding a second member (`bob`) so workspace key deliveries exist both
+        // before and after encryption generation rotation!
+        let (mut bob, bob_id) = person(&mut server);
+        learn(&mut desktop, &bob);
+        let editor = role(&desktop, ws, "Editor");
+        let bob_log = desktop.account_log(&bob_id).unwrap().clone();
+        desktop.add_member(ws, &bob_log, editor, 60).unwrap();
+        server.sync(&mut desktop).unwrap();
+        server.sync(&mut bob).unwrap();
+
+        // Force checkpoint back to an earlier position (or delete checkpoint) so
+        // `Engine::open` replays historical gen-0 WorkspaceKeyDeliveryV2 objects
+        // against `fresh_accounts` whose current encryption key is now gen 1!
+        let mut laptop = engine();
+        enroll_device(
+            &mut server,
+            &mut desktop,
+            &mut laptop,
+            "TempLaptop",
+            DeviceAccess::Full,
+            70,
+        )
+        .unwrap();
+        let laptop_id = desktop
+            .devices()
+            .unwrap()
+            .into_iter()
+            .find(|d| d.name.as_deref() == Some("TempLaptop"))
+            .unwrap()
+            .device;
+        desktop
+            .revoke_device(laptop_id, Some(&recovery_key), 80)
+            .unwrap();
+        server.sync(&mut desktop).unwrap();
+        server.sync(&mut desktop).unwrap();
+        desktop
+            .set_document_text(ws, doc, "after-enc-gen-rotation", 90)
+            .unwrap();
+        server.sync(&mut desktop).unwrap();
+
+        // Delete workspace_checkpoints so full replay runs against gen-1 AccountLog.
+        desktop
+            .store()
+            .connection()
+            .execute("DELETE FROM workspace_checkpoints", [])
+            .unwrap();
+        (ws, doc)
+    };
+
+    // Reopening must succeed without rejecting historical gen-0 key deliveries!
+    let reopened_store = Store::open(&db_path, &db_key).unwrap();
+    let reopened = crate::Engine::open(reopened_store).unwrap();
+    assert_eq!(
+        reopened.document_text(ws, doc).unwrap(),
+        "after-enc-gen-rotation"
+    );
 }

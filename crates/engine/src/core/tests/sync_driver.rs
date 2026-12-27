@@ -40,6 +40,7 @@ struct FakeHost {
     server: Mutex<LocalServer>,
     pending_fetches: Mutex<Vec<(Id, Id)>>,
     fail_join: Mutex<BTreeSet<Scope>>,
+    fail_fetch: Mutex<bool>,
     next_flush_override: Mutex<Option<Vec<Sent>>>,
     resource_request_reply: Mutex<Option<Result<(), String>>>,
     lookup_map: Mutex<BTreeMap<String, Id>>,
@@ -56,6 +57,7 @@ impl FakeHost {
             server: Mutex::new(server),
             pending_fetches: Mutex::default(),
             fail_join: Mutex::default(),
+            fail_fetch: Mutex::default(),
             next_flush_override: Mutex::default(),
             resource_request_reply: Mutex::default(),
             lookup_map: Mutex::default(),
@@ -171,7 +173,7 @@ impl SyncHost for FakeHost {
         let mut results = Vec::new();
         for item in eng.sendable(scope)? {
             if srv.submit(scope, &item.submission) {
-                let positions = (1..=item.submission.objects.len() as u64).collect::<Vec<_>>();
+                let positions = srv.last_positions(scope, item.submission.objects.len());
                 eng.acknowledge(&item, &positions)?;
                 results.push(Sent::Stored(positions));
             } else {
@@ -191,6 +193,9 @@ impl SyncHost for FakeHost {
             .unwrap()
             .fetched_resources
             .push((workspace, resource));
+        if *self.fail_fetch.lock().unwrap() {
+            return Err(());
+        }
         let batch = self
             .server
             .lock()
@@ -338,18 +343,96 @@ fn join_workspace_and_fetch_opened_state_transitions() {
         join_workspace(&host, &mut joined, workspace).await;
         assert_eq!(joined.len(), 1);
 
-        // fetch_opened skips already-held doc and fetches unheld doc.
+        // fetch_opened keeps pending_fetches intact when fetch_resource fails,
+        // and only finishes them once fetch_resource succeeds.
         host.pending_fetches
             .lock()
             .unwrap()
             .extend([(workspace, doc), (workspace, missing_doc)]);
+        *host.fail_fetch.lock().unwrap() = true;
+        fetch_opened(&host, &joined).await.unwrap();
+        assert_eq!(
+            *host.pending_fetches.lock().unwrap(),
+            vec![(workspace, missing_doc)],
+            "failed fetch_resource must leave unheld resource in pending_fetches for retry"
+        );
+
+        *host.fail_fetch.lock().unwrap() = false;
         fetch_opened(&host, &joined).await.unwrap();
         assert!(host.pending_fetches.lock().unwrap().is_empty());
         assert_eq!(
             host.recorded.lock().unwrap().fetched_resources,
-            vec![(workspace, missing_doc)]
+            vec![(workspace, missing_doc), (workspace, missing_doc)]
         );
     });
+}
+
+#[test]
+fn flush_scope_permanent_rejection_drops_attempted_tier_without_losing_older_outbox_edit() {
+    let mut server = LocalServer::default();
+    let (mut alice, _) = person(&mut server);
+    let (mut bob, b) = person(&mut server);
+    learn(&mut alice, &bob);
+    let workspace = alice.create_workspace("TierOrder", 2).unwrap();
+    server.sync(&mut alice).unwrap();
+    let editor = role(&alice, workspace, "Editor");
+    let bob_log = alice.account_log(&b).unwrap().clone();
+    alice.add_member(workspace, &bob_log, editor, 3).unwrap();
+    let doc = alice
+        .create_document(workspace, "Doc", KIND_MARKDOWN, None, 4)
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+    server.sync(&mut bob).unwrap();
+
+    // Queue a tier-2 UpdateBatchV2 FIRST (lower outbox.id), then mark the
+    // attachment chunk uploaded so the tier-1 AttachmentManifestV2 enters the
+    // outbox SECOND (higher outbox.id, sent first by sendable()).
+    alice
+        .set_document_text(workspace, doc, "preserved tier-2 edit", 5)
+        .unwrap();
+    let att = alice.add_attachment(workspace, doc, b"payload", 6).unwrap();
+    alice.chunk_uploaded(workspace, att, 0, 7).unwrap();
+    let scope = Scope::Workspace(workspace);
+    {
+        let pending_by_id = outbox::pending(alice.store().connection(), scope).unwrap();
+        let sendable_by_tier = alice.sendable(scope).unwrap();
+        assert_eq!(pending_by_id.len(), 2);
+        assert_eq!(sendable_by_tier.len(), 2);
+        assert_ne!(
+            pending_by_id[0].id, sendable_by_tier[0].id,
+            "tier-1 AttachmentManifestV2 must precede older tier-2 UpdateBatchV2 in sendable()"
+        );
+    }
+
+    let host = FakeHost::new(alice, server);
+    let mut joined = BTreeMap::new();
+    joined.insert(scope, scope);
+
+    block_on(async {
+        // Permanent rejection on the first attempted submission (tier 1) must
+        // delete ONLY that tier-1 item, leaving the older tier-2 edit intact.
+        *host.next_flush_override.lock().unwrap() =
+            Some(vec![Sent::Rejected("forbidden".to_owned())]);
+        flush_scope(&host, &joined, scope).await.unwrap();
+        assert_eq!(
+            host.recorded.lock().unwrap().rejected,
+            vec!["forbidden".to_owned()]
+        );
+        assert!(
+            host.engine.lock().unwrap().has_outbox(scope).unwrap(),
+            "older tier-2 edit must remain in outbox after newer tier-1 item is rejected"
+        );
+
+        // Next flush delivers the preserved tier-2 edit cleanly to LocalServer.
+        flush_scope(&host, &joined, scope).await.unwrap();
+        assert!(!host.engine.lock().unwrap().has_outbox(scope).unwrap());
+    });
+
+    host.server.lock().unwrap().sync(&mut bob).unwrap();
+    assert_eq!(
+        bob.document_text(workspace, doc).unwrap(),
+        "preserved tier-2 edit"
+    );
 }
 
 #[test]

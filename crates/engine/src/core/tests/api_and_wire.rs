@@ -658,6 +658,7 @@ fn channel_wire_rpc_helpers_flush_fetch_and_error_paths() {
     let (mut alice, a) = person(&mut server);
     let workspace = alice.create_workspace("Wire", 2).unwrap();
     server.sync(&mut alice).unwrap();
+    let (_bob, b) = person(&mut server);
     let doc = alice
         .create_document(workspace, "Doc", KIND_MARKDOWN, None, 3)
         .unwrap();
@@ -675,7 +676,7 @@ fn channel_wire_rpc_helpers_flush_fetch_and_error_paths() {
         .unwrap();
     let acct_batch = ObjectBatch {
         objects: server
-            .account_records(a)
+            .account_records(b)
             .into_iter()
             .enumerate()
             .map(|(i, r)| StoredObject {
@@ -723,13 +724,14 @@ fn channel_wire_rpc_helpers_flush_fetch_and_error_paths() {
                 response: Payload::Json(json!({})),
             }),
         ]);
-        let _ = channel_wire::request_account_records_on(&rpc, a, 0, |f| {
+        let acct_changes = channel_wire::request_account_records_on(&rpc, b, 0, |f| {
             f(&mut alice).map_err(ClientError::Engine)
         })
         .await
         .unwrap();
+        assert!(acct_changes.accounts.contains(&b));
         assert!(matches!(
-            channel_wire::request_account_records_on(&rpc, a, 0, |f| {
+            channel_wire::request_account_records_on(&rpc, b, 0, |f| {
                 f(&mut alice).map_err(ClientError::Engine)
             })
             .await,
@@ -759,11 +761,12 @@ fn channel_wire_rpc_helpers_flush_fetch_and_error_paths() {
             .documents
             .is_empty()
         );
-        let _ = channel_wire::fetch_resource_on(&rpc, ws_scope, doc, |f| {
+        let empty_changes = channel_wire::fetch_resource_on(&rpc, ws_scope, doc, |f| {
             f(&mut alice).map_err(ClientError::Engine)
         })
         .await
         .unwrap();
+        assert!(empty_changes.documents.is_empty());
         assert!(matches!(
             channel_wire::fetch_resource_on(&rpc, ws_scope, doc, |f| {
                 f(&mut alice).map_err(ClientError::Engine)

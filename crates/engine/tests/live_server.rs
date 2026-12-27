@@ -987,7 +987,13 @@ async fn guest_link_session_and_cli_work_against_live_server() {
                 now(),
             )
             .unwrap();
-        let _ = client.flush(&ws_scope).await.unwrap();
+        let sent = client.flush(&ws_scope).await.unwrap();
+        assert!(
+            !sent
+                .iter()
+                .any(|s| matches!(s, refmd_engine::session::client::Sent::Rejected(_))),
+            "unexpected rejection flushing share link: {sent:?}"
+        );
         let cli_url = engine
             .lock()
             .unwrap()
