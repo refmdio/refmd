@@ -141,6 +141,8 @@ impl PluginView {
             _theme: None,
             size: Rc::new(Cell::new((RENDER_WIDTH as f32, 600.))),
             ticking: None,
+            user_timers: HashMap::new(),
+            in_flight_timer: None,
             markdowns: RefCell::default(),
             attachment_images: Arc::default(),
             attachment_generation: 0,

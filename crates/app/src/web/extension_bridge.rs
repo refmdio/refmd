@@ -200,3 +200,581 @@ pub(super) async fn fetch(request: &Value) -> Result<Value, PluginError> {
         )),
     }
 }
+
+const STREAM_HEAD_TIMEOUT_MS: i32 = 30_000;
+const STREAM_IDLE_TIMEOUT_MS: i32 = 60_000;
+const STREAM_MAX_LIFETIME_MS: f64 = 300_000.0;
+const STREAM_COALESCE_MS: f64 = 25.0;
+const STREAM_COALESCE_BYTES: usize = 64 * 1024;
+
+enum RawStreamEvent {
+    Head(u16, serde_json::Map<String, Value>),
+    Chunk(Vec<u8>),
+    End(Option<&'static str>),
+    Unavailable,
+}
+
+async fn sleep_ms(window: &Window, ms: i32) {
+    let (tx, rx) = oneshot::channel::<()>();
+    let cb = Closure::once_into_js(move || {
+        let _ = tx.send(());
+    });
+    let _ =
+        window.set_timeout_with_callback_and_timeout_and_arguments_0(cb.unchecked_ref(), ms.max(1));
+    let _ = rx.await;
+}
+
+/// Runs a `network.stream` task on the web main thread (via RefMD Companion
+/// Port streaming when available, falling back to browser-direct `window.fetch`
+/// `ReadableStream`), delivering batched `network.chunk` and `network.end`
+/// requests sequentially to the plugin worker.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn run_web_stream_task(
+    plugins: Rc<super::plugins::WebPlugins>,
+    plugin_id: String,
+    stream_id: String,
+    instance: Option<String>,
+    context: Vec<String>,
+    request: Value,
+    requested_format: refmd_plugins::stream::RequestedStreamFormat,
+    cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    abort_controller: Option<web_sys::AbortController>,
+    ext_stream_id: Rc<std::cell::Cell<Option<u64>>>,
+) {
+    use futures::StreamExt as _;
+    use refmd_plugins::stream::{StreamFrameError, StreamFramer};
+    use std::sync::atomic::Ordering;
+
+    let Some(window) = web_sys::window() else {
+        plugins.shared_client_calls().finish_stream(&stream_id);
+        return;
+    };
+
+    let (mut rx, _cleanup) = if is_available() {
+        match open_extension_stream(&window, &request, &cancelled, &ext_stream_id).await {
+            Ok((rx, guard)) => (rx, Some(guard)),
+            Err(()) => (
+                open_direct_fetch_stream(&window, &request, &cancelled, abort_controller.clone()),
+                None,
+            ),
+        }
+    } else {
+        (
+            open_direct_fetch_stream(&window, &request, &cancelled, abort_controller.clone()),
+            None,
+        )
+    };
+
+    let started_at = js_sys::Date::now();
+    let mut status_code: Option<u16> = None;
+    let mut header_map: Option<serde_json::Map<String, Value>> = None;
+    let mut headers_sent = false;
+    let mut framer: Option<StreamFramer> = None;
+    let mut stream_err: Option<&'static str> = None;
+    let mut last_flush = js_sys::Date::now();
+
+    loop {
+        if cancelled.load(Ordering::Relaxed) {
+            if let Some(ctrl) = &abort_controller {
+                ctrl.abort();
+            }
+            if let Some(eid) = ext_stream_id.take() {
+                post_extension_cancel(&window, eid);
+            }
+            break;
+        }
+        if js_sys::Date::now() - started_at > STREAM_MAX_LIFETIME_MS {
+            stream_err = Some("failed");
+            if let Some(ctrl) = &abort_controller {
+                ctrl.abort();
+            }
+            if let Some(eid) = ext_stream_id.take() {
+                post_extension_cancel(&window, eid);
+            }
+            break;
+        }
+
+        let timeout_ms = if status_code.is_none() {
+            STREAM_HEAD_TIMEOUT_MS
+        } else {
+            STREAM_IDLE_TIMEOUT_MS
+        };
+        let next_ev =
+            futures::future::select(rx.next(), Box::pin(sleep_ms(&window, timeout_ms))).await;
+
+        let item = match next_ev {
+            futures::future::Either::Left((Some(ev), _)) => ev,
+            futures::future::Either::Left((None, _)) => RawStreamEvent::End(None),
+            futures::future::Either::Right((_, _)) => {
+                stream_err = Some("failed");
+                if let Some(ctrl) = &abort_controller {
+                    ctrl.abort();
+                }
+                if let Some(eid) = ext_stream_id.take() {
+                    post_extension_cancel(&window, eid);
+                }
+                break;
+            }
+        };
+
+        match item {
+            RawStreamEvent::Unavailable => {
+                // Companion lacked permission or IPv6 match pattern; fall back
+                // seamlessly to browser-direct fetch stream.
+                rx = open_direct_fetch_stream(
+                    &window,
+                    &request,
+                    &cancelled,
+                    abort_controller.clone(),
+                );
+                continue;
+            }
+            RawStreamEvent::Head(st, hdrs) => {
+                let ct = hdrs
+                    .get("content-type")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                status_code = Some(st);
+                header_map = Some(hdrs);
+                framer = Some(StreamFramer::new(requested_format.resolve(ct.as_deref())));
+            }
+            RawStreamEvent::Chunk(bytes) => {
+                let Some(active) = framer.as_mut() else {
+                    continue;
+                };
+                if let Err(err) = active.push(&bytes) {
+                    stream_err = Some(match err {
+                        StreamFrameError::Limit => "limit",
+                        StreamFrameError::InvalidUtf8 => "failed",
+                    });
+                    if let Some(ctrl) = &abort_controller {
+                        ctrl.abort();
+                    }
+                    if let Some(eid) = ext_stream_id.take() {
+                        post_extension_cancel(&window, eid);
+                    }
+                    break;
+                }
+                let now = js_sys::Date::now();
+                if active.has_ready()
+                    && (active.ready_bytes_estimate() >= STREAM_COALESCE_BYTES
+                        || now - last_flush >= STREAM_COALESCE_MS)
+                {
+                    last_flush = now;
+                    let first_hdrs = (!headers_sent).then_some(header_map.as_ref()).flatten();
+                    if let Some(payload) = active.take_chunk_payload(
+                        &stream_id,
+                        instance.as_deref(),
+                        status_code.unwrap_or(200),
+                        first_hdrs,
+                    ) {
+                        headers_sent = true;
+                        match plugins
+                            .send(
+                                &plugin_id,
+                                "network.chunk",
+                                payload,
+                                context.clone(),
+                                2_000.0,
+                            )
+                            .await
+                        {
+                            Ok(answer) => {
+                                plugins.shared_client_calls().wake_interface();
+                                if let Some(inst) = instance.as_deref()
+                                    && let Some(updates) = answer.get("updates")
+                                {
+                                    plugins.shared_client_calls().push_view_updates(
+                                        &plugin_id,
+                                        inst,
+                                        updates.clone(),
+                                    );
+                                }
+                                if answer.get("cancel").and_then(Value::as_bool) == Some(true) {
+                                    cancelled.store(true, Ordering::Relaxed);
+                                    if let Some(ctrl) = &abort_controller {
+                                        ctrl.abort();
+                                    }
+                                    if let Some(eid) = ext_stream_id.take() {
+                                        post_extension_cancel(&window, eid);
+                                    }
+                                    break;
+                                }
+                            }
+                            Err(_) => {
+                                cancelled.store(true, Ordering::Relaxed);
+                                if let Some(ctrl) = &abort_controller {
+                                    ctrl.abort();
+                                }
+                                if let Some(eid) = ext_stream_id.take() {
+                                    post_extension_cancel(&window, eid);
+                                }
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            RawStreamEvent::End(err_code) => {
+                stream_err = err_code;
+                break;
+            }
+        }
+    }
+
+    plugins.shared_client_calls().finish_stream(&stream_id);
+
+    if !cancelled.load(Ordering::Relaxed)
+        && stream_err.is_none()
+        && let Some(active) = framer.as_mut()
+    {
+        if let Err(err) = active.finish() {
+            stream_err = Some(match err {
+                StreamFrameError::Limit => "limit",
+                StreamFrameError::InvalidUtf8 => "failed",
+            });
+        } else if active.has_ready() {
+            let first_hdrs = (!headers_sent).then_some(header_map.as_ref()).flatten();
+            if let Some(payload) = active.take_chunk_payload(
+                &stream_id,
+                instance.as_deref(),
+                status_code.unwrap_or(200),
+                first_hdrs,
+            ) {
+                headers_sent = true;
+                let _ = plugins
+                    .send(
+                        &plugin_id,
+                        "network.chunk",
+                        payload,
+                        context.clone(),
+                        2_000.0,
+                    )
+                    .await;
+            }
+        }
+    }
+
+    let final_error = if cancelled.load(Ordering::Relaxed) {
+        Some("cancelled")
+    } else {
+        stream_err
+    };
+    let mut end_obj = serde_json::Map::new();
+    end_obj.insert("stream".into(), Value::String(stream_id));
+    if let Some(inst) = instance {
+        end_obj.insert("instance".into(), Value::String(inst));
+    }
+    if let Some(st) = status_code {
+        end_obj.insert("status".into(), Value::from(st));
+    }
+    if !headers_sent && let Some(hdrs) = header_map {
+        end_obj.insert("headers".into(), Value::Object(hdrs));
+    }
+    end_obj.insert("done".into(), Value::Bool(final_error.is_none()));
+    end_obj.insert(
+        "error".into(),
+        final_error.map_or(Value::Null, |c| Value::String(c.to_owned())),
+    );
+    let _ = plugins
+        .send(
+            &plugin_id,
+            "network.end",
+            Value::Object(end_obj),
+            context,
+            2_000.0,
+        )
+        .await;
+}
+
+struct StreamListenerGuard {
+    window: Window,
+    listener: Closure<dyn FnMut(MessageEvent)>,
+}
+
+impl Drop for StreamListenerGuard {
+    fn drop(&mut self) {
+        let _ = self
+            .window
+            .remove_event_listener_with_callback("message", self.listener.as_ref().unchecked_ref());
+    }
+}
+
+fn post_extension_cancel(window: &Window, req_id: u64) {
+    if let Ok(origin) = window.location().origin()
+        && let Ok(payload) = JSON::parse(
+            &json!({
+                "channel": CHANNEL,
+                "version": VERSION,
+                "kind": "stream_cancel",
+                "id": req_id,
+            })
+            .to_string(),
+        )
+    {
+        let _ = window.post_message(&payload, &origin);
+    }
+}
+
+async fn open_extension_stream(
+    window: &Window,
+    request: &Value,
+    cancelled: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ext_stream_id: &Rc<std::cell::Cell<Option<u64>>>,
+) -> Result<
+    (
+        futures::channel::mpsc::UnboundedReceiver<RawStreamEvent>,
+        StreamListenerGuard,
+    ),
+    (),
+> {
+    use base64ct::{Base64, Encoding as _};
+    use std::sync::atomic::Ordering;
+
+    if cancelled.load(Ordering::Relaxed) {
+        return Err(());
+    }
+    let origin = window.location().origin().map_err(|_| ())?;
+    let req_id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+    ext_stream_id.set(Some(req_id));
+    let (tx, rx) = futures::channel::mpsc::unbounded::<RawStreamEvent>();
+    let expected_window = window.clone();
+    let expected_origin = origin.clone();
+
+    let listener = Closure::<dyn FnMut(MessageEvent)>::new(move |event: MessageEvent| {
+        if event.origin() != expected_origin {
+            return;
+        }
+        let Some(source) = event.source() else {
+            return;
+        };
+        if !Object::is(source.as_ref(), expected_window.as_ref()) {
+            return;
+        }
+        let data = event.data();
+        if !data.is_object() {
+            return;
+        }
+        if Reflect::get(&data, &JsValue::from_str("channel"))
+            .ok()
+            .and_then(|v| v.as_string())
+            .as_deref()
+            != Some(CHANNEL)
+        {
+            return;
+        }
+        let id = Reflect::get(&data, &JsValue::from_str("id"))
+            .ok()
+            .and_then(|v| v.as_f64())
+            .map(|n| n as u64);
+        if id != Some(req_id) {
+            return;
+        }
+        let Some(parsed) = JSON::stringify(&data)
+            .ok()
+            .and_then(|s| s.as_string())
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        else {
+            return;
+        };
+        match parsed["kind"].as_str() {
+            Some("stream_head") => {
+                let status = parsed["status"].as_u64().unwrap_or(200) as u16;
+                let hdrs = parsed["headers"].as_object().cloned().unwrap_or_default();
+                let _ = tx.unbounded_send(RawStreamEvent::Head(status, hdrs));
+            }
+            Some("stream_chunk") => {
+                if let Some(b64) = parsed["data"].as_str()
+                    && let Ok(bytes) = Base64::decode_vec(b64)
+                {
+                    let _ = tx.unbounded_send(RawStreamEvent::Chunk(bytes));
+                }
+            }
+            Some("stream_end") => {
+                let err_code = match parsed["error"]["code"].as_str() {
+                    None => None,
+                    Some("unavailable") => {
+                        let _ = tx.unbounded_send(RawStreamEvent::Unavailable);
+                        return;
+                    }
+                    Some("limit") => Some("limit"),
+                    Some("cancelled") => Some("cancelled"),
+                    _ => Some("failed"),
+                };
+                let _ = tx.unbounded_send(RawStreamEvent::End(err_code));
+            }
+            _ => {}
+        }
+    });
+
+    window
+        .add_event_listener_with_callback("message", listener.as_ref().unchecked_ref())
+        .map_err(|_| ())?;
+    let guard = StreamListenerGuard {
+        window: window.clone(),
+        listener,
+    };
+    let payload = JSON::parse(
+        &json!({
+            "channel": CHANNEL,
+            "version": VERSION,
+            "kind": "stream_open",
+            "id": req_id,
+            "request": request,
+        })
+        .to_string(),
+    )
+    .map_err(|_| ())?;
+    window.post_message(&payload, &origin).map_err(|_| ())?;
+    Ok((rx, guard))
+}
+
+fn open_direct_fetch_stream(
+    window: &Window,
+    request: &Value,
+    cancelled: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+    abort_controller: Option<web_sys::AbortController>,
+) -> futures::channel::mpsc::UnboundedReceiver<RawStreamEvent> {
+    use base64ct::{Base64, Encoding as _};
+    use std::sync::atomic::Ordering;
+
+    let (tx, rx) = futures::channel::mpsc::unbounded::<RawStreamEvent>();
+    let window = window.clone();
+    let request = request.clone();
+    let cancelled = cancelled.clone();
+    wasm_bindgen_futures::spawn_local(async move {
+        let url = request["url"].as_str().unwrap_or_default().to_owned();
+        let method = request["method"].as_str().unwrap_or("GET").to_owned();
+        let init = web_sys::RequestInit::new();
+        init.set_method(&method);
+        init.set_credentials(web_sys::RequestCredentials::Omit);
+        if let Some(ctrl) = &abort_controller {
+            init.set_signal(Some(&ctrl.signal()));
+        }
+        if let Ok(headers) = web_sys::Headers::new() {
+            if let Some(obj) = request["headers"].as_object() {
+                for (k, v) in obj {
+                    if let Some(val) = v.as_str() {
+                        let _ = headers.set(k, val);
+                    }
+                }
+            }
+            init.set_headers(&headers);
+        }
+        if !matches!(method.as_str(), "GET" | "HEAD")
+            && let Some(raw_b64) = request["body"].as_str()
+            && let Ok(bytes) = Base64::decode_vec(raw_b64)
+        {
+            let arr = js_sys::Uint8Array::from(bytes.as_slice());
+            init.set_body(&arr);
+        }
+
+        let resp_val =
+            match wasm_bindgen_futures::JsFuture::from(window.fetch_with_str_and_init(&url, &init))
+                .await
+            {
+                Ok(v) => v,
+                Err(_) => {
+                    let _ = tx.unbounded_send(RawStreamEvent::End(Some("failed")));
+                    return;
+                }
+            };
+        let Ok(resp) = resp_val.dyn_into::<web_sys::Response>() else {
+            let _ = tx.unbounded_send(RawStreamEvent::End(Some("failed")));
+            return;
+        };
+
+        let final_url = resp.url();
+        if refmd_plugins::browser::redirected_away(&url, &final_url) {
+            let mut hdrs = serde_json::Map::new();
+            hdrs.insert("location".into(), Value::String(final_url));
+            let _ = tx.unbounded_send(RawStreamEvent::Head(302, hdrs));
+            let _ = tx.unbounded_send(RawStreamEvent::End(None));
+            return;
+        }
+
+        let mut hdrs = serde_json::Map::new();
+        if let Ok(iter) = js_sys::try_iter(&resp.headers())
+            && let Some(iter) = iter
+        {
+            for entry in iter.flatten() {
+                let pair = js_sys::Array::from(&entry);
+                if let (Some(k), Some(v)) = (pair.get(0).as_string(), pair.get(1).as_string()) {
+                    let lower = k.to_ascii_lowercase();
+                    hdrs.insert(lower, Value::String(v));
+                }
+            }
+        }
+        let _ = tx.unbounded_send(RawStreamEvent::Head(resp.status(), hdrs));
+
+        let body_js = Reflect::get(&resp, &JsValue::from_str("body")).unwrap_or(JsValue::NULL);
+        if body_js.is_null() || body_js.is_undefined() {
+            let _ = tx.unbounded_send(RawStreamEvent::End(None));
+            return;
+        }
+        let Ok(get_reader_fn) = Reflect::get(&body_js, &JsValue::from_str("getReader"))
+            .and_then(|v| v.dyn_into::<js_sys::Function>())
+        else {
+            let _ = tx.unbounded_send(RawStreamEvent::End(None));
+            return;
+        };
+        let Ok(reader) = get_reader_fn.call0(&body_js) else {
+            let _ = tx.unbounded_send(RawStreamEvent::End(Some("failed")));
+            return;
+        };
+        let Ok(read_fn) = Reflect::get(&reader, &JsValue::from_str("read"))
+            .and_then(|v| v.dyn_into::<js_sys::Function>())
+        else {
+            let _ = tx.unbounded_send(RawStreamEvent::End(Some("failed")));
+            return;
+        };
+
+        loop {
+            if cancelled.load(Ordering::Relaxed) {
+                if let Ok(cancel_fn) = Reflect::get(&reader, &JsValue::from_str("cancel"))
+                    .and_then(|v| v.dyn_into::<js_sys::Function>())
+                {
+                    let _ = cancel_fn.call0(&reader);
+                }
+                let _ = tx.unbounded_send(RawStreamEvent::End(Some("cancelled")));
+                return;
+            }
+            let Ok(promise_val) = read_fn.call0(&reader) else {
+                let _ = tx.unbounded_send(RawStreamEvent::End(Some("failed")));
+                return;
+            };
+            let step = match wasm_bindgen_futures::JsFuture::from(js_sys::Promise::from(
+                promise_val,
+            ))
+            .await
+            {
+                Ok(v) => v,
+                Err(_) => {
+                    let code = if cancelled.load(Ordering::Relaxed) {
+                        "cancelled"
+                    } else {
+                        "failed"
+                    };
+                    let _ = tx.unbounded_send(RawStreamEvent::End(Some(code)));
+                    return;
+                }
+            };
+            let done = Reflect::get(&step, &JsValue::from_str("done"))
+                .ok()
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            if done {
+                let _ = tx.unbounded_send(RawStreamEvent::End(None));
+                return;
+            }
+            let val = Reflect::get(&step, &JsValue::from_str("value")).unwrap_or(JsValue::NULL);
+            if !val.is_null() && !val.is_undefined() {
+                let bytes = js_sys::Uint8Array::new(&val).to_vec();
+                if !bytes.is_empty() && tx.unbounded_send(RawStreamEvent::Chunk(bytes)).is_err() {
+                    return;
+                }
+            }
+        }
+    });
+    rx
+}

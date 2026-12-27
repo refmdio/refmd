@@ -34,6 +34,8 @@
   };
   postToPage({ kind: "ready" });
 
+  const activeStreams = new Map();
+
   window.addEventListener("message", (event) => {
     if (event.source !== window || event.origin !== window.location.origin) {
       return;
@@ -51,6 +53,85 @@
     if (data.kind === "ping") {
       markReady();
       postToPage({ kind: "pong", id: data.id });
+      return;
+    }
+
+    if (data.kind === "stream_cancel") {
+      const port = activeStreams.get(data.id);
+      if (port) {
+        activeStreams.delete(data.id);
+        try {
+          port.postMessage({ kind: "cancel" });
+          port.disconnect();
+        } catch {
+          // Ignore disconnect errors.
+        }
+      }
+      return;
+    }
+
+    if (data.kind === "stream_open") {
+      const id = data.id;
+      let port;
+      try {
+        port = api.runtime.connect({ name: "refmd-stream" });
+      } catch (err) {
+        postToPage({
+          kind: "stream_end",
+          id,
+          error: {
+            code: "unavailable",
+            message: err instanceof Error ? err.message : String(err),
+          },
+        });
+        return;
+      }
+      activeStreams.set(id, port);
+      let ended = false;
+      port.onMessage.addListener((msg) => {
+        if (!msg || typeof msg !== "object") {
+          return;
+        }
+        if (msg.kind === "head") {
+          postToPage({
+            kind: "stream_head",
+            id,
+            status: msg.status,
+            headers: msg.headers,
+          });
+        } else if (msg.kind === "chunk") {
+          postToPage({
+            kind: "stream_chunk",
+            id,
+            data: msg.data,
+          });
+        } else if (msg.kind === "end") {
+          ended = true;
+          activeStreams.delete(id);
+          postToPage({
+            kind: "stream_end",
+            id,
+            error: msg.error ?? null,
+          });
+          try {
+            port.disconnect();
+          } catch {
+            // Ignore disconnect errors.
+          }
+        }
+      });
+      port.onDisconnect.addListener(() => {
+        activeStreams.delete(id);
+        if (!ended) {
+          ended = true;
+          postToPage({
+            kind: "stream_end",
+            id,
+            error: { code: "unavailable", message: "RefMD Companion stream disconnected" },
+          });
+        }
+      });
+      port.postMessage({ kind: "open", request: data.request });
       return;
     }
 

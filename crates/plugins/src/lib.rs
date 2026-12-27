@@ -15,6 +15,7 @@ pub mod manifest;
 pub mod native;
 pub mod pack;
 pub mod sanitize;
+pub mod stream;
 pub mod wasi;
 #[cfg(all(target_arch = "wasm32", feature = "plugin-worker"))]
 pub mod worker;

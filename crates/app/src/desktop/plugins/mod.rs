@@ -57,17 +57,17 @@ pub fn download(url: &url::Url) -> Result<Vec<u8>, String> {
     Ok(response.body)
 }
 
-struct Job {
-    method: String,
-    params: Value,
-    documents: Vec<String>,
-    limit: Duration,
-    reply: oneshot::Sender<Result<Value, PluginError>>,
+pub(super) struct DesktopJob {
+    pub(super) method: String,
+    pub(super) params: Value,
+    pub(super) documents: Vec<String>,
+    pub(super) limit: Duration,
+    pub(super) reply: oneshot::Sender<Result<Value, PluginError>>,
 }
 
 /// The dedicated worker task of a running plugin.
 struct Worker {
-    jobs: UnboundedSender<Job>,
+    jobs: UnboundedSender<DesktopJob>,
     _task: gpui_kit::Task<()>,
 }
 
@@ -78,6 +78,7 @@ type Workers = Rc<RefCell<HashMap<String, Worker>>>;
 struct DesktopStore {
     engine: Arc<Mutex<Engine>>,
     workers: Workers,
+    client_calls: crate::shared::plugins::client::ClientCalls,
 }
 
 impl DesktopStore {
@@ -98,6 +99,7 @@ impl PluginStore for DesktopStore {
     }
 
     fn stop(&self, plugin: &str) {
+        self.client_calls.cancel_plugin_streams(plugin);
         self.workers.borrow_mut().remove(plugin);
     }
 }
@@ -157,9 +159,11 @@ impl PluginManager {
     pub fn new(engine: Arc<Mutex<Engine>>) -> Self {
         let (notices, notice_receiver) = unbounded();
         let workers: Workers = Rc::default();
+        let client_calls = crate::shared::plugins::client::ClientCalls::default();
         let store = DesktopStore {
             engine: engine.clone(),
             workers: workers.clone(),
+            client_calls: client_calls.clone(),
         };
         let records = Registry::parse_records(
             store
@@ -190,7 +194,6 @@ impl PluginManager {
                 .ok()
                 .flatten()
         });
-        let client_calls = crate::shared::plugins::client::ClientCalls::default();
         for plugin in registry.plugins() {
             client_calls.set_settings(&plugin.manifest.id, plugin.record.settings.clone());
         }
@@ -292,7 +295,7 @@ impl PluginManager {
         executor: &gpui_kit::BackgroundExecutor,
     ) -> oneshot::Receiver<Result<Value, PluginError>> {
         let (reply, receiver) = oneshot::channel();
-        let job = Job {
+        let job = DesktopJob {
             method: method.to_owned(),
             params,
             documents,
@@ -334,7 +337,8 @@ impl PluginManager {
         plugin: &Installed,
         executor: &gpui_kit::BackgroundExecutor,
     ) -> Worker {
-        let (jobs, mut receiver) = unbounded::<Job>();
+        let (jobs, mut receiver) = unbounded::<DesktopJob>();
+        let worker_jobs = jobs.clone();
         let engine = Arc::downgrade(&self.engine);
         let notices = self.notices.clone();
         let wrote = self.wrote.clone();
@@ -387,7 +391,8 @@ impl PluginManager {
                                 client_calls.clone(),
                             )
                             .with_scope(personal, active_workspace)
-                            .with_forbidden_origin(forbidden_origin.clone()),
+                            .with_forbidden_origin(forbidden_origin.clone())
+                            .with_job_sender(worker_jobs.clone()),
                         );
                         match started {
                             Ok(mut started) => {

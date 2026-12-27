@@ -23,6 +23,12 @@ const MAX_FETCH_HEAD: usize = 64 * 1024;
 const FETCH_TIMEOUT: Duration = Duration::from_secs(300);
 /// Maximum duration of a single plugin `network.fetch` call (docs/plugins.md, §2.5).
 pub const PLUGIN_FETCH_TIMEOUT: Duration = Duration::from_secs(30);
+/// Maximum duration to connect and receive response headers for `network.stream`.
+pub const STREAM_HEAD_TIMEOUT: Duration = Duration::from_secs(30);
+/// Maximum idle gap between consecutive chunks in `network.stream`.
+pub const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+/// Maximum total wall-clock lifetime of a single `network.stream`.
+pub const STREAM_MAX_LIFETIME: Duration = Duration::from_secs(300);
 /// Maximum redirects followed by [`fetch`] / [`fetch_https_bytes`].
 const MAX_REDIRECTS: usize = 5;
 /// Headers [`fetch`] sets itself and ignores in caller-supplied headers.
@@ -198,6 +204,335 @@ pub async fn fetch_with_timeout(
     tokio::time::timeout(timeout, fetch_following(request))
         .await
         .map_err(|_| HttpError::Timeout)?
+}
+
+/// Event emitted during [`fetch_stream`].
+pub enum StreamStep<'a> {
+    Head(u16, Vec<(String, String)>),
+    Chunk(&'a [u8]),
+}
+
+/// Performs a streaming HTTP/HTTPS request for `network.stream`, following up
+/// to 5 same-origin redirects within [`STREAM_HEAD_TIMEOUT`], invoking `on_step`
+/// with [`StreamStep::Head`] and [`StreamStep::Chunk`] until EOF, cancellation
+/// (`cancelled` + `cancel_notify`), [`STREAM_IDLE_TIMEOUT`] inactivity, or
+/// [`STREAM_MAX_LIFETIME`] total duration.
+pub async fn fetch_stream<F>(
+    mut request: FetchRequest,
+    cancelled: Arc<std::sync::atomic::AtomicBool>,
+    cancel_notify: Arc<tokio::sync::Notify>,
+    mut on_step: F,
+) -> Result<(), HttpError>
+where
+    F: FnMut(StreamStep<'_>) -> Result<bool, HttpError>,
+{
+    use std::sync::atomic::Ordering;
+    if request.body.len() > MAX_FETCH_BODY {
+        return Err(HttpError::Response("request body too large"));
+    }
+    let started = tokio::time::Instant::now();
+    let total_deadline = started + STREAM_MAX_LIFETIME;
+
+    let head_phase = async {
+        for _ in 0..=MAX_REDIRECTS {
+            if cancelled.load(Ordering::Relaxed) {
+                return Ok(None);
+            }
+            let (stream, status, headers, initial_body) = send_fetch_head(&request).await?;
+            if !matches!(status, 301 | 302 | 303 | 307 | 308) {
+                return Ok(Some((stream, status, headers, initial_body)));
+            }
+            let location = headers
+                .iter()
+                .find(|(k, _)| k == "location")
+                .map(|(_, v)| v.as_str());
+            let Some(target) = location.and_then(|loc| request.url.join(loc).ok()) else {
+                return Ok(Some((stream, status, headers, initial_body)));
+            };
+            if fetch_origin(&target) != fetch_origin(&request.url) {
+                // Withhold cross-origin redirect without contacting target.
+                return Ok(Some((stream, status, headers, Vec::new())));
+            }
+            drop(stream);
+            if status == 303 || (matches!(status, 301 | 302) && request.method == "POST") {
+                request.method = "GET".into();
+                request.body.clear();
+            }
+            request.url = target;
+        }
+        Err(HttpError::Response("too many redirects"))
+    };
+
+    let opened = tokio::select! {
+        _ = cancel_notify.notified() => return Ok(()),
+        res = tokio::time::timeout(STREAM_HEAD_TIMEOUT, head_phase) => {
+            res.map_err(|_| HttpError::Timeout)??
+        }
+    };
+    let Some((mut stream, status, headers, rest)) = opened else {
+        return Ok(());
+    };
+    if cancelled.load(Ordering::Relaxed) {
+        return Ok(());
+    }
+
+    let is_chunked = headers
+        .iter()
+        .find(|(k, _)| k == "transfer-encoding")
+        .is_some_and(|(_, v)| v.to_ascii_lowercase().contains("chunked"));
+    let content_length: Option<usize> = match headers
+        .iter()
+        .find(|(k, _)| k == "content-length")
+        .map(|(_, v)| v.as_str())
+    {
+        Some(raw) => {
+            let len: usize = raw
+                .parse()
+                .map_err(|_| HttpError::Response("content length"))?;
+            if len > MAX_FETCH_BODY {
+                return Err(HttpError::Response("response body too large"));
+            }
+            Some(len)
+        }
+        None => None,
+    };
+    let no_body = request.method == "HEAD"
+        || matches!(status, 204 | 304 | 301 | 302 | 303 | 307 | 308)
+        || status < 200;
+    if !on_step(StreamStep::Head(status, headers))? || no_body {
+        return Ok(());
+    }
+
+    let mut buffer = vec![0u8; 32 * 1024];
+    let read_next =
+        async |stream: &mut Box<dyn Stream>, buf: &mut [u8]| -> Result<Option<usize>, HttpError> {
+            let now = tokio::time::Instant::now();
+            let Some(left) = total_deadline.checked_duration_since(now) else {
+                return Err(HttpError::Timeout);
+            };
+            let wait = STREAM_IDLE_TIMEOUT.min(left);
+            tokio::select! {
+                _ = cancel_notify.notified() => Ok(None),
+                res = tokio::time::timeout(wait, read_some(stream, buf)) => {
+                    match res {
+                        Ok(Ok(n)) => Ok(Some(n)),
+                        Ok(Err(e)) => Err(e),
+                        Err(_) => Err(HttpError::Timeout),
+                    }
+                }
+            }
+        };
+
+    if is_chunked {
+        let mut pending = rest;
+        let mut start = 0usize;
+        let mut total = 0usize;
+        loop {
+            if cancelled.load(Ordering::Relaxed) {
+                return Ok(());
+            }
+            let line_end = loop {
+                if let Some(pos) = pending[start..].windows(2).position(|w| w == b"\r\n") {
+                    break start + pos;
+                }
+                if pending.len() - start > 1024 {
+                    return Err(HttpError::Response("chunk size"));
+                }
+                let Some(n) = read_next(&mut stream, &mut buffer).await? else {
+                    return Ok(());
+                };
+                if n == 0 {
+                    return Err(HttpError::Response("truncated"));
+                }
+                pending.extend_from_slice(&buffer[..n]);
+            };
+            let size_text = std::str::from_utf8(&pending[start..line_end])
+                .map_err(|_| HttpError::Response("chunk size"))?;
+            let size = usize::from_str_radix(size_text.split(';').next().unwrap_or("").trim(), 16)
+                .map_err(|_| HttpError::Response("chunk size"))?;
+            start = line_end + 2;
+            if size == 0 {
+                return Ok(());
+            }
+            total = total
+                .checked_add(size)
+                .filter(|&sum| sum <= MAX_FETCH_BODY)
+                .ok_or(HttpError::Response("response body too large"))?;
+            let mut remaining_chunk = size;
+            while remaining_chunk > 0 {
+                let avail = pending.len().saturating_sub(start);
+                if avail > 0 {
+                    let take = avail.min(remaining_chunk);
+                    if !on_step(StreamStep::Chunk(&pending[start..start + take]))? {
+                        return Ok(());
+                    }
+                    start += take;
+                    remaining_chunk -= take;
+                    if start > 256 * 1024 {
+                        pending.drain(..start);
+                        start = 0;
+                    }
+                } else {
+                    let Some(n) = read_next(&mut stream, &mut buffer).await? else {
+                        return Ok(());
+                    };
+                    if n == 0 {
+                        return Err(HttpError::Response("truncated"));
+                    }
+                    pending.extend_from_slice(&buffer[..n]);
+                }
+            }
+            // Consume trailing `\r\n` after chunk payload.
+            while pending.len() < start + 2 {
+                let Some(n) = read_next(&mut stream, &mut buffer).await? else {
+                    return Ok(());
+                };
+                if n == 0 {
+                    return Err(HttpError::Response("truncated"));
+                }
+                pending.extend_from_slice(&buffer[..n]);
+            }
+            if &pending[start..start + 2] != b"\r\n" {
+                return Err(HttpError::Response("chunk size"));
+            }
+            start += 2;
+            if start > 256 * 1024 {
+                pending.drain(..start);
+                start = 0;
+            }
+        }
+    } else if let Some(length) = content_length {
+        let mut delivered = 0usize;
+        if !rest.is_empty() {
+            let take = rest.len().min(length);
+            delivered += take;
+            if !on_step(StreamStep::Chunk(&rest[..take]))? {
+                return Ok(());
+            }
+        }
+        while delivered < length {
+            if cancelled.load(Ordering::Relaxed) {
+                return Ok(());
+            }
+            let Some(n) = read_next(&mut stream, &mut buffer).await? else {
+                return Ok(());
+            };
+            if n == 0 {
+                return Err(HttpError::Response("truncated"));
+            }
+            let take = n.min(length - delivered);
+            delivered += take;
+            if !on_step(StreamStep::Chunk(&buffer[..take]))? {
+                return Ok(());
+            }
+        }
+        Ok(())
+    } else {
+        let mut total = rest.len();
+        if total > MAX_FETCH_BODY {
+            return Err(HttpError::Response("response body too large"));
+        }
+        if !rest.is_empty() && !on_step(StreamStep::Chunk(&rest))? {
+            return Ok(());
+        }
+        loop {
+            if cancelled.load(Ordering::Relaxed) {
+                return Ok(());
+            }
+            let Some(n) = read_next(&mut stream, &mut buffer).await? else {
+                return Ok(());
+            };
+            if n == 0 {
+                return Ok(());
+            }
+            total = total
+                .checked_add(n)
+                .filter(|&sum| sum <= MAX_FETCH_BODY)
+                .ok_or(HttpError::Response("response body too large"))?;
+            if !on_step(StreamStep::Chunk(&buffer[..n]))? {
+                return Ok(());
+            }
+        }
+    }
+}
+
+async fn send_fetch_head(
+    request: &FetchRequest,
+) -> Result<(Box<dyn Stream>, u16, Vec<(String, String)>, Vec<u8>), HttpError> {
+    let (mut stream, host) = connect_other(&request.url).await?;
+    let mut target = request.url.path().to_owned();
+    if let Some(query) = request.url.query() {
+        target.push('?');
+        target.push_str(query);
+    }
+    let authority = match request.url.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host,
+    };
+    let mut head = format!(
+        "{} {target} HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\n",
+        request.method
+    );
+    let mut agent = false;
+    for (name, value) in &request.headers {
+        let lower = name.to_ascii_lowercase();
+        if FETCH_RESERVED_HEADERS.contains(&lower.as_str())
+            || name.contains([':', '\r', '\n'])
+            || value.contains(['\r', '\n'])
+        {
+            continue;
+        }
+        agent |= lower == "user-agent";
+        head.push_str(&format!("{name}: {value}\r\n"));
+    }
+    if !agent {
+        head.push_str("User-Agent: RefMD\r\n");
+    }
+    if !request.body.is_empty() || !matches!(request.method.as_str(), "GET" | "HEAD") {
+        head.push_str(&format!("Content-Length: {}\r\n", request.body.len()));
+    }
+    head.push_str("\r\n");
+    stream.write_all(head.as_bytes()).await?;
+    stream.write_all(&request.body).await?;
+    stream.flush().await?;
+
+    let mut raw = Vec::new();
+    let mut buffer = vec![0u8; 64 * 1024];
+    let end = loop {
+        if let Some(end) = raw.windows(4).position(|window| window == b"\r\n\r\n") {
+            break end;
+        }
+        if raw.len() > MAX_FETCH_HEAD {
+            return Err(HttpError::Response("head too large"));
+        }
+        let read = read_some(&mut stream, &mut buffer).await?;
+        if read == 0 {
+            return Err(HttpError::Response("truncated"));
+        }
+        raw.extend_from_slice(&buffer[..read]);
+    };
+    let text = std::str::from_utf8(&raw[..end]).map_err(|_| HttpError::Response("head"))?;
+    let mut lines = text.split("\r\n");
+    let status = lines
+        .next()
+        .and_then(|line| line.split(' ').nth(1))
+        .and_then(|status| status.parse::<u16>().ok())
+        .ok_or(HttpError::Response("status line"))?;
+    let mut headers: Vec<(String, String)> = Vec::new();
+    for line in lines {
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        let (name, value) = (name.trim().to_ascii_lowercase(), value.trim());
+        match headers.iter_mut().find(|(key, _)| *key == name) {
+            Some((_, existing)) => {
+                existing.push_str(", ");
+                existing.push_str(value);
+            }
+            None => headers.push((name, value.to_owned())),
+        }
+    }
+    Ok((stream, status, headers, raw[end + 4..].to_vec()))
 }
 
 /// Downloads an `https://` resource, following up to 5 HTTPS-only redirects

@@ -12,12 +12,14 @@ use base64ct::{Base64, Encoding as _};
 use futures::channel::mpsc::UnboundedSender;
 use refmd_engine::plugin_host::{HostError, PluginScope};
 use refmd_engine::session::http::{
-    FetchRequest, HttpError, MAX_FETCH_BODY as MAX_BODY, PLUGIN_FETCH_TIMEOUT, fetch_with_timeout,
+    FetchRequest, HttpError, MAX_FETCH_BODY as MAX_BODY, PLUGIN_FETCH_TIMEOUT, StreamStep,
+    fetch_stream, fetch_with_timeout,
 };
 use refmd_engine::{Engine, Id};
 use refmd_plugins::PluginError;
 use refmd_plugins::capability::{Capability, is_forbidden_target_origin};
 use refmd_plugins::dispatch::Services;
+use refmd_plugins::stream::{RequestedStreamFormat, StreamFrameError, StreamFramer};
 use serde_json::{Map, Value, json};
 
 use super::super::backend::now;
@@ -69,6 +71,9 @@ pub struct HostServices {
     forbidden_origin: Option<String>,
     /// Remaining wall-clock budget for the current plugin request.
     wall_deadline: std::time::Duration,
+    /// Channel back to this plugin's own dedicated execution queue for
+    /// delivering `network.chunk` and `network.end` callbacks.
+    job_sender: Option<UnboundedSender<super::DesktopJob>>,
     /// What the interface shares with plugins.
     client_calls: crate::shared::plugins::client::ClientCalls,
 }
@@ -100,6 +105,7 @@ impl HostServices {
             active_workspace: None,
             forbidden_origin: None,
             wall_deadline: PLUGIN_FETCH_TIMEOUT,
+            job_sender: None,
             client_calls: Default::default(),
         }
     }
@@ -118,6 +124,70 @@ impl HostServices {
     pub fn with_forbidden_origin(mut self, origin: Option<String>) -> Self {
         self.forbidden_origin = origin;
         self
+    }
+
+    pub(super) fn with_job_sender(mut self, sender: UnboundedSender<super::DesktopJob>) -> Self {
+        self.job_sender = Some(sender);
+        self
+    }
+
+    fn parse_network_request(&self, request: &Value) -> Result<FetchRequest, PluginError> {
+        self.check_personal_network_allowed()?;
+        let raw_url = request["url"].as_str().unwrap_or_default();
+        if Capability::network_for(raw_url).is_none() {
+            return Err(PluginError::invalid(
+                "not an HTTPS or explicit-port loopback HTTP URL without user information",
+            ));
+        }
+        if let Some(forbidden) = self.forbidden_origin.as_deref()
+            && is_forbidden_target_origin(raw_url, forbidden)
+        {
+            return Err(PluginError::denied(
+                "plugins cannot reach the client's server",
+            ));
+        }
+        let url: url::Url = raw_url
+            .parse()
+            .map_err(|_| PluginError::invalid("not a URL"))?;
+        if !url.username().is_empty() || url.password().is_some() {
+            return Err(PluginError::invalid(
+                "not an HTTPS or explicit-port loopback HTTP URL without user information",
+            ));
+        }
+        let method = request["method"]
+            .as_str()
+            .unwrap_or("GET")
+            .to_ascii_uppercase();
+        if !["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"].contains(&method.as_str()) {
+            return Err(PluginError::invalid(format!("method {method}")));
+        }
+        let headers = match request.get("headers") {
+            Some(Value::Object(headers)) => headers
+                .iter()
+                .filter_map(|(name, value)| Some((name.clone(), value.as_str()?.to_owned())))
+                .collect(),
+            _ => Vec::new(),
+        };
+        let body = match request["body"].as_str() {
+            Some(body) => {
+                if body.len() > MAX_BODY / 3 * 4 + 4 {
+                    return Err(PluginError::limit("the request body is larger than 64 MiB"));
+                }
+                let decoded = Base64::decode_vec(body)
+                    .map_err(|_| PluginError::invalid("the body is not base64"))?;
+                if decoded.len() > MAX_BODY {
+                    return Err(PluginError::limit("the request body is larger than 64 MiB"));
+                }
+                decoded
+            }
+            None => Vec::new(),
+        };
+        Ok(FetchRequest {
+            method,
+            url,
+            headers,
+            body,
+        })
     }
 
     fn check_personal_network_allowed(&self) -> Result<(), PluginError> {
@@ -239,77 +309,20 @@ impl Services for HostServices {
     }
 
     fn fetch(&mut self, request: &Value) -> Result<Value, PluginError> {
-        self.check_personal_network_allowed()?;
-        let raw_url = request["url"].as_str().unwrap_or_default();
-        if Capability::network_for(raw_url).is_none() {
-            return Err(PluginError::invalid(
-                "not an HTTPS or explicit-port loopback HTTP URL without user information",
-            ));
-        }
-        if let Some(forbidden) = self.forbidden_origin.as_deref()
-            && is_forbidden_target_origin(raw_url, forbidden)
-        {
-            return Err(PluginError::denied(
-                "plugins cannot reach the client's server",
-            ));
-        }
-        let url: url::Url = raw_url
-            .parse()
-            .map_err(|_| PluginError::invalid("not a URL"))?;
-        if !url.username().is_empty() || url.password().is_some() {
-            return Err(PluginError::invalid(
-                "not an HTTPS or explicit-port loopback HTTP URL without user information",
-            ));
-        }
-        let method = request["method"]
-            .as_str()
-            .unwrap_or("GET")
-            .to_ascii_uppercase();
-        if !["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"].contains(&method.as_str()) {
-            return Err(PluginError::invalid(format!("method {method}")));
-        }
-        let headers = match request.get("headers") {
-            Some(Value::Object(headers)) => headers
-                .iter()
-                .filter_map(|(name, value)| Some((name.clone(), value.as_str()?.to_owned())))
-                .collect(),
-            _ => Vec::new(),
-        };
-        let body = match request["body"].as_str() {
-            Some(body) => {
-                if body.len() > MAX_BODY / 3 * 4 + 4 {
-                    return Err(PluginError::limit("the request body is larger than 64 MiB"));
-                }
-                let decoded = Base64::decode_vec(body)
-                    .map_err(|_| PluginError::invalid("the body is not base64"))?;
-                if decoded.len() > MAX_BODY {
-                    return Err(PluginError::limit("the request body is larger than 64 MiB"));
-                }
-                decoded
-            }
-            None => Vec::new(),
-        };
+        let fetch_req = self.parse_network_request(request)?;
         let clamped_wall = self.wall_deadline < PLUGIN_FETCH_TIMEOUT;
         let timeout = PLUGIN_FETCH_TIMEOUT.min(self.wall_deadline);
-        let response = refmd_engine::session::run_blocking(fetch_with_timeout(
-            FetchRequest {
-                method,
-                url,
-                headers,
-                body,
-            },
-            timeout,
-        ))
-        .map_err(|error| PluginError::failed(error.to_string()))?
-        .map_err(|error| match error {
-            HttpError::Timeout if clamped_wall => {
-                PluginError::limit("request wall-clock deadline exceeded")
-            }
-            HttpError::Timeout => {
-                PluginError::failed("the server did not answer within 30 seconds")
-            }
-            other => PluginError::failed(other.to_string()),
-        })?;
+        let response = refmd_engine::session::run_blocking(fetch_with_timeout(fetch_req, timeout))
+            .map_err(|error| PluginError::failed(error.to_string()))?
+            .map_err(|error| match error {
+                HttpError::Timeout if clamped_wall => {
+                    PluginError::limit("request wall-clock deadline exceeded")
+                }
+                HttpError::Timeout => {
+                    PluginError::failed("the server did not answer within 30 seconds")
+                }
+                other => PluginError::failed(other.to_string()),
+            })?;
         let headers: Map<String, Value> = response
             .headers
             .into_iter()
@@ -322,6 +335,69 @@ impl Services for HostServices {
         }))
     }
 
+    fn stream_start(&mut self, request: &Value) -> Result<Value, PluginError> {
+        let fetch_req = self.parse_network_request(request)?;
+        let requested_format =
+            RequestedStreamFormat::parse(request.get("format")).map_err(PluginError::invalid)?;
+        let instance = match request.get("instance") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
+            _ => {
+                return Err(PluginError::invalid(
+                    "instance must be a non-empty string when provided",
+                ));
+            }
+        };
+        let sender = self
+            .job_sender
+            .clone()
+            .ok_or_else(|| PluginError::failed("plugin stream queue is unavailable"))?;
+
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let cancel_notify = Arc::new(tokio::sync::Notify::new());
+        let cancel_flag = cancelled.clone();
+        let notify_handle = cancel_notify.clone();
+        let stream_id = self.client_calls.register_stream(
+            &self.plugin,
+            instance.as_deref(),
+            Arc::new(move || {
+                cancel_flag.store(true, Ordering::Relaxed);
+                notify_handle.notify_waiters();
+            }),
+        )?;
+
+        let plugin = self.plugin.clone();
+        let stream_context: Vec<String> = self.context.iter().cloned().collect();
+        let client_calls = self.client_calls.clone();
+        let wrote_flag = self.wrote.clone();
+        let sid = stream_id.clone();
+
+        let _ = std::thread::Builder::new()
+            .name(format!("refmd-stream-{sid}"))
+            .spawn(move || {
+                run_desktop_stream_worker(
+                    fetch_req,
+                    requested_format,
+                    sid,
+                    plugin,
+                    instance,
+                    stream_context,
+                    cancelled,
+                    cancel_notify,
+                    sender,
+                    client_calls,
+                    wrote_flag,
+                );
+            });
+
+        Ok(json!({ "stream": stream_id }))
+    }
+
+    fn stream_cancel(&mut self, stream: &str) -> Result<Value, PluginError> {
+        self.client_calls.cancel_stream(&self.plugin, stream);
+        Ok(json!({}))
+    }
+
     fn notify(&mut self, plugin: &str, message: &Value) -> Result<Value, PluginError> {
         let text = |name: &str| crate::shared::plugins::localized(&message[name]);
         let _ = self.notices.unbounded_send(Notice {
@@ -331,6 +407,196 @@ impl Services for HostServices {
         });
         Ok(Value::Null)
     }
+}
+
+/// Minimum interval between batched `network.chunk` deliveries when buffer < 64 KiB.
+const STREAM_COALESCE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(25);
+const STREAM_COALESCE_BYTES: usize = 64 * 1024;
+
+#[allow(clippy::too_many_arguments)]
+fn run_desktop_stream_worker(
+    fetch_req: FetchRequest,
+    requested_format: RequestedStreamFormat,
+    stream_id: String,
+    plugin: String,
+    instance: Option<String>,
+    documents: Vec<String>,
+    cancelled: Arc<AtomicBool>,
+    cancel_notify: Arc<tokio::sync::Notify>,
+    sender: UnboundedSender<super::DesktopJob>,
+    client_calls: crate::shared::plugins::client::ClientCalls,
+    wrote_flag: Arc<AtomicBool>,
+) {
+    let mut status_code: Option<u16> = None;
+    let mut header_map: Option<Map<String, Value>> = None;
+    let mut headers_sent = false;
+    let mut framer: Option<StreamFramer> = None;
+    let mut stream_err: Option<&'static str> = None;
+    let mut last_flush = std::time::Instant::now();
+
+    let send_plugin_event = |method: &str, payload: Value| -> Result<Value, ()> {
+        let (tx, rx) = futures::channel::oneshot::channel();
+        let job = super::DesktopJob {
+            method: method.to_owned(),
+            params: payload,
+            documents: documents.clone(),
+            limit: super::TIME_LIMIT,
+            reply: tx,
+        };
+        if sender.unbounded_send(job).is_err() {
+            return Err(());
+        }
+        let outcome = futures::executor::block_on(rx);
+        if wrote_flag.load(Ordering::Relaxed) {
+            client_calls.wake_interface();
+        }
+        match outcome {
+            Ok(Ok(val)) => Ok(val),
+            _ => Err(()),
+        }
+    };
+
+    let flush_ready = |framer: &mut StreamFramer,
+                       status: u16,
+                       header_map: &Option<Map<String, Value>>,
+                       headers_sent: &mut bool|
+     -> bool {
+        let first_hdrs = (!*headers_sent).then_some(header_map.as_ref()).flatten();
+        let Some(payload) =
+            framer.take_chunk_payload(&stream_id, instance.as_deref(), status, first_hdrs)
+        else {
+            return true;
+        };
+        *headers_sent = true;
+        match send_plugin_event("network.chunk", payload) {
+            Ok(answer) => {
+                if let Some(inst) = instance.as_deref()
+                    && let Some(updates) = answer.get("updates")
+                {
+                    client_calls.push_view_updates(&plugin, inst, updates.clone());
+                }
+                if answer.get("cancel").and_then(Value::as_bool) == Some(true) {
+                    cancelled.store(true, Ordering::Relaxed);
+                    cancel_notify.notify_waiters();
+                    return false;
+                }
+                true
+            }
+            Err(()) => {
+                cancelled.store(true, Ordering::Relaxed);
+                cancel_notify.notify_waiters();
+                false
+            }
+        }
+    };
+
+    let outcome = refmd_engine::session::run_blocking(fetch_stream(
+        fetch_req,
+        cancelled.clone(),
+        cancel_notify.clone(),
+        |step| match step {
+            StreamStep::Head(status, headers) => {
+                let mut content_type = None;
+                let mut map = Map::new();
+                for (k, v) in headers {
+                    if k == "content-type" {
+                        content_type = Some(v.clone());
+                    }
+                    map.insert(k, Value::String(v));
+                }
+                status_code = Some(status);
+                header_map = Some(map);
+                framer = Some(StreamFramer::new(
+                    requested_format.resolve(content_type.as_deref()),
+                ));
+                Ok(true)
+            }
+            StreamStep::Chunk(bytes) => {
+                if cancelled.load(Ordering::Relaxed) {
+                    return Ok(false);
+                }
+                let Some(active_framer) = framer.as_mut() else {
+                    return Ok(false);
+                };
+                if let Err(err) = active_framer.push(bytes) {
+                    stream_err = Some(match err {
+                        StreamFrameError::Limit => "limit",
+                        StreamFrameError::InvalidUtf8 => "failed",
+                    });
+                    return Ok(false);
+                }
+                if active_framer.has_ready()
+                    && (active_framer.ready_bytes_estimate() >= STREAM_COALESCE_BYTES
+                        || last_flush.elapsed() >= STREAM_COALESCE_INTERVAL)
+                {
+                    last_flush = std::time::Instant::now();
+                    let keep_going = flush_ready(
+                        active_framer,
+                        status_code.unwrap_or(200),
+                        &header_map,
+                        &mut headers_sent,
+                    );
+                    return Ok(keep_going);
+                }
+                Ok(true)
+            }
+        },
+    ));
+
+    client_calls.finish_stream(&stream_id);
+
+    let was_cancelled = cancelled.load(Ordering::Relaxed);
+    if !was_cancelled && stream_err.is_none() {
+        match outcome {
+            Ok(Ok(())) => {
+                if let Some(active_framer) = framer.as_mut() {
+                    if let Err(err) = active_framer.finish() {
+                        stream_err = Some(match err {
+                            StreamFrameError::Limit => "limit",
+                            StreamFrameError::InvalidUtf8 => "failed",
+                        });
+                    } else if active_framer.has_ready() {
+                        let _ = flush_ready(
+                            active_framer,
+                            status_code.unwrap_or(200),
+                            &header_map,
+                            &mut headers_sent,
+                        );
+                    }
+                }
+            }
+            Ok(Err(HttpError::Response(msg))) if msg.contains("too large") => {
+                stream_err = Some("limit");
+            }
+            Ok(Err(_)) | Err(_) => {
+                stream_err = Some("failed");
+            }
+        }
+    }
+
+    let final_error = if cancelled.load(Ordering::Relaxed) {
+        Some("cancelled")
+    } else {
+        stream_err
+    };
+
+    let mut end_obj = Map::new();
+    end_obj.insert("stream".into(), Value::String(stream_id));
+    if let Some(inst) = instance {
+        end_obj.insert("instance".into(), Value::String(inst));
+    }
+    if let Some(st) = status_code {
+        end_obj.insert("status".into(), Value::from(st));
+    }
+    if !headers_sent && let Some(hdrs) = header_map {
+        end_obj.insert("headers".into(), Value::Object(hdrs));
+    }
+    end_obj.insert("done".into(), Value::Bool(final_error.is_none()));
+    end_obj.insert(
+        "error".into(),
+        final_error.map_or(Value::Null, |code| Value::String(code.to_owned())),
+    );
+    let _ = send_plugin_event("network.end", Value::Object(end_obj));
 }
 
 #[cfg(test)]
@@ -674,5 +940,143 @@ mod tests {
             .fetch(&json!({ "url": format!("http://127.0.0.1:{port}/slow") }))
             .unwrap_err();
         assert_eq!(timed_out.code, "limit");
+    }
+
+    #[test]
+    fn desktop_stream_delivers_sse_and_ndjson_chunks_updates_view_and_cancels() {
+        use futures::StreamExt as _;
+        use std::io::{Read as _, Write as _};
+        use std::net::TcpListener;
+        use std::time::Duration;
+
+        let mut server = LocalServer::default();
+        let mut engine =
+            Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap())
+                .unwrap();
+        engine.create_account(1).unwrap();
+        server.sync(&mut engine).unwrap();
+        let workspace = engine.create_workspace("StreamWS", 2).unwrap();
+        server.sync(&mut engine).unwrap();
+        let engine = Arc::new(Mutex::new(engine));
+        let (notices, _) = futures::channel::mpsc::unbounded();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for _ in 0..2 {
+                let Ok((mut sock, _)) = listener.accept() else {
+                    break;
+                };
+                let mut buf = [0u8; 2048];
+                let n = sock.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                if req.starts_with("POST /sse ") {
+                    let _ = sock.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\nevent: token\r\ndata: hello\r\n\r\n",
+                    );
+                    let _ = sock.flush();
+                    std::thread::sleep(Duration::from_millis(40));
+                    let _ = sock.write_all(b"event: token\r\ndata: world\r\n\r\n");
+                    let _ = sock.flush();
+                } else if req.starts_with("GET /infinite ") {
+                    let _ = sock.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\n\r\n{\"seq\":1}\n",
+                    );
+                    let _ = sock.flush();
+                    std::thread::sleep(Duration::from_millis(40));
+                    let _ = sock.write_all(b"{\"seq\":2}\n");
+                    let _ = sock.flush();
+                    std::thread::sleep(Duration::from_secs(5));
+                }
+            }
+        });
+
+        let client_calls = crate::shared::plugins::client::ClientCalls::default();
+        client_calls.set_view("view-1", Some("org.example.streamer"));
+        let (job_tx, mut job_rx) = futures::channel::mpsc::unbounded::<super::super::DesktopJob>();
+
+        let mut services = HostServices::new(
+            Arc::downgrade(&engine),
+            BTreeSet::from([workspace]),
+            notices,
+            Arc::new(AtomicBool::new(false)),
+        )
+        .for_plugin(
+            "org.example.streamer",
+            Vec::new(),
+            &refmd_plugins::capability::Grants::default(),
+            Default::default(),
+            Default::default(),
+            client_calls.clone(),
+        )
+        .with_job_sender(job_tx);
+
+        // 1. SSE stream bound to `view-1` delivers `network.chunk`, forwards
+        //    returned `updates` to `ClientCalls`, and finishes with `network.end`.
+        let started = services
+            .stream_start(&json!({
+                "url": format!("http://127.0.0.1:{port}/sse"),
+                "method": "POST",
+                "instance": "view-1",
+            }))
+            .unwrap();
+        let sid = started["stream"].as_str().unwrap().to_owned();
+
+        let mut seen_tokens = Vec::new();
+        let mut ended_ok = false;
+        futures::executor::block_on(async {
+            while let Some(job) = job_rx.next().await {
+                if job.method == "network.chunk" {
+                    assert_eq!(job.params["stream"], sid);
+                    assert_eq!(job.params["instance"], "view-1");
+                    for ev in job.params["events"].as_array().unwrap() {
+                        seen_tokens.push(ev["data"].as_str().unwrap().to_owned());
+                    }
+                    let _ = job.reply.send(Ok(json!({
+                        "updates": [{ "action": "remove", "target": "spinner" }]
+                    })));
+                } else if job.method == "network.end" {
+                    assert_eq!(job.params["stream"], sid);
+                    assert_eq!(job.params["done"], true);
+                    assert_eq!(job.params["error"], serde_json::Value::Null);
+                    ended_ok = true;
+                    let _ = job.reply.send(Ok(json!({})));
+                    break;
+                }
+            }
+        });
+        assert_eq!(seen_tokens, vec!["hello", "world"]);
+        assert!(ended_ok);
+        assert!(
+            client_calls.take_asked().iter().any(|asked| matches!(
+                asked,
+                crate::shared::plugins::client::Asked::Update { instance, .. } if instance == "view-1"
+            )),
+            "view updates returned from network.chunk must reach ClientCalls"
+        );
+
+        // 2. NDJSON stream cancelled via `{"cancel": true}` in `network.chunk`
+        //    aborts immediately and delivers `network.end` with `error: "cancelled"`.
+        let started2 = services
+            .stream_start(&json!({
+                "url": format!("http://127.0.0.1:{port}/infinite"),
+                "format": "lines",
+            }))
+            .unwrap();
+        let sid2 = started2["stream"].as_str().unwrap().to_owned();
+        let mut end_error = None;
+        futures::executor::block_on(async {
+            while let Some(job) = job_rx.next().await {
+                if job.method == "network.chunk" {
+                    assert_eq!(job.params["stream"], sid2);
+                    let _ = job.reply.send(Ok(json!({ "cancel": true })));
+                } else if job.method == "network.end" {
+                    end_error = job.params["error"].as_str().map(str::to_owned);
+                    let _ = job.reply.send(Ok(json!({})));
+                    break;
+                }
+            }
+        });
+        assert_eq!(end_error.as_deref(), Some("cancelled"));
     }
 }

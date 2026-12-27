@@ -43,8 +43,8 @@ pub fn max_response_bytes(method: &str) -> usize {
 /// `method`.
 pub fn max_host_call_bytes(method: &str) -> usize {
     match method {
-        "attachment.create" | "network.fetch" | "document.edit" | "document.create"
-        | "data.set" => MAX_BULK_MESSAGE_BYTES,
+        "attachment.create" | "network.fetch" | "network.stream" | "document.edit"
+        | "document.create" | "data.set" => MAX_BULK_MESSAGE_BYTES,
         _ => MAX_VIEW_MESSAGE_BYTES,
     }
 }
@@ -102,6 +102,23 @@ pub trait Services {
     }
 
     fn fetch(&mut self, request: &Value) -> Result<Value, PluginError>;
+
+    /// Starts a host-managed streaming HTTP request (`network.stream`),
+    /// returning `{"stream": "<id>"}` without blocking the plugin instance.
+    fn stream_start(&mut self, _request: &Value) -> Result<Value, PluginError> {
+        Err(PluginError::new(
+            "not_found",
+            "streaming network requests are not supported by this host",
+        ))
+    }
+
+    /// Cancels an active `network.stream` by identifier (`network.cancel`).
+    fn stream_cancel(&mut self, _stream: &str) -> Result<Value, PluginError> {
+        Err(PluginError::new(
+            "not_found",
+            "streaming network requests are not supported by this host",
+        ))
+    }
 
     /// Updates the remaining wall-clock budget for the current plugin request
     /// so blocking host I/O (such as desktop `network.fetch`) clamps its socket
@@ -359,6 +376,28 @@ impl Dispatcher {
                 self.require(&capability)?;
                 services.fetch(&params)
             }
+            "network.stream" => {
+                let url = text("url")?;
+                let capability = Capability::network_for(&url).ok_or_else(|| {
+                    PluginError::invalid("not an HTTPS or explicit-port loopback HTTP URL")
+                })?;
+                self.require(&capability)?;
+                crate::stream::RequestedStreamFormat::parse(params.get("format"))
+                    .map_err(PluginError::invalid)?;
+                if let Some(inst) = params.get("instance")
+                    && !inst.is_null()
+                    && inst.as_str().is_none_or(str::is_empty)
+                {
+                    return Err(PluginError::invalid(
+                        "instance must be a non-empty string when provided",
+                    ));
+                }
+                services.stream_start(&params)
+            }
+            "network.cancel" => {
+                let stream = text("stream")?;
+                services.stream_cancel(&stream)
+            }
             "credentials.get" | "credentials.set" => {
                 self.require(&Capability::Credentials)?;
                 text("name")?;
@@ -388,6 +427,35 @@ impl Dispatcher {
                 };
                 if updates.len() > MAX_VIEW_UPDATES_PER_CALL {
                     return Err(PluginError::limit("too many view updates in one call"));
+                }
+                services.client(method, &params, reads)
+            }
+            "view.timer" => {
+                text("instance")?;
+                let id = text("id")?;
+                if id.is_empty() || id.len() > 64 || id.chars().any(char::is_control) {
+                    return Err(PluginError::invalid(
+                        "timer id must be 1..=64 non-control characters",
+                    ));
+                }
+                match params.get("delay_ms") {
+                    Some(Value::Null) => {}
+                    Some(val) if val.as_u64().is_some() => {
+                        let ms = val.as_u64().unwrap();
+                        let repeat = params
+                            .get("repeat")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        let min_ms = if repeat { 50 } else { 16 };
+                        if !(min_ms..=3_600_000).contains(&ms) {
+                            return Err(PluginError::invalid(format!(
+                                "delay_ms must be between {min_ms} and 3600000"
+                            )));
+                        }
+                    }
+                    _ => {
+                        return Err(PluginError::invalid("delay_ms must be an integer or null"));
+                    }
                 }
                 services.client(method, &params, reads)
             }
@@ -740,5 +808,105 @@ mod tests {
             );
             assert_eq!(err["error"]["code"], "invalid", "{bad_url}");
         }
+    }
+
+    #[test]
+    fn network_stream_cancel_and_view_timer_enforce_grants_and_parameter_bounds() {
+        let grants = Grants([Capability::Network("http://127.0.0.1:11434".into())].into());
+        let mut dispatcher = Dispatcher::new("org.example.stream", grants);
+        let mut services = Calls::default();
+        dispatcher.begin("view.event", &Value::Null, Vec::new());
+
+        // Ungranted stream origin is denied before reaching services.
+        let denied = call(
+            &mut dispatcher,
+            &mut services,
+            "network.stream",
+            json!({ "url": "https://api.openai.com/v1/chat/completions", "format": "sse" }),
+        );
+        assert_eq!(denied["error"]["code"], "denied");
+
+        // Invalid stream format or empty instance is rejected as invalid.
+        let bad_fmt = call(
+            &mut dispatcher,
+            &mut services,
+            "network.stream",
+            json!({ "url": "http://127.0.0.1:11434/api/chat", "format": "xml" }),
+        );
+        assert_eq!(bad_fmt["error"]["code"], "invalid");
+        let bad_inst = call(
+            &mut dispatcher,
+            &mut services,
+            "network.stream",
+            json!({ "url": "http://127.0.0.1:11434/api/chat", "instance": "" }),
+        );
+        assert_eq!(bad_inst["error"]["code"], "invalid");
+        assert_eq!(
+            super::max_host_call_bytes("network.stream"),
+            super::MAX_BULK_MESSAGE_BYTES
+        );
+
+        // `network.cancel` requires a stream string.
+        let missing_stream = call(&mut dispatcher, &mut services, "network.cancel", json!({}));
+        assert_eq!(missing_stream["error"]["code"], "invalid");
+
+        // `view.timer` boundary analysis: one-shot [16, 3_600_000], repeat [50, 3_600_000], null cancel.
+        assert_eq!(
+            call(
+                &mut dispatcher,
+                &mut services,
+                "view.timer",
+                json!({ "instance": "1", "id": "t1", "delay_ms": 15 })
+            )["error"]["code"],
+            "invalid"
+        );
+        assert!(
+            call(
+                &mut dispatcher,
+                &mut services,
+                "view.timer",
+                json!({ "instance": "1", "id": "t1", "delay_ms": 16 })
+            )
+            .get("result")
+            .is_some()
+        );
+        assert_eq!(
+            call(
+                &mut dispatcher,
+                &mut services,
+                "view.timer",
+                json!({ "instance": "1", "id": "t2", "delay_ms": 49, "repeat": true })
+            )["error"]["code"],
+            "invalid"
+        );
+        assert!(
+            call(
+                &mut dispatcher,
+                &mut services,
+                "view.timer",
+                json!({ "instance": "1", "id": "t2", "delay_ms": 50, "repeat": true })
+            )
+            .get("result")
+            .is_some()
+        );
+        assert_eq!(
+            call(
+                &mut dispatcher,
+                &mut services,
+                "view.timer",
+                json!({ "instance": "1", "id": "t2", "delay_ms": 3_600_001 })
+            )["error"]["code"],
+            "invalid"
+        );
+        assert!(
+            call(
+                &mut dispatcher,
+                &mut services,
+                "view.timer",
+                json!({ "instance": "1", "id": "t2", "delay_ms": null })
+            )
+            .get("result")
+            .is_some()
+        );
     }
 }

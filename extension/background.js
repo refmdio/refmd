@@ -20,6 +20,8 @@ const FORBIDDEN_REQUEST_HEADERS = new Set([
 ]);
 const MAX_BODY_BYTES = 64 * 1024 * 1024;
 const FETCH_TIMEOUT_MS = 30_000;
+const STREAM_IDLE_TIMEOUT_MS = 60_000;
+const STREAM_MAX_LIFETIME_MS = 300_000;
 const MAX_REDIRECTS = 5;
 
 async function loadCustomOrigins() {
@@ -430,6 +432,265 @@ api.runtime.onInstalled.addListener(() => {
 
 api.runtime.onStartup.addListener(() => {
   syncDynamicContentScripts().catch(() => {});
+});
+
+async function handlePluginStream(port, request) {
+  const sender = port.sender;
+  if (!sender || sender.id !== api.runtime.id || typeof sender.url !== "string") {
+    throw { code: "denied", message: "unauthorized sender" };
+  }
+  let senderOrigin;
+  try {
+    senderOrigin = new URL(sender.url).origin;
+  } catch {
+    throw { code: "denied", message: "invalid sender origin" };
+  }
+  const customOrigins = await loadCustomOrigins();
+  const isAllowed =
+    DEFAULT_ORIGINS.includes(senderOrigin) || customOrigins.includes(senderOrigin);
+  if (!isAllowed) {
+    throw {
+      code: "denied",
+      message: "this RefMD origin is not enabled in RefMD Companion",
+    };
+  }
+  if (!request || typeof request !== "object") {
+    throw { code: "invalid", message: "missing stream request" };
+  }
+
+  const target = validatePluginTargetUrl(request.url, senderOrigin);
+  let method =
+    typeof request.method === "string" ? request.method.toUpperCase() : "GET";
+  if (!ALLOWED_METHODS.has(method)) {
+    throw { code: "invalid", message: "unsupported method" };
+  }
+
+  const targetPattern = originToMatchPattern(target);
+  if (targetPattern === null) {
+    throw {
+      code: "unavailable",
+      message: "WebExtensions match patterns do not support IPv6 literal origins",
+    };
+  }
+  const hasPermission = await api.permissions.contains({
+    origins: [targetPattern],
+  });
+  if (!hasPermission) {
+    throw {
+      code: target.protocol === "http:" ? "unavailable" : "denied",
+      message: "RefMD Companion lacks host permission for this target",
+    };
+  }
+
+  const headers = new Headers();
+  if (request.headers && typeof request.headers === "object") {
+    for (const [name, value] of Object.entries(request.headers)) {
+      if (typeof value !== "string") {
+        continue;
+      }
+      const lower = name.toLowerCase();
+      if (
+        FORBIDDEN_REQUEST_HEADERS.has(lower) ||
+        lower.startsWith("proxy-") ||
+        lower.startsWith("sec-")
+      ) {
+        continue;
+      }
+      try {
+        headers.set(name, value);
+      } catch {
+        // Skip headers rejected by the browser runtime.
+      }
+    }
+  }
+
+  let body;
+  if (typeof request.body === "string" && request.body.length > 0) {
+    const decoded = decodeBase64(request.body);
+    if (method !== "GET" && method !== "HEAD") {
+      body = decoded;
+    }
+  }
+
+  const controller = new AbortController();
+  let cancelled = false;
+  const lifetimeTimer = setTimeout(() => controller.abort(), STREAM_MAX_LIFETIME_MS);
+  let stepTimer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+
+  port.onMessage.addListener((msg) => {
+    if (msg && msg.kind === "cancel") {
+      cancelled = true;
+      controller.abort();
+    }
+  });
+  port.onDisconnect.addListener(() => {
+    cancelled = true;
+    controller.abort();
+  });
+
+  try {
+    let currentUrl = target;
+    let response = null;
+    for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
+      response = await fetch(currentUrl.href, {
+        method,
+        headers,
+        body,
+        credentials: "omit",
+        redirect: "manual",
+        cache: "no-store",
+        signal: controller.signal,
+      });
+      if (response.type === "opaqueredirect") {
+        port.postMessage({ kind: "head", status: 302, headers: {} });
+        port.postMessage({ kind: "end", error: null });
+        return;
+      }
+      if (![301, 302, 303, 307, 308].includes(response.status)) {
+        break;
+      }
+      const location = response.headers.get("location");
+      if (!location) {
+        break;
+      }
+      let nextUrl;
+      try {
+        nextUrl = new URL(location, currentUrl.href);
+      } catch {
+        break;
+      }
+      if (nextUrl.origin !== target.origin) {
+        try {
+          await response.body?.cancel();
+        } catch {
+          // Ignore cancel errors.
+        }
+        port.postMessage({
+          kind: "head",
+          status: response.status,
+          headers: extractHeaders(response.headers),
+        });
+        port.postMessage({ kind: "end", error: null });
+        return;
+      }
+      if (hop === MAX_REDIRECTS) {
+        throw { code: "failed", message: "too many redirects" };
+      }
+      try {
+        await response.body?.cancel();
+      } catch {
+        // Ignore cancel errors.
+      }
+      if (
+        response.status === 303 ||
+        ((response.status === 301 || response.status === 302) && method === "POST")
+      ) {
+        method = "GET";
+        body = undefined;
+      }
+      currentUrl = nextUrl;
+    }
+
+    clearTimeout(stepTimer);
+    stepTimer = null;
+
+    const declared = response.headers.get("content-length");
+    if (declared !== null) {
+      const len = Number(declared);
+      if (Number.isFinite(len) && len > MAX_BODY_BYTES) {
+        try {
+          await response.body?.cancel();
+        } catch {
+          // Ignore cancel errors.
+        }
+        throw { code: "limit", message: "response body larger than 64 MiB" };
+      }
+    }
+
+    port.postMessage({
+      kind: "head",
+      status: response.status,
+      headers: extractHeaders(response.headers),
+    });
+
+    if (!response.body) {
+      const buf = new Uint8Array(await response.arrayBuffer());
+      if (buf.length > MAX_BODY_BYTES) {
+        throw { code: "limit", message: "response body larger than 64 MiB" };
+      }
+      if (buf.length > 0 && !cancelled) {
+        port.postMessage({ kind: "chunk", data: encodeBase64(buf) });
+      }
+      if (!cancelled) {
+        port.postMessage({ kind: "end", error: null });
+      }
+      return;
+    }
+
+    const reader = response.body.getReader();
+    let total = 0;
+    while (!cancelled) {
+      stepTimer = setTimeout(() => controller.abort(), STREAM_IDLE_TIMEOUT_MS);
+      const { done, value } = await reader.read();
+      clearTimeout(stepTimer);
+      stepTimer = null;
+      if (done) {
+        break;
+      }
+      if (!value || value.byteLength === 0) {
+        continue;
+      }
+      total += value.byteLength;
+      if (total > MAX_BODY_BYTES) {
+        try {
+          await reader.cancel();
+        } catch {
+          // Ignore cancel errors.
+        }
+        throw { code: "limit", message: "response body larger than 64 MiB" };
+      }
+      if (!cancelled) {
+        port.postMessage({ kind: "chunk", data: encodeBase64(value) });
+      }
+    }
+    if (!cancelled) {
+      port.postMessage({ kind: "end", error: null });
+    }
+  } catch (err) {
+    if (cancelled) {
+      return;
+    }
+    const code = err && typeof err.code === "string" ? err.code : "failed";
+    const message =
+      err && typeof err.message === "string"
+        ? err.message
+        : err instanceof Error
+          ? err.message
+          : String(err);
+    try {
+      port.postMessage({ kind: "end", error: { code, message } });
+    } catch {
+      // Port already closed.
+    }
+  } finally {
+    clearTimeout(lifetimeTimer);
+    if (stepTimer !== null) {
+      clearTimeout(stepTimer);
+    }
+  }
+}
+
+api.runtime.onConnect.addListener((port) => {
+  if (!port || port.name !== "refmd-stream") {
+    return;
+  }
+  let started = false;
+  port.onMessage.addListener((msg) => {
+    if (!started && msg && msg.kind === "open") {
+      started = true;
+      handlePluginStream(port, msg.request).catch(() => {});
+    }
+  });
 });
 
 api.runtime.onMessage.addListener((message, sender, sendResponse) => {

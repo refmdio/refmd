@@ -20,14 +20,20 @@ pub(in super::super) const PLUGIN_SYNC_KEY: &str = "refmd.sync.plugins";
 pub(super) struct WebStore {
     bridge: Shared<Option<Rc<crate::web::bridge::Bridge>>>,
     running: Shared<HashMap<String, Rc<Running>>>,
+    client_calls: crate::shared::plugins::client::ClientCalls,
 }
 
 impl WebStore {
     pub(super) fn new(
         bridge: Shared<Option<Rc<crate::web::bridge::Bridge>>>,
         running: Shared<HashMap<String, Rc<Running>>>,
+        client_calls: crate::shared::plugins::client::ClientCalls,
     ) -> Self {
-        Self { bridge, running }
+        Self {
+            bridge,
+            running,
+            client_calls,
+        }
     }
 
     fn send(&self, call: refmd_model::Call, notify_tabs: bool) {
@@ -69,6 +75,7 @@ impl PluginStore for WebStore {
     }
 
     fn stop(&self, plugin: &str) {
+        self.client_calls.cancel_plugin_streams(plugin);
         // Dropping the instance terminates its worker.
         self.running.borrow_mut().remove(plugin);
     }

@@ -53,6 +53,12 @@ impl PluginProgress {
 pub enum Asked {
     /// Updates of one of its views shown (section 5.9).
     Update { instance: String, updates: Value },
+    /// A view-scoped short-period or one-shot timer (`None` cancels `id`).
+    Timer {
+        instance: String,
+        id: String,
+        spec: Option<(u64, bool)>,
+    },
     /// A command of the client's, in answer to the user.
     Run { command: Command },
     /// Its settings on the device, to keep.
@@ -97,12 +103,25 @@ fn refmd_engine_kind(kind: &str) -> Option<(&str, &str)> {
 
 /// Maximum number of queued `view.update` calls retained before draining.
 const MAX_QUEUED_UPDATES: usize = 64;
+/// Maximum number of concurrent `view.timer` entries per open view instance.
+pub const MAX_TIMERS_PER_VIEW: usize = 16;
+
+struct ActiveStream {
+    plugin: String,
+    instance: Option<String>,
+    cancel: Arc<dyn Fn() + Send + Sync>,
+}
 
 #[derive(Default)]
 struct State {
     tabs: Vec<ShownTab>,
     /// The views shown, by instance, with their plugins.
     views: BTreeMap<String, String>,
+    /// Active timer IDs per view instance for synchronous quota enforcement.
+    view_timers: BTreeMap<String, BTreeSet<String>>,
+    /// Active `network.stream` sessions keyed by stream ID.
+    streams: BTreeMap<String, ActiveStream>,
+    next_stream_id: u64,
     /// Each plugin's settings on the device.
     settings: BTreeMap<String, Value>,
     /// Plugins that currently have an active progress pill.
@@ -162,13 +181,166 @@ impl ClientCalls {
         }
     }
 
-    /// A view instance of `plugin` shown, or gone with `None`.
+    /// A view instance of `plugin` shown, or gone with `None` (which also
+    /// cancels any active timers and `network.stream` sessions bound to it).
     pub fn set_view(&self, instance: &str, plugin: Option<&str>) {
-        let mut state = self.state();
-        match plugin {
-            Some(plugin) => state.views.insert(instance.to_owned(), plugin.to_owned()),
-            None => state.views.remove(instance),
+        let cancels: Vec<Arc<dyn Fn() + Send + Sync>> = {
+            let mut state = self.state();
+            match plugin {
+                Some(plugin) => {
+                    state.views.insert(instance.to_owned(), plugin.to_owned());
+                    Vec::new()
+                }
+                None => {
+                    state.views.remove(instance);
+                    state.view_timers.remove(instance);
+                    let doomed: Vec<String> = state
+                        .streams
+                        .iter()
+                        .filter(|(_, entry)| entry.instance.as_deref() == Some(instance))
+                        .map(|(id, _)| id.clone())
+                        .collect();
+                    doomed
+                        .into_iter()
+                        .filter_map(|id| state.streams.remove(&id).map(|e| e.cancel))
+                        .collect()
+                }
+            }
         };
+        for cancel in cancels {
+            cancel();
+        }
+    }
+
+    /// Marks a one-shot `view.timer` as completed so its slot in
+    /// [`MAX_TIMERS_PER_VIEW`] is freed.
+    pub fn clear_view_timer(&self, instance: &str, id: &str) {
+        let mut state = self.state();
+        if let Some(set) = state.view_timers.get_mut(instance) {
+            set.remove(id);
+        }
+    }
+
+    /// Registers a new `network.stream` for `plugin` (optionally bound to
+    /// `instance`), enforcing [`refmd_plugins::stream::MAX_STREAMS_PER_PLUGIN`]
+    /// and view ownership synchronously before any socket opens.
+    pub fn register_stream(
+        &self,
+        plugin: &str,
+        instance: Option<&str>,
+        cancel: Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<String, PluginError> {
+        let mut state = self.state();
+        if let Some(inst) = instance
+            && state.views.get(inst).map(String::as_str) != Some(plugin)
+        {
+            return Err(PluginError::denied(
+                "the instance is not a view of the plugin's that is shown",
+            ));
+        }
+        let active_for_plugin = state
+            .streams
+            .values()
+            .filter(|entry| entry.plugin == plugin)
+            .count();
+        if active_for_plugin >= refmd_plugins::stream::MAX_STREAMS_PER_PLUGIN {
+            return Err(PluginError::limit("too many active network streams"));
+        }
+        state.next_stream_id = state.next_stream_id.wrapping_add(1);
+        let id = format!("stream-{}", state.next_stream_id);
+        state.streams.insert(
+            id.clone(),
+            ActiveStream {
+                plugin: plugin.to_owned(),
+                instance: instance.map(str::to_owned),
+                cancel,
+            },
+        );
+        Ok(id)
+    }
+
+    /// Cancels an active `network.stream` if it belongs to `plugin`. Idempotent
+    /// when `stream_id` has already finished.
+    pub fn cancel_stream(&self, plugin: &str, stream_id: &str) -> bool {
+        let cancel = {
+            let mut state = self.state();
+            if state
+                .streams
+                .get(stream_id)
+                .is_some_and(|entry| entry.plugin == plugin)
+            {
+                state.streams.remove(stream_id).map(|entry| entry.cancel)
+            } else {
+                None
+            }
+        };
+        if let Some(cancel) = cancel {
+            cancel();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Removes a completed `network.stream` from the active quota table.
+    pub fn finish_stream(&self, stream_id: &str) {
+        self.state().streams.remove(stream_id);
+    }
+
+    /// Cancels every active `network.stream` owned by `plugin` (invoked when a
+    /// plugin is disabled, replaced, uninstalled, or terminated).
+    pub fn cancel_plugin_streams(&self, plugin: &str) {
+        let cancels: Vec<Arc<dyn Fn() + Send + Sync>> = {
+            let mut state = self.state();
+            let doomed: Vec<String> = state
+                .streams
+                .iter()
+                .filter(|(_, entry)| entry.plugin == plugin)
+                .map(|(id, _)| id.clone())
+                .collect();
+            doomed
+                .into_iter()
+                .filter_map(|id| state.streams.remove(&id).map(|e| e.cancel))
+                .collect()
+        };
+        for cancel in cancels {
+            cancel();
+        }
+    }
+
+    /// Enqueues view `updates` returned directly from a view-bound
+    /// `network.chunk` callback and wakes the workbench.
+    pub fn push_view_updates(&self, plugin: &str, instance: &str, updates: Value) {
+        let Some(arr) = updates.as_array() else {
+            return;
+        };
+        if arr.is_empty() || arr.len() > refmd_plugins::dispatch::MAX_VIEW_UPDATES_PER_CALL {
+            return;
+        }
+        let mut state = self.state();
+        if state.views.get(instance).map(String::as_str) != Some(plugin) {
+            return;
+        }
+        let queued = state
+            .asked
+            .iter()
+            .filter(|item| matches!(item, Asked::Update { .. }))
+            .count();
+        if queued >= MAX_QUEUED_UPDATES {
+            return;
+        }
+        state.asked.push(Asked::Update {
+            instance: instance.to_owned(),
+            updates,
+        });
+        drop(state);
+        let _ = self.wake.unbounded_send(());
+    }
+
+    /// Wakes the workbench after an asynchronous plugin callback (such as
+    /// `network.chunk` or `network.end`) wrote to the engine.
+    pub fn wake_interface(&self) {
+        let _ = self.wake.unbounded_send(());
     }
 
     /// A plugin's settings on the device, as the interface knows them.
@@ -233,6 +405,70 @@ impl ClientCalls {
                 drop(state);
                 let _ = self.wake.unbounded_send(());
                 Ok(Value::Null)
+            }
+            "view.timer" => {
+                let instance = params["instance"].as_str().unwrap_or_default();
+                let id = params["id"].as_str().unwrap_or_default();
+                if id.is_empty() || id.len() > 64 || id.chars().any(char::is_control) {
+                    return Err(PluginError::invalid(
+                        "timer id must be 1..=64 non-control characters",
+                    ));
+                }
+                let mut state = self.state();
+                if state.views.get(instance).map(String::as_str) != Some(caller.plugin) {
+                    return Err(PluginError::new(
+                        "not_found",
+                        "the instance is not a view of the plugin's that is shown",
+                    ));
+                }
+                let spec = match params.get("delay_ms") {
+                    Some(Value::Null) => {
+                        if let Some(set) = state.view_timers.get_mut(instance) {
+                            set.remove(id);
+                        }
+                        None
+                    }
+                    Some(val) if val.as_u64().is_some() => {
+                        let ms = val.as_u64().unwrap();
+                        let repeat = params
+                            .get("repeat")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        let min_ms = if repeat { 50 } else { 16 };
+                        if !(min_ms..=3_600_000).contains(&ms) {
+                            return Err(PluginError::invalid(format!(
+                                "delay_ms must be between {min_ms} and 3600000"
+                            )));
+                        }
+                        let set = state.view_timers.entry(instance.to_owned()).or_default();
+                        if !set.contains(id) && set.len() >= MAX_TIMERS_PER_VIEW {
+                            return Err(PluginError::limit("too many active timers on this view"));
+                        }
+                        set.insert(id.to_owned());
+                        Some((ms, repeat))
+                    }
+                    _ => {
+                        return Err(PluginError::invalid("delay_ms must be an integer or null"));
+                    }
+                };
+                state.asked.retain(|item| {
+                    !matches!(
+                        item,
+                        Asked::Timer {
+                            instance: ex_inst,
+                            id: ex_id,
+                            ..
+                        } if ex_inst == instance && ex_id == id
+                    )
+                });
+                state.asked.push(Asked::Timer {
+                    instance: instance.to_owned(),
+                    id: id.to_owned(),
+                    spec,
+                });
+                drop(state);
+                let _ = self.wake.unbounded_send(());
+                Ok(json!({}))
             }
             "workspace.tabs" => {
                 let state = self.state();
@@ -509,5 +745,138 @@ mod tests {
         // Subsequent clear when no progress is active is a no-op.
         calls.clear_progress("org.example.board");
         assert!(calls.take_asked().is_empty());
+    }
+
+    #[test]
+    fn view_timers_and_streams_enforce_quotas_ownership_and_auto_cancel_on_view_close() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let calls = ClientCalls::default();
+        calls.set_view("10", Some("org.example.board"));
+        calls.set_view("20", Some("org.other"));
+
+        let workspaces = BTreeSet::new();
+        let context = BTreeSet::new();
+        let types = Vec::new();
+        let caller = Caller {
+            plugin: "org.example.board",
+            types: &types,
+            workspaces: &workspaces,
+            context: &context,
+            reads: false,
+        };
+
+        // Cannot schedule a timer on another plugin's view or a closed view.
+        assert_eq!(
+            calls
+                .call(
+                    &caller,
+                    "view.timer",
+                    &json!({ "instance": "20", "id": "tick", "delay_ms": 50, "repeat": true })
+                )
+                .unwrap_err()
+                .code,
+            "not_found"
+        );
+
+        // Schedule up to MAX_TIMERS_PER_VIEW (16) distinct timers; 17th hits `limit`,
+        // while overwriting an existing timer ID succeeds and null cancels free slots.
+        for i in 0..super::MAX_TIMERS_PER_VIEW {
+            calls
+                .call(
+                    &caller,
+                    "view.timer",
+                    &json!({ "instance": "10", "id": format!("t{i}"), "delay_ms": 20 }),
+                )
+                .unwrap();
+        }
+        assert_eq!(
+            calls
+                .call(
+                    &caller,
+                    "view.timer",
+                    &json!({ "instance": "10", "id": "overflow", "delay_ms": 20 })
+                )
+                .unwrap_err()
+                .code,
+            "limit"
+        );
+        // Replacing an existing ID does not consume an extra slot.
+        calls
+            .call(
+                &caller,
+                "view.timer",
+                &json!({ "instance": "10", "id": "t0", "delay_ms": 100, "repeat": true }),
+            )
+            .unwrap();
+        // Cancelling frees a slot.
+        calls
+            .call(
+                &caller,
+                "view.timer",
+                &json!({ "instance": "10", "id": "t0", "delay_ms": null }),
+            )
+            .unwrap();
+        calls
+            .call(
+                &caller,
+                "view.timer",
+                &json!({ "instance": "10", "id": "reused", "delay_ms": 20 }),
+            )
+            .unwrap();
+
+        // Stream quota (4 per plugin), cross-plugin isolation, and automatic
+        // cancellation on view close & plugin stop.
+        let cancelled_count = Arc::new(AtomicUsize::new(0));
+        let mk_cancel = || {
+            let c = cancelled_count.clone();
+            Arc::new(move || {
+                c.fetch_add(1, Ordering::SeqCst);
+            }) as Arc<dyn Fn() + Send + Sync>
+        };
+
+        assert_eq!(
+            calls
+                .register_stream("org.example.board", Some("20"), mk_cancel())
+                .unwrap_err()
+                .code,
+            "denied"
+        );
+        let s1 = calls
+            .register_stream("org.example.board", Some("10"), mk_cancel())
+            .unwrap();
+        let s2 = calls
+            .register_stream("org.example.board", Some("10"), mk_cancel())
+            .unwrap();
+        let s3 = calls
+            .register_stream("org.example.board", None, mk_cancel())
+            .unwrap();
+        let s4 = calls
+            .register_stream("org.example.board", None, mk_cancel())
+            .unwrap();
+        assert_eq!(
+            calls
+                .register_stream("org.example.board", None, mk_cancel())
+                .unwrap_err()
+                .code,
+            "limit"
+        );
+        // Another plugin cannot cancel `s1`.
+        assert!(!calls.cancel_stream("org.other", &s1));
+        assert_eq!(cancelled_count.load(Ordering::SeqCst), 0);
+
+        // Closing view "10" automatically cancels `s1` and `s2` (bound to "10")
+        // while leaving `s3` and `s4` running.
+        calls.set_view("10", None);
+        assert_eq!(cancelled_count.load(Ordering::SeqCst), 2);
+        assert!(!calls.cancel_stream("org.example.board", &s2));
+
+        // Explicit cancel of `s3` and plugin stop for `s4`.
+        assert!(calls.cancel_stream("org.example.board", &s3));
+        assert_eq!(cancelled_count.load(Ordering::SeqCst), 3);
+        calls.cancel_plugin_streams("org.example.board");
+        assert_eq!(cancelled_count.load(Ordering::SeqCst), 4);
+        calls.finish_stream(&s4);
     }
 }

@@ -128,7 +128,8 @@ impl WebPlugins {
         let (notices, notice_receiver) = mpsc::unbounded();
         let (official, files) = official();
         let (bridge, running): (Shared<_>, Shared<_>) = Default::default();
-        let store = WebStore::new(bridge.clone(), running.clone());
+        let client_calls = crate::shared::plugins::client::ClientCalls::default();
+        let store = WebStore::new(bridge.clone(), running.clone(), client_calls.clone());
         let registry = Registry::load_deferred(Box::new(store), official);
         Rc::new_cyclic(|this| Self {
             this: this.clone(),
@@ -141,10 +142,14 @@ impl WebPlugins {
             openings: RefCell::default(),
             notices,
             notice_receiver: RefCell::new(Some(notice_receiver)),
-            client_calls: Default::default(),
+            client_calls,
             logs: RefCell::default(),
             active_workspace_allows_personal: Cell::new(true),
         })
+    }
+
+    pub(super) fn shared_client_calls(&self) -> &crate::shared::plugins::client::ClientCalls {
+        &self.client_calls
     }
 
     /// The device's installed plugins.
@@ -479,9 +484,50 @@ impl WebPlugins {
                 Err(error) => failed(error),
             };
         }
+        if method == "network.stream" {
+            if access.personal && !self.active_workspace_allows_personal.get() {
+                return failed(PluginError::denied(
+                    "personal plugins with network access are not permitted in this workspace",
+                ));
+            }
+            let Some(url) = call["params"]["url"].as_str() else {
+                return failed(PluginError::invalid("no url"));
+            };
+            let Some(cap) = refmd_plugins::capability::Capability::network_for(url) else {
+                return failed(PluginError::invalid(
+                    "not an HTTPS or explicit-port loopback HTTP URL without user information",
+                ));
+            };
+            if !access.grants.allows(&cap) {
+                return failed(PluginError::denied(format!(
+                    "{} is not granted",
+                    String::from(cap)
+                )));
+            }
+            let own_origin = web_sys::window()
+                .and_then(|w| w.location().origin().ok())
+                .unwrap_or_default();
+            if refmd_plugins::capability::is_forbidden_target_origin(url, &own_origin) {
+                return failed(PluginError::denied(
+                    "plugins cannot reach the client's server",
+                ));
+            }
+            return match self.start_web_stream(&plugin, context, &call["params"]) {
+                Ok(value) => json!({ "result": value }).to_string(),
+                Err(error) => failed(error),
+            };
+        }
+        if method == "network.cancel" {
+            let Some(stream) = call["params"]["stream"].as_str() else {
+                return failed(PluginError::invalid("no stream"));
+            };
+            self.client_calls.cancel_stream(&plugin, stream);
+            return r#"{"result":{}}"#.to_owned();
+        }
         if matches!(
             method.as_str(),
             "view.update"
+                | "view.timer"
                 | "workspace.tabs"
                 | "commands.list"
                 | "commands.run"
@@ -554,6 +600,64 @@ impl WebPlugins {
             Ok(_) => failed(PluginError::failed("the engine answered unexpectedly")),
             Err(error) => failed(PluginError::failed(error)),
         }
+    }
+
+    fn start_web_stream(
+        self: &Rc<Self>,
+        plugin: &str,
+        context: Vec<String>,
+        request: &Value,
+    ) -> Result<Value, PluginError> {
+        use refmd_plugins::stream::RequestedStreamFormat;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let requested_format =
+            RequestedStreamFormat::parse(request.get("format")).map_err(PluginError::invalid)?;
+        let instance = match request.get("instance") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
+            _ => {
+                return Err(PluginError::invalid(
+                    "instance must be a non-empty string when provided",
+                ));
+            }
+        };
+
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let abort_controller = web_sys::AbortController::new().ok();
+        let ext_stream_id: Rc<Cell<Option<u64>>> = Rc::new(Cell::new(None));
+
+        let cancel_flag = cancelled.clone();
+        let stream_id = self.client_calls.register_stream(
+            plugin,
+            instance.as_deref(),
+            Arc::new(move || {
+                cancel_flag.store(true, Ordering::Relaxed);
+            }),
+        )?;
+
+        let plugins = self.clone();
+        let plugin_id = plugin.to_owned();
+        let sid = stream_id.clone();
+        let req_val = request.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            super::extension_bridge::run_web_stream_task(
+                plugins,
+                plugin_id,
+                sid,
+                instance,
+                context,
+                req_val,
+                requested_format,
+                cancelled,
+                abort_controller,
+                ext_stream_id,
+            )
+            .await;
+        });
+
+        Ok(json!({ "stream": stream_id }))
     }
 }
 

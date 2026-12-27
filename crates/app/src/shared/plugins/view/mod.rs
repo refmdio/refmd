@@ -197,6 +197,12 @@ pub struct PluginView {
     size: Rc<Cell<(f32, f32)>>,
     /// Timers and clocks are drawn, and the view draws itself each second.
     ticking: Option<Task<()>>,
+    /// View-scoped short-period and one-shot timers scheduled via `view.timer`,
+    /// automatically cancelled when this `PluginView` drops.
+    user_timers: HashMap<String, Task<()>>,
+    /// Identifier of a `"timer"` event currently in flight to the plugin, used
+    /// to coalesce overlapping periodic ticks.
+    in_flight_timer: Option<String>,
     /// Text views of `refmd-markdown` elements, by element, with the
     /// source their marks were highlighted on.
     markdowns: RefCell<HashMap<String, MarkdownEntry>>,

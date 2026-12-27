@@ -557,6 +557,25 @@ impl Services for WorkerServices {
         }
         self.paused(|_| fetch_xhr(&validated))
     }
+
+    fn stream_start(&mut self, request: &Value) -> Result<Value, PluginError> {
+        let origin = self.origin.clone();
+        let validated = validate_fetch(request, &origin)?;
+        let mut payload = validated.to_extension_json();
+        if let Some(obj) = payload.as_object_mut() {
+            if let Some(fmt) = request.get("format").filter(|v| !v.is_null()) {
+                obj.insert("format".into(), fmt.clone());
+            }
+            if let Some(inst) = request.get("instance").filter(|v| !v.is_null()) {
+                obj.insert("instance".into(), inst.clone());
+            }
+        }
+        self.page("network.stream", payload)
+    }
+
+    fn stream_cancel(&mut self, stream: &str) -> Result<Value, PluginError> {
+        self.page("network.cancel", json!({ "stream": stream }))
+    }
 }
 
 const MAX_BODY: usize = 64 << 20;

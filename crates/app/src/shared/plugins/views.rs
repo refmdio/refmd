@@ -959,6 +959,15 @@ impl<B: Hooks> Workbench<B> {
                         view.update(cx, |view, cx| view.apply_updates(updates, cx));
                     }
                 }
+                super::client::Asked::Timer { instance, id, spec } => {
+                    let view = self
+                        .all_plugin_views()
+                        .into_iter()
+                        .find(|view| view.read(cx).instance() == instance);
+                    if let Some(view) = view {
+                        view.update(cx, |view, cx| view.set_user_timer(id, spec, cx));
+                    }
+                }
                 super::client::Asked::Run { command, .. } => {
                     self.run_command(command, window, cx);
                 }

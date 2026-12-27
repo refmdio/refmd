@@ -124,6 +124,8 @@ impl PluginView {
                     .update(cx, |this, cx| {
                         let session_gen = this.session_generation;
                         if let Some(queued) = this.queue.pop_front() {
+                            this.in_flight_timer =
+                                (queued.kind == "timer").then(|| queued.target.clone());
                             let fields =
                                 this.snapshot_in_flight_fields(&queued.target, &queued.kind, cx);
                             let event = json!({
@@ -199,6 +201,7 @@ impl PluginView {
                         let wrote = host.take_wrote();
                         let alive = this
                             .update(cx, |this, cx| {
+                                this.in_flight_timer = None;
                                 if wrote {
                                     cx.emit(PluginViewEvent::Wrote);
                                 }
@@ -350,5 +353,63 @@ impl PluginView {
                 }
             }));
         }
+    }
+
+    /// Starts, replaces, or cancels (`spec == None`) a view-scoped timer
+    /// created by `view.timer`. Periodic timers skip firing while a previous
+    /// `"timer"` event with the same `id` is still queued or in flight.
+    pub fn set_user_timer(
+        &mut self,
+        id: String,
+        spec: Option<(u64, bool)>,
+        cx: &mut Context<Self>,
+    ) {
+        self.user_timers.remove(&id);
+        self.queue
+            .retain(|ev| !(ev.kind == "timer" && ev.target == id));
+        let Some((delay_ms, repeat)) = spec else {
+            return;
+        };
+        let duration = Duration::from_millis(delay_ms);
+        let timer_id = id.clone();
+        let instance = self.instance.clone();
+        let calls = self.host.client_calls();
+        let task = cx.spawn(async move |this, cx| {
+            if !repeat {
+                cx.background_executor().timer(duration).await;
+                if let Some(calls) = &calls {
+                    calls.clear_view_timer(&instance, &timer_id);
+                }
+                let _ = this.update(cx, |this, cx| {
+                    this.user_timers.remove(&timer_id);
+                    this.event(&timer_id, "timer", Value::from(now_millis()), cx);
+                });
+                return;
+            }
+            loop {
+                cx.background_executor().timer(duration).await;
+                let alive = this
+                    .update(cx, |this, cx| {
+                        if !this.user_timers.contains_key(&timer_id) {
+                            return false;
+                        }
+                        let busy_with_same = this.in_flight_timer.as_deref()
+                            == Some(timer_id.as_str())
+                            || this
+                                .queue
+                                .iter()
+                                .any(|ev| ev.kind == "timer" && ev.target == timer_id);
+                        if !busy_with_same {
+                            this.event(&timer_id, "timer", Value::from(now_millis()), cx);
+                        }
+                        true
+                    })
+                    .unwrap_or(false);
+                if !alive {
+                    break;
+                }
+            }
+        });
+        self.user_timers.insert(id, task);
     }
 }
