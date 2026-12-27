@@ -11,7 +11,7 @@ description = "The official journal: short, timestamped entries in a timeline, k
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-refmd-sdk = { path = "../../sdk/rust" }
+refmd-sdk.workspace = true
 serde_json.workspace = true
 
 [lints]

@@ -144,8 +144,11 @@ jobs:
           if [ -n "$NODE_AUTH_TOKEN" ]; then
             npm publish --access public --provenance
           else
-            # npm Trusted Publishing (OIDC) on npm >= 11.5 (bundled with Node 24)
-            unset NODE_AUTH_TOKEN
+            # npm Trusted Publishing (OIDC) requires npm >= 11.5.1 and no
+            # `_authToken` placeholder in setup-node's temporary `.npmrc`.
+            rm -f "${NPM_CONFIG_USERCONFIG:-}"
+            unset NPM_CONFIG_USERCONFIG NODE_AUTH_TOKEN
+            npm install -g npm@latest
             npm publish --access public --provenance
           fi
 

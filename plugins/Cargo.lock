@@ -1904,6 +1904,8 @@ dependencies = [
 [[package]]
 name = "refmd-sdk"
 version = "0.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ccd327810b9a923a1b049405024a059813ec44a6b8394c68d1728e840909e49a"
 dependencies = [
  "serde",
  "serde_json",

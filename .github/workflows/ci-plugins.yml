@@ -5,12 +5,10 @@ on:
     branches: ["main"]
     paths:
       - "plugins/**"
-      - "sdk/rust/**"
       - ".github/workflows/ci-plugins.yml"
   pull_request:
     paths:
       - "plugins/**"
-      - "sdk/rust/**"
       - ".github/workflows/ci-plugins.yml"
   workflow_dispatch:
 

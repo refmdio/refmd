@@ -70,7 +70,6 @@ RUN if [ "$PREBUILT_ASSETS" != "true" ]; then mix assets.setup; fi
 COPY Cargo.toml Cargo.lock ./
 COPY .cargo .cargo
 COPY crates crates
-COPY sdk/rust sdk/rust
 # the official plugins, which the web client fetches when it needs them
 COPY plugins plugins
 COPY native native

@@ -94,7 +94,7 @@
           let
             rel = lib.removePrefix (toString ../. + "/") (toString path);
           in
-          (lib.hasPrefix "plugins" rel || lib.hasPrefix "sdk/rust" rel || rel == "sdk")
+          (lib.hasPrefix "plugins" rel)
           && ((craneLib.filterCargoSources path type) || (extraAssetFilter path type));
       };
     in
