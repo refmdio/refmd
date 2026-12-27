@@ -1,0 +1,57 @@
+name: CI (Plugins)
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - "plugins/**"
+      - "sdk/rust/**"
+      - ".github/workflows/ci-plugins.yml"
+  pull_request:
+    paths:
+      - "plugins/**"
+      - "sdk/rust/**"
+      - ".github/workflows/ci-plugins.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: ci-plugins-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  plugins:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install
+
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2
+        with:
+          tool: cargo-deny
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: ci-plugins
+          workspaces: |
+            plugins -> plugins/target
+
+      - name: Format, audit, lint, test, and build official WASM plugins
+        working-directory: plugins
+        run: |
+          cargo fmt --all -- --check
+          cargo deny check
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo test --workspace --locked
+          cargo build --workspace --release --target wasm32-wasip1 --locked

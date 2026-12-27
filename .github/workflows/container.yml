@@ -12,6 +12,7 @@ on:
     branches: ["main"]
     paths-ignore:
       - "README.md"
+      - "CONTRIBUTING.md"
       - "docs/**"
       - "extension/**"
       - "sdk/README.md"
@@ -21,7 +22,10 @@ on:
       - "sdk/moonbit/**"
       - "sdk/ts/**"
       - "sdk/zig/**"
+      - ".github/pull_request_template.md"
       - ".github/workflows/ci.yml"
+      - ".github/workflows/ci-plugins.yml"
+      - ".github/workflows/ci-sdk.yml"
       - ".github/workflows/prerelease.yml"
       - ".github/workflows/release.yml"
       - ".github/workflows/release-plugins.yml"

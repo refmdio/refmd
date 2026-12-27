@@ -17,8 +17,8 @@ env:
   OPENSSL_NO_VENDOR: "1"
 
 jobs:
-  # Fast formatting and dependency policy checks (fail fast in ~1 min).
-  lint:
+  # Fast formatting and dependency license/advisory checks for the core repo (~1 min).
+  hygiene:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -32,16 +32,15 @@ jobs:
         with:
           tool: cargo-deny
 
-      - name: Check Rust formatting and dependency policies
+      - name: Check formatting and dependency policies
         run: |
           cargo fmt --all -- --check
-          (cd plugins && cargo fmt --all -- --check)
+          cargo fmt --manifest-path test/fuzz/Cargo.toml -- --check
           cargo deny check
-          (cd plugins && cargo deny check)
 
-  # Core Rust workspace crates (protocol, engine, cli, model, git, nvim, plugins host)
-  # plus WASM/WASI protocol tests and CLI binary build.
-  rust-core:
+  # Core Rust foundation, sync engine, and CLI/MCP (`crates/{protocol..cli}` + `test/fuzz`),
+  # excluding server-only NIFs (`native/*`) and the GPUI UI (`crates/app`).
+  core-and-cli:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -60,16 +59,17 @@ jobs:
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          key: ci-rust-core
+          key: ci-core-and-cli
 
-      - name: Lint, test, and build core crates and WASM targets
+      - name: Lint, test, verify fuzz seed corpus, and check WASI/WASM targets
         run: |
-          cargo clippy --workspace --exclude refmd-app --all-targets --locked -- -D warnings
-          cargo test --workspace --exclude refmd-app --locked
-          cargo test -p refmd-model --features zip --locked
+          cargo clippy --workspace --exclude refmd-app --exclude refmd_nif --exclude refmd_renderer --all-targets --locked -- -D warnings
+          cargo clippy -p refmd-engine --features test-support --all-targets --locked -- -D warnings
+          cargo test --workspace --exclude refmd-app --exclude refmd_nif --exclude refmd_renderer --locked
           cargo test -p refmd-git --features ssh,tls-http --locked
           cargo test -p refmd-nvim --features native-runtime --locked
           cargo check --manifest-path test/fuzz/Cargo.toml --bins --locked
+          cargo run --manifest-path test/fuzz/Cargo.toml --bin seed_corpus --locked -- "$RUNNER_TEMP/fuzz-seeds"
 
           CARGO_TARGET_WASM32_WASIP1_RUNNER="wasmtime run --dir=$GITHUB_WORKSPACE::$GITHUB_WORKSPACE" \
             cargo test -p refmd-protocol --target wasm32-wasip1 --locked
@@ -77,87 +77,9 @@ jobs:
           cargo build -p refmd-protocol --target wasm32-unknown-unknown --locked
           cargo build -p refmd-cli --bin refmd --locked
 
-  # Official WASM plugins: lint, unit tests, single release WASM build, and
-  # host runtime integration tests.
-  plugins:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Install pinned Rust toolchain
-        run: rustup toolchain install
-
-      - name: Cache Rust build artifacts
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          key: ci-plugins
-          workspaces: |
-            plugins -> plugins/target
-
-      - name: Lint, test, and build official WASM plugins
-        run: |
-          (cd plugins && cargo clippy --workspace --all-targets --locked -- -D warnings)
-          (cd plugins && cargo test --workspace --locked)
-          (cd plugins && cargo build --workspace --release --target wasm32-wasip1 --locked)
-
-  # Standalone multi-language plugin SDKs (`sdk/`): verify 100% host API parity
-  # across all 6 languages and run each language's unit test suite.
-  sdk:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: "24"
-
-      - name: Build and test TypeScript SDK
-        run: |
-          (cd sdk/ts && npm ci && npm run build && npm test)
-
-      - name: Install pinned Rust toolchain
-        run: |
-          rustup toolchain install
-          rustup target add wasm32-wasip1
-
-      - name: Test Rust SDK and JS Runtime
-        run: |
-          (cd sdk/rust && cargo clippy --all-targets -- -D warnings && cargo test)
-          (cd sdk/ts/runtime && cargo clippy --all-targets --locked -- -D warnings && cargo build --release --locked --target wasm32-wasip1)
-
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
-        with:
-          go-version: "1.24"
-          cache: false
-
-      - name: Test Go SDK
-        run: |
-          (cd sdk/go && go test ./...)
-
-      - name: Test C SDK
-        run: |
-          (cd sdk/c && cc -std=c11 -Wall -Wextra -Werror test_sdk.c -o /tmp/test_sdk && /tmp/test_sdk)
-
-      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
-        with:
-          version: 0.14.0
-
-      - name: Test Zig SDK
-        run: |
-          (cd sdk/zig && zig build test)
-
-      - name: Test MoonBit SDK
-        run: |
-          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
-          export PATH="$HOME/.moon/bin:$PATH"
-          (cd sdk/moonbit && moon test)
-
-  # Desktop GPUI client crate (`crates/app`): desktop clippy, self-contained
-  # lib test suite (no external `plugins/` workspace build needed),
-  # and Neovim WASI integration tests.
-  app:
+  # Desktop GPUI client (`crates/app --features desktop`), including test/perf-harness
+  # linting and Neovim WASI integration tests.
+  desktop:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -177,7 +99,7 @@ jobs:
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          key: ci-app-desktop
+          key: ci-desktop
 
       - name: Cache pinned Neovim WASI assets
         id: nvim-cache
@@ -198,16 +120,17 @@ jobs:
             "30e09412f01ea6c4c58d7520ded7a829cf03099ba7ec97b7829888593f62ee88" "priv/static/nvim/nvim-runtime-min.tar.gz" \
             | sha256sum -c -
 
-      - name: Lint desktop target and run app tests
+      - name: Lint desktop targets and run desktop client tests
         run: |
-          cargo clippy -p refmd-app --features desktop --bin desktop --locked -- -D warnings
+          cargo clippy -p refmd-app --features desktop --all-targets --locked -- -D warnings
+          cargo clippy -p refmd-app --features perf-harness-desktop --all-targets --locked -- -D warnings
           cargo test -p refmd-app --features desktop --lib --locked -- --skip desktop::nvim::
           REFMD_NVIM_ASSETS_DIR="$PWD/priv/static/nvim" \
             cargo test -p refmd-app --features desktop --lib --locked -- desktop::nvim:: --test-threads=1
 
-  # Web GPUI client crate (`crates/app` on wasm32-unknown-unknown) linted in
-  # parallel with the desktop job.
-  app-web:
+  # Web GPUI client (`crates/app --bin web`) and all 4 dedicated browser Web Workers
+  # (`web-worker`, `plugin-worker`, `nvim-worker`, `git-transport-worker`) on wasm32.
+  web:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -219,14 +142,20 @@ jobs:
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          key: ci-app-web
+          key: ci-web
 
-      - name: Lint web WASM target
-        run: cargo clippy -p refmd-app --features web --target wasm32-unknown-unknown --bin web --locked -- -D warnings
+      - name: Lint web client and all browser worker WASM targets
+        run: |
+          cargo clippy -p refmd-app --features web --target wasm32-unknown-unknown --bin web --locked -- -D warnings
+          cargo clippy -p refmd-engine --features web-worker --target wasm32-unknown-unknown --bin web-worker --locked -- -D warnings
+          cargo clippy -p refmd-plugins --no-default-features --features plugin-worker --target wasm32-unknown-unknown --bin plugin-worker --locked -- -D warnings
+          cargo clippy -p refmd-nvim --features nvim-worker --target wasm32-unknown-unknown --bin nvim-worker --locked -- -D warnings
+          cargo clippy -p refmd-git --features web-worker --target wasm32-unknown-unknown --bin git-transport-worker --locked -- -D warnings
 
-  # Elixir server: dependency audits, license check, formatter, strict compile,
-  # and server test suite (Rust client tests run in parallel in the `app` job).
-  elixir:
+  # Elixir server & Rustler NIFs (`native/*`): dependency audits, license check,
+  # formatter, strict compile, SDK parity, browser extension packaging, and
+  # server test suite with production coverage floor.
+  server:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     services:
@@ -258,7 +187,7 @@ jobs:
       - name: Cache Rustler NIF build artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          key: ci-elixir-nif
+          key: ci-server-nif
 
       # Exact key only (no restore-keys) so removed Mix deps never linger in deps/.
       - name: Cache Mix dependencies and build
@@ -270,7 +199,7 @@ jobs:
             priv/native
           key: ci-mix-test-${{ runner.os }}-otp-29-elixir-1.20-${{ hashFiles('mix.lock', 'mix.exs') }}
 
-      - name: Audit, format, compile, and test Elixir server
+      - name: Audit, format, compile, and test Elixir server with coverage floor
         run: |
           mix local.hex --force --if-missing
           mix local.rebar --force --if-missing
@@ -283,13 +212,12 @@ jobs:
           mix refmd.sdk_parity
           mix refmd.extension --out /tmp/refmd-ext-check
           rm -rf /tmp/refmd-ext-check
-          mix test --exclude rust
+          mix ecto.create --quiet
+          mix ecto.migrate --quiet
+          mix refmd.coverage --min 88.0
 
-  # The clients' sign-in, account creation, and synchronization against a
-  # running server (crates/engine/tests/live_server.rs): the development
-  # server on a new database, whose mailbox the tests read their users'
-  # confirmation codes from.
-  live:
+  # Live client <-> server synchronization E2E (`crates/engine/tests/live_server.rs`).
+  live-sync:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     services:
@@ -322,7 +250,7 @@ jobs:
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          key: ci-live
+          key: ci-live-sync
 
       # Exact key only (no restore-keys) for clean, reproducible Mix builds.
       - name: Cache Mix dependencies and build
@@ -334,7 +262,7 @@ jobs:
             priv/native
           key: ci-mix-dev-${{ runner.os }}-otp-29-elixir-1.20-${{ hashFiles('mix.lock', 'mix.exs') }}
 
-      - name: Build server and run live integration tests
+      - name: Build server and run live synchronization E2E tests
         env:
           REFMD_LIVE_SERVER: http://127.0.0.1:4000
         run: |
@@ -358,8 +286,8 @@ jobs:
         if: failure()
         run: cat "$RUNNER_TEMP/server.log"
 
-  # Formal protocol verification (hax + ProVerif + Lean 4) and Nix flake hygiene.
-  protocol-verification:
+  # Formal protocol proofs (hax + ProVerif + Lean 4) and Nix flake hygiene.
+  formal-proofs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:

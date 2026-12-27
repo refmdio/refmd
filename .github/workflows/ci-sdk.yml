@@ -1,0 +1,80 @@
+name: CI (SDK)
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - "sdk/**"
+      - "crates/plugins/src/dispatch.rs"
+      - "crates/cli/templates/plugins/**"
+      - ".github/workflows/ci-sdk.yml"
+  pull_request:
+    paths:
+      - "sdk/**"
+      - "crates/plugins/src/dispatch.rs"
+      - "crates/cli/templates/plugins/**"
+      - ".github/workflows/ci-sdk.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: ci-sdk-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  sdk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+
+      - name: Build and test TypeScript SDK
+        run: |
+          (cd sdk/ts && npm ci && npm run build && npm test)
+
+      - name: Install pinned Rust toolchain
+        run: |
+          rustup toolchain install
+          rustup target add wasm32-wasip1
+
+      - name: Test Rust SDK and JS Runtime
+        run: |
+          (cd sdk/rust && cargo clippy --all-targets -- -D warnings && cargo test)
+          (cd sdk/ts/runtime && cargo clippy --all-targets --locked -- -D warnings && cargo build --release --locked --target wasm32-wasip1)
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: "1.24"
+          cache: false
+
+      - name: Test Go SDK
+        run: |
+          (cd sdk/go && go test ./...)
+
+      - name: Test C SDK
+        run: |
+          (cd sdk/c && cc -std=c11 -Wall -Wextra -Werror test_sdk.c -o /tmp/test_sdk && /tmp/test_sdk)
+
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
+        with:
+          version: 0.14.0
+
+      - name: Test Zig SDK
+        run: |
+          (cd sdk/zig && zig build test)
+
+      - name: Test MoonBit SDK
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          export PATH="$HOME/.moon/bin:$PATH"
+          (cd sdk/moonbit && moon test)
