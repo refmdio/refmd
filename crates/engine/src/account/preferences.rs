@@ -35,10 +35,10 @@ fn exceeds_setting_limit(key: &str, value: &str) -> bool {
 /// Synced account-preference key holding E2EE per-workspace Git credentials
 /// (HTTPS tokens, SSH private keys, and SSH public keys) for this account's
 /// full devices.
-pub const GIT_CREDENTIALS_SETTING: &str = "git_credentials";
+pub(crate) const GIT_CREDENTIALS_SETTING: &str = "git_credentials";
 
 /// Plugin/data namespace used by the built-in Git synchronization feature.
-pub const GIT_SYNC_PLUGIN_ID: &str = "org.refmd.git";
+pub(crate) const GIT_SYNC_PLUGIN_ID: &str = "org.refmd.git";
 
 /// All UI setting keys (without the `"ui."` prefix) synchronized across an
 /// account's full devices, in alphabetical order.
@@ -64,7 +64,7 @@ pub const SYNCED_UI_SETTING_KEYS: [&str; 12] = [
 
 /// Whether a UI setting key (without the `"ui."` prefix) is synchronized
 /// across the account's full devices.
-pub fn is_synced_ui_setting(name: &str) -> bool {
+pub(crate) fn is_synced_ui_setting(name: &str) -> bool {
     SYNCED_UI_SETTING_KEYS.contains(&name)
 }
 

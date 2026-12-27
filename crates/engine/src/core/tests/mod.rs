@@ -744,6 +744,8 @@ mod unknown_objects {
 
 #[cfg(not(target_arch = "wasm32"))]
 mod api_and_wire;
+#[cfg(not(target_arch = "wasm32"))]
+mod bootstrap;
 mod channel_wire_fuzz;
 mod lifecycle;
 mod limits_and_fixtures;

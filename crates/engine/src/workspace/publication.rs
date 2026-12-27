@@ -124,7 +124,7 @@ impl Engine {
 /// Replaces relative attachment image URLs (`./attachments/<name>` or
 /// `attachments/<name>`) with `data:` URLs of the attachments this device
 /// holds; others are left as they are, and the server shows nothing for them.
-pub fn inline_attachments(
+pub(crate) fn inline_attachments(
     text: &str,
     attachments: &BTreeMap<String, Id>,
     data: impl Fn(Id) -> Option<Vec<u8>>,

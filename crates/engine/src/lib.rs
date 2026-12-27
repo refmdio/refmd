@@ -6,7 +6,9 @@
 mod account;
 mod core;
 pub mod document;
-pub mod federation;
+pub(crate) mod federation;
+#[cfg(any(test, feature = "fuzzing"))]
+pub mod fuzz;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod session;
 pub mod store;
@@ -44,7 +46,7 @@ pub use enrollment::{
     DeviceAccess, DeviceSummary, Enrolling, EnrollmentEmoji, EnrollmentPrompt, browser_description,
     native_description,
 };
-pub use federation::{FederationWarning, InviteTarget};
+pub use federation::{FederatedInviteParams, FederationWarning, InviteTarget};
 pub use forks::{Evidence as ForkEvidence, Fork};
 pub use history::DocumentVersion;
 pub use invitations::{AcceptedInvitation, PendingInvitation};

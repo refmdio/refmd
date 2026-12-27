@@ -46,7 +46,7 @@ pub fn queue(
 }
 
 /// Queues a submission together with the intent it was built from.
-pub fn queue_with_intent(
+pub(crate) fn queue_with_intent(
     connection: &Connection,
     scope: Scope,
     submission: &Submission,
@@ -94,7 +94,10 @@ pub fn pending(connection: &Connection, scope: Scope) -> rusqlite::Result<Vec<Qu
 /// The queued control and key-management submissions (`is_control = 1`) of a
 /// scope, oldest first, using the partial `outbox_control_by_scope` index so
 /// bulk queued content edits are skipped in O(1).
-pub fn pending_control(connection: &Connection, scope: Scope) -> rusqlite::Result<Vec<Queued>> {
+pub(crate) fn pending_control(
+    connection: &Connection,
+    scope: Scope,
+) -> rusqlite::Result<Vec<Queued>> {
     query_queued(
         connection,
         scope,

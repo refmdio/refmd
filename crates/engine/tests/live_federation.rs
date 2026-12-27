@@ -232,7 +232,7 @@ fn two_server_federated_invite_sync_and_removal() {
         let heads = engine.workspace(&workspace).unwrap().dag().current_heads();
         let created = now();
         let invite = engine
-            .create_federated_invite(refmd_engine::federation::FederatedInviteParams {
+            .create_federated_invite(refmd_engine::FederatedInviteParams {
                 workspace,
                 invitee_account: bob_account,
                 invitee_log: &bob_log,

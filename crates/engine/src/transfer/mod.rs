@@ -29,7 +29,7 @@ use crate::{Engine, Error};
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod disk;
-pub mod markdown;
+pub(crate) mod markdown;
 pub mod zip;
 
 use markdown::{
@@ -38,11 +38,11 @@ use markdown::{
 };
 
 /// The directory an export writes attachments to.
-pub const ATTACHMENTS: &str = "attachments";
+pub(crate) const ATTACHMENTS: &str = "attachments";
 
 /// Metadata manifest emitted by [`Engine::export_backup`] and automatically
 /// restored by [`Engine::import_tree`] when present.
-pub const BACKUP_MANIFEST: &str = "refmd-backup.json";
+pub(crate) const BACKUP_MANIFEST: &str = "refmd-backup.json";
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct BackupManifest {
@@ -158,7 +158,7 @@ pub fn unique(name: String, used: &mut BTreeSet<String>) -> String {
 
 /// Like [`unique`] for a file name with an extension, such as `md`, which
 /// stays at the end: `Plan.md`, `Plan (2).md`.
-pub fn unique_file(stem: String, extension: &str, used: &mut BTreeSet<String>) -> String {
+pub(crate) fn unique_file(stem: String, extension: &str, used: &mut BTreeSet<String>) -> String {
     let dot = if extension.is_empty() { "" } else { "." };
     let mut candidate = format!("{stem}{dot}{extension}");
     let mut counter = 2;
@@ -182,7 +182,7 @@ pub fn is_zip(name: &str) -> bool {
 }
 
 /// Whether a directory entry is hidden, such as an editor's settings.
-pub fn is_hidden(name: &str) -> bool {
+pub(crate) fn is_hidden(name: &str) -> bool {
     name.starts_with('.')
 }
 
@@ -311,10 +311,10 @@ impl Index {
 
 /// The prefix of links to documents and folders:
 /// `refmd://items/{workspace}/{item}`, with both identifiers in base64url.
-pub const ITEM_LINK_PREFIX: &str = "refmd://items/";
+pub(crate) const ITEM_LINK_PREFIX: &str = "refmd://items/";
 
 /// The link to a document or folder.
-pub fn item_link(workspace: Id, item: Id) -> String {
+pub(crate) fn item_link(workspace: Id, item: Id) -> String {
     format!(
         "{ITEM_LINK_PREFIX}{}/{}",
         Base64UrlUnpadded::encode_string(&workspace.0),
@@ -323,7 +323,7 @@ pub fn item_link(workspace: Id, item: Id) -> String {
 }
 
 /// The workspace and item a link names, ignoring any `#fragment`.
-pub fn item_reference(url: &str) -> Option<(Id, Id)> {
+pub(crate) fn item_reference(url: &str) -> Option<(Id, Id)> {
     let head = url.get(..ITEM_LINK_PREFIX.len())?;
     if !head.eq_ignore_ascii_case(ITEM_LINK_PREFIX) {
         return None;

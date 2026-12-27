@@ -8,7 +8,6 @@ use std::rc::Rc;
 
 use gloo_timers::callback::Timeout;
 use js_sys::Reflect;
-use refmd_protocol::sync::ObjectBatch;
 use refmd_protocol::wire::Id;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
@@ -16,7 +15,7 @@ use web_sys::{AbortController, Request, RequestCredentials, RequestInit, Respons
 use zeroize::Zeroizing;
 
 use super::keys::describe;
-use super::messages::{decode_id, encode_id};
+use super::messages::decode_id;
 use crate::api_client::{self, ApiError, ApiTransport, RawResponse};
 
 /// Browser cookie-authenticated transport for [`crate::api_client`].
@@ -319,36 +318,10 @@ pub async fn server_info() -> Result<crate::channel_wire::ServerInfo, TokenError
     Ok(crate::channel_wire::parse_server_info(&json))
 }
 
-/// The account of an email address, for adding it to `workspace`, and the
-/// records of its log, which the caller verifies. `None` if no account has
-/// the address.
-pub async fn lookup_account(
-    email: &str,
-    workspace: Id,
-) -> Result<Option<(Id, ObjectBatch)>, TokenError> {
-    let query = format!(
-        "/api/accounts?email={}&workspace={}",
-        String::from(js_sys::encode_uri_component(email.trim())),
-        encode_id(&workspace)
-    );
-    api_client::lookup_account_path(&WebTransport, &query)
-        .await
-        .map_err(map_token_error)
-}
-
 /// Hands the server a signed invitation of an address without an account,
 /// which it holds and emails (sync, section 11.3).
 pub async fn invite(invitation: &refmd_protocol::sync::Invitation) -> Result<(), TokenError> {
     api_client::submit_invitation(&WebTransport, invitation)
-        .await
-        .map_err(map_token_error)
-}
-
-pub use refmd_model::AuthMethods;
-
-/// Fetches the signed-in user's configured and available sign-in methods.
-pub async fn auth_methods() -> Result<AuthMethods, TokenError> {
-    api_client::auth_methods(&WebTransport)
         .await
         .map_err(map_token_error)
 }

@@ -413,7 +413,7 @@ fn link_error(response: &RawResponse) -> String {
 }
 
 /// Asks the server for a share link's permission level and expiry.
-pub async fn link_info(
+pub(crate) async fn link_info(
     origin: &str,
     workspace: Id,
     link: Id,
@@ -430,7 +430,7 @@ pub async fn link_info(
 }
 
 /// Registers a guest certificate (or renews its token) with a share link.
-pub async fn register_guest(
+pub(crate) async fn register_guest(
     origin: &str,
     workspace: Id,
     link: Id,

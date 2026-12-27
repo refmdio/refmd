@@ -1,7 +1,8 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use refmd_engine::document::{Document, sanitize_attachment_name};
+use refmd_engine::document::Document;
+use refmd_engine::fuzz::fuzz_attachment_name;
 
 const LOCAL_PEER: u64 = 100;
 const REMOTE_PEER: u64 = 200;
@@ -57,11 +58,7 @@ fuzz_target!(|data: &[u8]| {
         // Fuzz `sanitize_attachment_name` and verify path-safety invariants.
         _ => {
             if let Ok(name) = std::str::from_utf8(payload) {
-                let safe = sanitize_attachment_name(name);
-                assert!(!safe.is_empty());
-                assert!(!safe.contains('/'));
-                assert!(!safe.contains('\\'));
-                assert!(!safe.starts_with('.'));
+                fuzz_attachment_name(name);
             }
         }
     }

@@ -58,7 +58,7 @@ impl InviteTarget {
 /// Warning kind recorded when a v2 workspace receives changes signed against a
 /// stale authorization branch predating a local member removal or device
 /// revocation.
-pub const STALE_BRANCH_WARNING: &str = "stale_branch";
+pub(crate) const STALE_BRANCH_WARNING: &str = "stale_branch";
 
 /// A persisted federation warning for a workspace (e.g., eclipse / stale-branch
 /// edits received after a local member removal or device revocation).

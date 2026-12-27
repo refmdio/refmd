@@ -138,7 +138,7 @@ pub fn server_tls() -> Arc<rustls::ClientConfig> {
 /// addresses plugins and themes are installed from and the hosts plugins
 /// reach: hybrid post-quantum key exchange and TLS 1.3 first, and what such
 /// a server offers otherwise.
-pub fn other_tls() -> Arc<rustls::ClientConfig> {
+pub(crate) fn other_tls() -> Arc<rustls::ClientConfig> {
     static CONFIG: OnceLock<Arc<rustls::ClientConfig>> = OnceLock::new();
     CONFIG
         .get_or_init(|| {
@@ -165,7 +165,7 @@ fn roots() -> rustls::RootCertStore {
     roots
 }
 
-pub trait Stream: AsyncRead + AsyncWrite + Unpin + Send {}
+pub(crate) trait Stream: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Stream for T {}
 
 /// Sends a request to the RefMD server and reads the whole response.
@@ -456,7 +456,7 @@ async fn read_chunked(
 /// Opens a connection to any HTTP/HTTPS server using [`other_tls`] (hybrid
 /// post-quantum TLS 1.3 preferred, with standard TLS fallback for external
 /// hosts).
-pub async fn connect_other(url: &Url) -> Result<(Box<dyn Stream>, String), HttpError> {
+pub(crate) async fn connect_other(url: &Url) -> Result<(Box<dyn Stream>, String), HttpError> {
     connect(url, other_tls()).await
 }
 

@@ -33,7 +33,7 @@ pub struct PresenceState {
 }
 
 /// The longest name a presence state carries, in bytes.
-pub const PRESENCE_NAME: u64 = 128;
+pub(crate) const PRESENCE_NAME: u64 = 128;
 
 /// A name for a presence state, cut to 128 bytes at a character boundary.
 pub(crate) fn presence_name(name: Option<String>) -> Vec<u8> {

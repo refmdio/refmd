@@ -35,7 +35,7 @@ pub async fn server_info(server: &Server) -> Result<crate::channel_wire::ServerI
 /// The retention periods a server accepts, from `GET /api/server`
 /// (sync, section 2.2), which needs no authentication.
 #[cfg(test)]
-pub async fn server_retention(server: &Server) -> Result<crate::Retention, SessionError> {
+pub(crate) async fn server_retention(server: &Server) -> Result<crate::Retention, SessionError> {
     Ok(server_info(server).await?.retention)
 }
 
