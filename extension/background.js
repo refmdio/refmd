@@ -435,100 +435,110 @@ api.runtime.onStartup.addListener(() => {
 });
 
 async function handlePluginStream(port, request) {
-  const sender = port.sender;
-  if (!sender || sender.id !== api.runtime.id || typeof sender.url !== "string") {
-    throw { code: "denied", message: "unauthorized sender" };
-  }
-  let senderOrigin;
-  try {
-    senderOrigin = new URL(sender.url).origin;
-  } catch {
-    throw { code: "denied", message: "invalid sender origin" };
-  }
-  const customOrigins = await loadCustomOrigins();
-  const isAllowed =
-    DEFAULT_ORIGINS.includes(senderOrigin) || customOrigins.includes(senderOrigin);
-  if (!isAllowed) {
-    throw {
-      code: "denied",
-      message: "this RefMD origin is not enabled in RefMD Companion",
-    };
-  }
-  if (!request || typeof request !== "object") {
-    throw { code: "invalid", message: "missing stream request" };
-  }
-
-  const target = validatePluginTargetUrl(request.url, senderOrigin);
-  let method =
-    typeof request.method === "string" ? request.method.toUpperCase() : "GET";
-  if (!ALLOWED_METHODS.has(method)) {
-    throw { code: "invalid", message: "unsupported method" };
-  }
-
-  const targetPattern = originToMatchPattern(target);
-  if (targetPattern === null) {
-    throw {
-      code: "unavailable",
-      message: "WebExtensions match patterns do not support IPv6 literal origins",
-    };
-  }
-  const hasPermission = await api.permissions.contains({
-    origins: [targetPattern],
-  });
-  if (!hasPermission) {
-    throw {
-      code: target.protocol === "http:" ? "unavailable" : "denied",
-      message: "RefMD Companion lacks host permission for this target",
-    };
-  }
-
-  const headers = new Headers();
-  if (request.headers && typeof request.headers === "object") {
-    for (const [name, value] of Object.entries(request.headers)) {
-      if (typeof value !== "string") {
-        continue;
-      }
-      const lower = name.toLowerCase();
-      if (
-        FORBIDDEN_REQUEST_HEADERS.has(lower) ||
-        lower.startsWith("proxy-") ||
-        lower.startsWith("sec-")
-      ) {
-        continue;
-      }
-      try {
-        headers.set(name, value);
-      } catch {
-        // Skip headers rejected by the browser runtime.
-      }
-    }
-  }
-
-  let body;
-  if (typeof request.body === "string" && request.body.length > 0) {
-    const decoded = decodeBase64(request.body);
-    if (method !== "GET" && method !== "HEAD") {
-      body = decoded;
-    }
-  }
-
-  const controller = new AbortController();
   let cancelled = false;
-  const lifetimeTimer = setTimeout(() => controller.abort(), STREAM_MAX_LIFETIME_MS);
-  let stepTimer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+  let timedOut = false;
+  let lifetimeTimer = null;
+  let stepTimer = null;
 
-  port.onMessage.addListener((msg) => {
-    if (msg && msg.kind === "cancel") {
+  try {
+    const sender = port.sender;
+    if (!sender || sender.id !== api.runtime.id || typeof sender.url !== "string") {
+      throw { code: "denied", message: "unauthorized sender" };
+    }
+    let senderOrigin;
+    try {
+      senderOrigin = new URL(sender.url).origin;
+    } catch {
+      throw { code: "denied", message: "invalid sender origin" };
+    }
+    const customOrigins = await loadCustomOrigins();
+    const isAllowed =
+      DEFAULT_ORIGINS.includes(senderOrigin) || customOrigins.includes(senderOrigin);
+    if (!isAllowed) {
+      throw {
+        code: "denied",
+        message: "this RefMD origin is not enabled in RefMD Companion",
+      };
+    }
+    if (!request || typeof request !== "object") {
+      throw { code: "invalid", message: "missing stream request" };
+    }
+
+    const target = validatePluginTargetUrl(request.url, senderOrigin);
+    let method =
+      typeof request.method === "string" ? request.method.toUpperCase() : "GET";
+    if (!ALLOWED_METHODS.has(method)) {
+      throw { code: "invalid", message: "unsupported method" };
+    }
+
+    const targetPattern = originToMatchPattern(target);
+    if (targetPattern === null) {
+      throw {
+        code: "unavailable",
+        message: "WebExtensions match patterns do not support IPv6 literal origins",
+      };
+    }
+    const hasPermission = await api.permissions.contains({
+      origins: [targetPattern],
+    });
+    if (!hasPermission) {
+      throw {
+        code: target.protocol === "http:" ? "unavailable" : "denied",
+        message: "RefMD Companion lacks host permission for this target",
+      };
+    }
+
+    const headers = new Headers();
+    if (request.headers && typeof request.headers === "object") {
+      for (const [name, value] of Object.entries(request.headers)) {
+        if (typeof value !== "string") {
+          continue;
+        }
+        const lower = name.toLowerCase();
+        if (
+          FORBIDDEN_REQUEST_HEADERS.has(lower) ||
+          lower.startsWith("proxy-") ||
+          lower.startsWith("sec-")
+        ) {
+          continue;
+        }
+        try {
+          headers.set(name, value);
+        } catch {
+          // Skip headers rejected by the browser runtime.
+        }
+      }
+    }
+
+    let body;
+    if (typeof request.body === "string" && request.body.length > 0) {
+      const decoded = decodeBase64(request.body);
+      if (method !== "GET" && method !== "HEAD") {
+        body = decoded;
+      }
+    }
+
+    const controller = new AbortController();
+    lifetimeTimer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, STREAM_MAX_LIFETIME_MS);
+    stepTimer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, FETCH_TIMEOUT_MS);
+
+    port.onMessage.addListener((msg) => {
+      if (msg && msg.kind === "cancel") {
+        cancelled = true;
+        controller.abort();
+      }
+    });
+    port.onDisconnect.addListener(() => {
       cancelled = true;
       controller.abort();
-    }
-  });
-  port.onDisconnect.addListener(() => {
-    cancelled = true;
-    controller.abort();
-  });
+    });
 
-  try {
     let currentUrl = target;
     let response = null;
     for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
@@ -630,7 +640,10 @@ async function handlePluginStream(port, request) {
     const reader = response.body.getReader();
     let total = 0;
     while (!cancelled) {
-      stepTimer = setTimeout(() => controller.abort(), STREAM_IDLE_TIMEOUT_MS);
+      stepTimer = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, STREAM_IDLE_TIMEOUT_MS);
       const { done, value } = await reader.read();
       clearTimeout(stepTimer);
       stepTimer = null;
@@ -660,9 +673,14 @@ async function handlePluginStream(port, request) {
     if (cancelled) {
       return;
     }
-    const code = err && typeof err.code === "string" ? err.code : "failed";
-    const message =
-      err && typeof err.message === "string"
+    const code = timedOut
+      ? "timeout"
+      : err && typeof err.code === "string"
+        ? err.code
+        : "failed";
+    const message = timedOut
+      ? "stream timed out"
+      : err && typeof err.message === "string"
         ? err.message
         : err instanceof Error
           ? err.message
@@ -673,7 +691,9 @@ async function handlePluginStream(port, request) {
       // Port already closed.
     }
   } finally {
-    clearTimeout(lifetimeTimer);
+    if (lifetimeTimer !== null) {
+      clearTimeout(lifetimeTimer);
+    }
     if (stepTimer !== null) {
       clearTimeout(stepTimer);
     }

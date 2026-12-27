@@ -799,11 +799,7 @@ impl Registry {
                 let mut all: BTreeSet<String> =
                     current.keys().chain(plugins.keys()).cloned().collect();
                 for plugin in self.plugins.borrow().iter() {
-                    if !plugin.record.workspace_grants.is_empty()
-                        || !plugin.manifest.capabilities.is_empty()
-                    {
-                        all.insert(plugin.manifest.id.clone());
-                    }
+                    all.insert(plugin.manifest.id.clone());
                 }
                 *current = plugins;
                 all.into_iter().collect()

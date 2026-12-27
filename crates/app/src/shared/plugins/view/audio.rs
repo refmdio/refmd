@@ -292,7 +292,21 @@ impl PlatformAudioBackend {
     }
 
     fn set_looped(&mut self, looped: bool) {
+        if self.looped == looped {
+            return;
+        }
+        let was_active = !self.player.empty();
+        let was_playing = self.is_playing();
+        let pos = self.position_secs();
         self.looped = looped;
+        if was_active {
+            self.requeue();
+            let _ = self.player.try_seek(Duration::from_secs_f64(pos.max(0.0)));
+            if was_playing {
+                self.player.play();
+                self.playing = true;
+            }
+        }
     }
 
     fn play(&mut self) {

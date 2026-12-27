@@ -154,10 +154,17 @@ impl HostBudget {
     /// Admits a host call made at `now`, refusing it once the request has
     /// run too long, which ends the plugin's instance.
     pub fn admit(&mut self, now: f64) -> Result<(), PluginError> {
-        if now - self.started > REQUEST_DEADLINE {
+        self.remaining_ms(now).map(|_| ())
+    }
+
+    /// Remaining wall-clock milliseconds before [`REQUEST_DEADLINE`], or a
+    /// `limit` error if the request deadline has already expired.
+    pub fn remaining_ms(&self, now: f64) -> Result<u32, PluginError> {
+        let elapsed = now - self.started;
+        if elapsed > REQUEST_DEADLINE {
             return Err(PluginError::limit("the request ran longer than a minute"));
         }
-        Ok(())
+        Ok(((REQUEST_DEADLINE - elapsed).ceil() as u32).max(1))
     }
 }
 
@@ -165,9 +172,7 @@ impl HostBudget {
 /// network origin (`final_url`), whose response must be withheld until that
 /// origin is explicitly granted.
 pub fn redirected_away(requested: &str, final_url: &str) -> bool {
-    !final_url.is_empty()
-        && crate::capability::Capability::network_for(requested)
-            != crate::capability::Capability::network_for(final_url)
+    !final_url.is_empty() && !crate::capability::same_network_origin(requested, final_url)
 }
 
 #[cfg(test)]
@@ -178,10 +183,31 @@ mod tests {
     fn requests_have_a_wall_clock_deadline() {
         let mut budget = HostBudget::begin(1_000.);
         budget.admit(1_000. + REQUEST_DEADLINE).unwrap();
+        assert_eq!(budget.remaining_ms(1_000. + REQUEST_DEADLINE).unwrap(), 1);
         assert_eq!(
             budget.admit(1_001. + REQUEST_DEADLINE).unwrap_err().code,
             "limit"
         );
+    }
+
+    #[test]
+    fn redirected_away_handles_browser_default_port_normalization() {
+        assert!(!super::redirected_away(
+            "http://localhost:80/api/tags",
+            "http://localhost/api/tags"
+        ));
+        assert!(!super::redirected_away(
+            "https://example.com:443/v1",
+            "https://example.com/v1"
+        ));
+        assert!(super::redirected_away(
+            "http://localhost:11434/api/tags",
+            "http://localhost:8080/api/tags"
+        ));
+        assert!(super::redirected_away(
+            "http://localhost:11434/api/tags",
+            "https://evil.example/api/tags"
+        ));
     }
 
     #[test]

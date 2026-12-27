@@ -117,6 +117,24 @@ pub fn is_forbidden_target_origin(target_url: &str, forbidden_origin: &str) -> b
     is_loopback_host(&t_host) && is_loopback_host(&f_host) && t_port == f_port
 }
 
+/// Whether `a` and `b` share the exact same `(scheme, host, effective_port)`
+/// origin, treating implicit default ports (`80` for `http`, `443` for `https`)
+/// as equal to explicit `:80` / `:443` after browser URL normalization.
+pub(crate) fn same_network_origin(a: &str, b: &str) -> bool {
+    let (Some((a_scheme, a_host, a_port)), Some((b_scheme, b_host, b_port))) = (
+        parse_network_endpoint(a.trim()),
+        parse_network_endpoint(b.trim()),
+    ) else {
+        return false;
+    };
+    let effective_port = |scheme: &str, port: Option<u16>| -> u16 {
+        port.unwrap_or(if scheme == "https" { 443 } else { 80 })
+    };
+    a_scheme == b_scheme
+        && a_host == b_host
+        && effective_port(a_scheme, a_port) == effective_port(b_scheme, b_port)
+}
+
 impl Capability {
     /// The capability needed to request `url`: either `https://<host>[:<port>]`
     /// or an explicit-port local loopback URL

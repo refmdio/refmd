@@ -700,3 +700,22 @@ fn sync_personal_membership_updates_catalog_without_forcing_device_enable() {
     assert!(!alpha_after.in_personal());
     assert!(!alpha_after.personal_enabled());
 }
+
+#[test]
+fn switching_active_workspace_stops_capability_free_personal_plugins() {
+    let store = Memory::default();
+    let registry = Registry::load(Box::new(store.clone()), vec![], HashMap::new(), |_| None);
+    let nocap_mod = module_from_json(
+        br#"{"id":"org.example.nocap","name":"NoCap","version":"1.0.0","publisher":"Example","format":1,"scope":"personal"}"#,
+    );
+    registry
+        .install_for(registry.inspect(nocap_mod).unwrap(), true)
+        .unwrap();
+    store.0.borrow_mut().1.clear();
+
+    registry.set_active_workspace(Some("WS_A".into()), std::collections::BTreeMap::new());
+    assert!(
+        store.0.borrow().1.contains(&"org.example.nocap".to_owned()),
+        "capability-free personal plugins must restart on workspace switch so active-workspace permissions re-evaluate"
+    );
+}

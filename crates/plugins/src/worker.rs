@@ -545,17 +545,52 @@ impl Services for WorkerServices {
         // main thread before issuing any outbound request, and detect whether
         // the RefMD Companion extension is active on the page.
         let check = self.page("network.check", json!({}))?;
+        let remaining_ms = match self.budget.remaining_ms(js_sys::Date::now()) {
+            Ok(ms) => ms,
+            Err(error) => {
+                self.exhausted = Some(error.clone());
+                return Err(error);
+            }
+        };
+        let clamped_wall = remaining_ms < FETCH_TIMEOUT;
+        let timeout_ms = remaining_ms.min(FETCH_TIMEOUT);
         if check.get("extension").and_then(Value::as_bool) == Some(true) {
-            match self.page("network.fetch", validated.to_extension_json()) {
+            let mut ext_payload = validated.to_extension_json();
+            if let Some(obj) = ext_payload.as_object_mut() {
+                obj.insert("timeout_ms".into(), Value::from(timeout_ms));
+                obj.insert("clamped_wall".into(), Value::from(clamped_wall));
+            }
+            match self.page("network.fetch", ext_payload) {
                 Ok(response) => return validate_extension_response(response),
                 Err(error) if error.code == "unavailable" => {
                     // Extension became unavailable mid-session; fall back to
                     // browser-direct CORS XHR.
                 }
-                Err(error) => return Err(error),
+                Err(error) => {
+                    if error.code == "limit" && clamped_wall {
+                        self.exhausted = Some(error.clone());
+                    }
+                    return Err(error);
+                }
             }
         }
-        self.paused(|_| fetch_xhr(&validated))
+        let next_remaining = match self.budget.remaining_ms(js_sys::Date::now()) {
+            Ok(ms) => ms,
+            Err(error) => {
+                self.exhausted = Some(error.clone());
+                return Err(error);
+            }
+        };
+        let xhr_clamped = next_remaining < FETCH_TIMEOUT;
+        let xhr_timeout = next_remaining.min(FETCH_TIMEOUT);
+        let outcome = self.paused(|_| fetch_xhr(&validated, xhr_timeout, xhr_clamped));
+        if let Err(ref error) = outcome
+            && error.code == "limit"
+            && xhr_clamped
+        {
+            self.exhausted = Some(error.clone());
+        }
+        outcome
     }
 
     fn stream_start(&mut self, request: &Value) -> Result<Value, PluginError> {
@@ -678,14 +713,18 @@ fn validate_extension_response(response: Value) -> Result<Value, PluginError> {
     }))
 }
 
-fn fetch_xhr(validated: &ValidatedFetch) -> Result<Value, PluginError> {
+fn fetch_xhr(
+    validated: &ValidatedFetch,
+    timeout_ms: u32,
+    clamped_wall: bool,
+) -> Result<Value, PluginError> {
     use base64ct::{Base64, Encoding as _};
     let xhr = XmlHttpRequest::new().map_err(js_error)?;
     xhr.open_with_async(&validated.method, &validated.url, false)
         .map_err(js_error)?;
     xhr.set_response_type(XmlHttpRequestResponseType::Arraybuffer);
     // A worker's synchronous request may have a timeout, unlike a page's.
-    xhr.set_timeout(FETCH_TIMEOUT);
+    xhr.set_timeout(timeout_ms);
     for (name, value) in &validated.headers {
         if let Some(value) = value.as_str() {
             // Headers the browser forbids are refused by it; the
@@ -699,7 +738,11 @@ fn fetch_xhr(validated: &ValidatedFetch) -> Result<Value, PluginError> {
     };
     sent.map_err(|error| {
         if describe(&error).to_ascii_lowercase().contains("timeout") {
-            PluginError::failed("the server did not answer within 30 seconds")
+            if clamped_wall {
+                PluginError::limit("request wall-clock deadline exceeded")
+            } else {
+                PluginError::failed("the server did not answer within 30 seconds")
+            }
         } else {
             PluginError::failed(describe(&error))
         }

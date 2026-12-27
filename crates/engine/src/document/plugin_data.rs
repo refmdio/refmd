@@ -110,7 +110,6 @@ pub(super) fn patch_plugin_entry(
     }
 
     // 1. Validate & check post-patch byte size on the forked `dry_run_doc`.
-    let before = read_plugin_entry(dry_run_doc, plugin);
     apply_ops_to_doc(dry_run_doc, plugin, ops)?;
     let after = read_plugin_entry(dry_run_doc, plugin);
     if let Some(serialized) = &after
@@ -119,11 +118,6 @@ pub(super) fn patch_plugin_entry(
         return Err(PatchError::Limit(format!(
             "patched plugin data exceeds {max_bytes} bytes"
         )));
-    }
-    if before == after {
-        // Note: list moves or structure normalizations that actually changed
-        // JSON produce `before != after`. Double-check oplog version vector on
-        // `dry_run_doc` in case key ordering normalized an unformatted string.
     }
 
     // 2. Apply the validated operations onto `target_doc`.

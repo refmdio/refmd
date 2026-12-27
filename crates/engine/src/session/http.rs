@@ -210,6 +210,42 @@ pub async fn fetch_with_timeout(
 pub enum StreamStep<'a> {
     Head(u16, Vec<(String, String)>),
     Chunk(&'a [u8]),
+    /// Emitted once after a brief idle pause (~25 ms) while waiting for the
+    /// next socket read so coalesced frames can flush promptly.
+    Flush,
+}
+
+async fn read_stream_chunk_with_flush<F>(
+    stream: &mut Box<dyn Stream>,
+    buf: &mut [u8],
+    total_deadline: tokio::time::Instant,
+    cancel_notify: &tokio::sync::Notify,
+    on_step: &mut F,
+) -> Result<Option<usize>, HttpError>
+where
+    F: FnMut(StreamStep<'_>) -> Result<bool, HttpError>,
+{
+    let now = tokio::time::Instant::now();
+    let Some(left) = total_deadline.checked_duration_since(now) else {
+        return Err(HttpError::Timeout);
+    };
+    let idle_deadline = now + STREAM_IDLE_TIMEOUT.min(left);
+    let flush_deadline = now + Duration::from_millis(25);
+    let mut flushed_idle = false;
+    let mut read_fut = std::pin::pin!(read_some(stream, buf));
+    loop {
+        tokio::select! {
+            _ = cancel_notify.notified() => return Ok(None),
+            _ = tokio::time::sleep_until(idle_deadline) => return Err(HttpError::Timeout),
+            _ = tokio::time::sleep_until(flush_deadline), if !flushed_idle => {
+                flushed_idle = true;
+                if !on_step(StreamStep::Flush)? {
+                    return Ok(None);
+                }
+            }
+            res = &mut read_fut => return res.map(Some),
+        }
+    }
 }
 
 /// Performs a streaming HTTP/HTTPS request for `network.stream`, following up
@@ -304,24 +340,6 @@ where
     }
 
     let mut buffer = vec![0u8; 32 * 1024];
-    let read_next =
-        async |stream: &mut Box<dyn Stream>, buf: &mut [u8]| -> Result<Option<usize>, HttpError> {
-            let now = tokio::time::Instant::now();
-            let Some(left) = total_deadline.checked_duration_since(now) else {
-                return Err(HttpError::Timeout);
-            };
-            let wait = STREAM_IDLE_TIMEOUT.min(left);
-            tokio::select! {
-                _ = cancel_notify.notified() => Ok(None),
-                res = tokio::time::timeout(wait, read_some(stream, buf)) => {
-                    match res {
-                        Ok(Ok(n)) => Ok(Some(n)),
-                        Ok(Err(e)) => Err(e),
-                        Err(_) => Err(HttpError::Timeout),
-                    }
-                }
-            }
-        };
 
     if is_chunked {
         let mut pending = rest;
@@ -338,7 +356,15 @@ where
                 if pending.len() - start > 1024 {
                     return Err(HttpError::Response("chunk size"));
                 }
-                let Some(n) = read_next(&mut stream, &mut buffer).await? else {
+                let Some(n) = read_stream_chunk_with_flush(
+                    &mut stream,
+                    &mut buffer,
+                    total_deadline,
+                    &cancel_notify,
+                    &mut on_step,
+                )
+                .await?
+                else {
                     return Ok(());
                 };
                 if n == 0 {
@@ -373,7 +399,15 @@ where
                         start = 0;
                     }
                 } else {
-                    let Some(n) = read_next(&mut stream, &mut buffer).await? else {
+                    let Some(n) = read_stream_chunk_with_flush(
+                        &mut stream,
+                        &mut buffer,
+                        total_deadline,
+                        &cancel_notify,
+                        &mut on_step,
+                    )
+                    .await?
+                    else {
                         return Ok(());
                     };
                     if n == 0 {
@@ -384,7 +418,15 @@ where
             }
             // Consume trailing `\r\n` after chunk payload.
             while pending.len() < start + 2 {
-                let Some(n) = read_next(&mut stream, &mut buffer).await? else {
+                let Some(n) = read_stream_chunk_with_flush(
+                    &mut stream,
+                    &mut buffer,
+                    total_deadline,
+                    &cancel_notify,
+                    &mut on_step,
+                )
+                .await?
+                else {
                     return Ok(());
                 };
                 if n == 0 {
@@ -414,7 +456,15 @@ where
             if cancelled.load(Ordering::Relaxed) {
                 return Ok(());
             }
-            let Some(n) = read_next(&mut stream, &mut buffer).await? else {
+            let Some(n) = read_stream_chunk_with_flush(
+                &mut stream,
+                &mut buffer,
+                total_deadline,
+                &cancel_notify,
+                &mut on_step,
+            )
+            .await?
+            else {
                 return Ok(());
             };
             if n == 0 {
@@ -439,7 +489,15 @@ where
             if cancelled.load(Ordering::Relaxed) {
                 return Ok(());
             }
-            let Some(n) = read_next(&mut stream, &mut buffer).await? else {
+            let Some(n) = read_stream_chunk_with_flush(
+                &mut stream,
+                &mut buffer,
+                total_deadline,
+                &cancel_notify,
+                &mut on_step,
+            )
+            .await?
+            else {
                 return Ok(());
             };
             if n == 0 {

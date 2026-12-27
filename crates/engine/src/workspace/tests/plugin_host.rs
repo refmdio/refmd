@@ -1098,6 +1098,7 @@ fn data_patch_merges_concurrent_e2ee_edits_across_devices_and_enforces_scope_lim
         )
         .unwrap();
     assert!(ans_a.wrote);
+    assert_eq!(ans_a.value, serde_json::Value::Null);
 
     let ans_b = dev_b
         .plugin_host_call(
@@ -1148,6 +1149,21 @@ fn data_patch_merges_concurrent_e2ee_edits_across_devices_and_enforces_scope_lim
                 &json!({
                     "place": { "document": note_id },
                     "ops": [{ "op": "set", "path": ["big"], "value": oversized }],
+                }),
+                13,
+            )
+            .unwrap_err()
+            .code,
+        "limit"
+    );
+    assert_eq!(
+        dev_a
+            .plugin_host_call(
+                &doc_scope,
+                "data.set",
+                &json!({
+                    "place": { "document": note_id },
+                    "value": { "big": oversized },
                 }),
                 13,
             )

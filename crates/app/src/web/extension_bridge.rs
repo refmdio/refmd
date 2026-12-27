@@ -154,19 +154,39 @@ pub(super) async fn fetch(request: &Value) -> Result<Value, PluginError> {
         .add_event_listener_with_callback("message", on_message.as_ref().unchecked_ref())
         .map_err(|_| PluginError::new("unavailable", "could not listen for extension replies"))?;
 
+    let clamped_wall = request
+        .get("clamped_wall")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let effective_timeout_ms =
+        request
+            .get("timeout_ms")
+            .and_then(Value::as_u64)
+            .map_or(TIMEOUT_MS, |ms| {
+                let padded = if clamped_wall {
+                    ms
+                } else {
+                    ms.saturating_add(2_000)
+                };
+                (padded as i32).clamp(1, TIMEOUT_MS)
+            });
+
     let tx_timeout = tx.clone();
     let on_timeout = Closure::<dyn FnMut()>::new(move || {
         if let Some(sender) = tx_timeout.borrow_mut().take() {
-            let _ = sender.send(Err(PluginError::failed(
-                "RefMD Companion did not answer within 35 seconds",
-            )));
+            let err = if clamped_wall {
+                PluginError::limit("request wall-clock deadline exceeded")
+            } else {
+                PluginError::failed("the server did not answer within 30 seconds")
+            };
+            let _ = sender.send(Err(err));
         }
     });
 
     let timer_id = window
         .set_timeout_with_callback_and_timeout_and_arguments_0(
             on_timeout.as_ref().unchecked_ref(),
-            TIMEOUT_MS,
+            effective_timeout_ms,
         )
         .ok();
 
@@ -266,12 +286,13 @@ pub(super) async fn run_web_stream_task(
     };
 
     let started_at = js_sys::Date::now();
+    let mut last_activity = started_at;
     let mut status_code: Option<u16> = None;
     let mut header_map: Option<serde_json::Map<String, Value>> = None;
     let mut headers_sent = false;
     let mut framer: Option<StreamFramer> = None;
     let mut stream_err: Option<&'static str> = None;
-    let mut last_flush = js_sys::Date::now();
+    let mut last_flush = started_at;
 
     loop {
         if cancelled.load(Ordering::Relaxed) {
@@ -283,8 +304,9 @@ pub(super) async fn run_web_stream_task(
             }
             break;
         }
-        if js_sys::Date::now() - started_at > STREAM_MAX_LIFETIME_MS {
-            stream_err = Some("failed");
+        let now_loop = js_sys::Date::now();
+        if now_loop - started_at > STREAM_MAX_LIFETIME_MS {
+            stream_err = Some("timeout");
             if let Some(ctrl) = &abort_controller {
                 ctrl.abort();
             }
@@ -294,19 +316,100 @@ pub(super) async fn run_web_stream_task(
             break;
         }
 
-        let timeout_ms = if status_code.is_none() {
-            STREAM_HEAD_TIMEOUT_MS
+        let has_buffered_ready = framer.as_ref().is_some_and(StreamFramer::has_ready);
+        let idle_limit_ms = if status_code.is_none() {
+            STREAM_HEAD_TIMEOUT_MS as f64
         } else {
-            STREAM_IDLE_TIMEOUT_MS
+            STREAM_IDLE_TIMEOUT_MS as f64
         };
+        let remaining_idle_ms = idle_limit_ms - (now_loop - last_activity);
+        if remaining_idle_ms <= 0.0 {
+            stream_err = Some("timeout");
+            if let Some(ctrl) = &abort_controller {
+                ctrl.abort();
+            }
+            if let Some(eid) = ext_stream_id.take() {
+                post_extension_cancel(&window, eid);
+            }
+            break;
+        }
+        let wait_ms = if has_buffered_ready {
+            let flush_left = (STREAM_COALESCE_MS - (now_loop - last_flush)).max(1.0);
+            flush_left.min(remaining_idle_ms) as i32
+        } else {
+            remaining_idle_ms.max(1.0) as i32
+        };
+
         let next_ev =
-            futures::future::select(rx.next(), Box::pin(sleep_ms(&window, timeout_ms))).await;
+            futures::future::select(rx.next(), Box::pin(sleep_ms(&window, wait_ms))).await;
 
         let item = match next_ev {
-            futures::future::Either::Left((Some(ev), _)) => ev,
+            futures::future::Either::Left((Some(ev), _)) => {
+                last_activity = js_sys::Date::now();
+                ev
+            }
             futures::future::Either::Left((None, _)) => RawStreamEvent::End(None),
             futures::future::Either::Right((_, _)) => {
-                stream_err = Some("failed");
+                if has_buffered_ready
+                    && let Some(active) = framer.as_mut()
+                    && active.has_ready()
+                {
+                    last_flush = js_sys::Date::now();
+                    let first_hdrs = (!headers_sent).then_some(header_map.as_ref()).flatten();
+                    if let Some(payload) = active.take_chunk_payload(
+                        &stream_id,
+                        instance.as_deref(),
+                        status_code.unwrap_or(200),
+                        first_hdrs,
+                    ) {
+                        headers_sent = true;
+                        match plugins
+                            .send(
+                                &plugin_id,
+                                "network.chunk",
+                                payload,
+                                context.clone(),
+                                2_000.0,
+                            )
+                            .await
+                        {
+                            Ok(answer) => {
+                                plugins.shared_client_calls().wake_interface();
+                                if let Some(inst) = instance.as_deref()
+                                    && let Some(updates) = answer.get("updates")
+                                {
+                                    plugins.shared_client_calls().push_view_updates(
+                                        &plugin_id,
+                                        inst,
+                                        updates.clone(),
+                                    );
+                                }
+                                if answer.get("cancel").and_then(Value::as_bool) == Some(true) {
+                                    cancelled.store(true, Ordering::Relaxed);
+                                    if let Some(ctrl) = &abort_controller {
+                                        ctrl.abort();
+                                    }
+                                    if let Some(eid) = ext_stream_id.take() {
+                                        post_extension_cancel(&window, eid);
+                                    }
+                                    break;
+                                }
+                            }
+                            Err(_) => {
+                                cancelled.store(true, Ordering::Relaxed);
+                                if let Some(ctrl) = &abort_controller {
+                                    ctrl.abort();
+                                }
+                                if let Some(eid) = ext_stream_id.take() {
+                                    post_extension_cancel(&window, eid);
+                                }
+                                break;
+                            }
+                        }
+                    }
+                    continue;
+                }
+                stream_err = Some("timeout");
                 if let Some(ctrl) = &abort_controller {
                     ctrl.abort();
                 }
@@ -442,7 +545,7 @@ pub(super) async fn run_web_stream_task(
                 first_hdrs,
             ) {
                 headers_sent = true;
-                let _ = plugins
+                if let Ok(answer) = plugins
                     .send(
                         &plugin_id,
                         "network.chunk",
@@ -450,7 +553,22 @@ pub(super) async fn run_web_stream_task(
                         context.clone(),
                         2_000.0,
                     )
-                    .await;
+                    .await
+                {
+                    plugins.shared_client_calls().wake_interface();
+                    if let Some(inst) = instance.as_deref()
+                        && let Some(updates) = answer.get("updates")
+                    {
+                        plugins.shared_client_calls().push_view_updates(
+                            &plugin_id,
+                            inst,
+                            updates.clone(),
+                        );
+                    }
+                    if answer.get("cancel").and_then(Value::as_bool) == Some(true) {
+                        cancelled.store(true, Ordering::Relaxed);
+                    }
+                }
             }
         }
     }
@@ -460,10 +578,11 @@ pub(super) async fn run_web_stream_task(
     } else {
         stream_err
     };
+    let reason = final_error.unwrap_or("eof");
     let mut end_obj = serde_json::Map::new();
     end_obj.insert("stream".into(), Value::String(stream_id));
-    if let Some(inst) = instance {
-        end_obj.insert("instance".into(), Value::String(inst));
+    if let Some(inst) = &instance {
+        end_obj.insert("instance".into(), Value::String(inst.clone()));
     }
     if let Some(st) = status_code {
         end_obj.insert("status".into(), Value::from(st));
@@ -472,11 +591,12 @@ pub(super) async fn run_web_stream_task(
         end_obj.insert("headers".into(), Value::Object(hdrs));
     }
     end_obj.insert("done".into(), Value::Bool(final_error.is_none()));
+    end_obj.insert("reason".into(), Value::String(reason.to_owned()));
     end_obj.insert(
         "error".into(),
         final_error.map_or(Value::Null, |c| Value::String(c.to_owned())),
     );
-    let _ = plugins
+    if let Ok(answer) = plugins
         .send(
             &plugin_id,
             "network.end",
@@ -484,7 +604,17 @@ pub(super) async fn run_web_stream_task(
             context,
             2_000.0,
         )
-        .await;
+        .await
+    {
+        plugins.shared_client_calls().wake_interface();
+        if let Some(inst) = instance.as_deref()
+            && let Some(updates) = answer.get("updates")
+        {
+            plugins
+                .shared_client_calls()
+                .push_view_updates(&plugin_id, inst, updates.clone());
+        }
+    }
 }
 
 struct StreamListenerGuard {
@@ -599,6 +729,7 @@ async fn open_extension_stream(
                     }
                     Some("limit") => Some("limit"),
                     Some("cancelled") => Some("cancelled"),
+                    Some("timeout") => Some("timeout"),
                     _ => Some("failed"),
                 };
                 let _ = tx.unbounded_send(RawStreamEvent::End(err_code));

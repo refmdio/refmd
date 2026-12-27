@@ -518,10 +518,18 @@ impl Engine {
                 ))
             }
             "data.set" => {
-                let (workspace, place, _) =
+                let (workspace, place, max_bytes) =
                     self.plugin_place_with_limit(scope, &params["place"])?;
                 let value = &params["value"];
                 let text = (!value.is_null()).then(|| value.to_string());
+                if let Some(ref serialized) = text
+                    && serialized.len() > max_bytes
+                {
+                    return Err(HostError::new(
+                        "limit",
+                        format!("plugin data exceeds {max_bytes} bytes"),
+                    ));
+                }
                 self.set_plugin_data(workspace, place, &scope.plugin, text.as_deref(), created)?;
                 if scope.plugin == crate::preferences::GIT_SYNC_PLUGIN_ID {
                     let _ = self.backfill_synced_preferences()?;
@@ -542,8 +550,8 @@ impl Engine {
                     max_bytes,
                     created,
                 ) {
-                    Ok(true) => Ok(HostAnswer::written(json!({}))),
-                    Ok(false) => Ok(HostAnswer::read(json!({}))),
+                    Ok(true) => Ok(HostAnswer::written(Value::Null)),
+                    Ok(false) => Ok(HostAnswer::read(Value::Null)),
                     Err(Ok(crate::document::plugin_data::PatchError::Invalid(msg))) => {
                         Err(HostError::invalid(msg))
                     }

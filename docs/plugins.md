@@ -122,7 +122,7 @@ A view answer is defined in section 5.1, and a choice in section 6.2.
 | `view.presence` | `instance`, `view`, `document` (or `null`), and `peers`, an array of `{"peer", "name", "state"}` for collaborators currently viewing the same `(document, plugin, view)` | `null`, or a view answer |
 | `view.close` | `instance` (also auto-cancels active `view.timer` entries and `network.stream` sessions bound to `instance`, and broadcasts `view.presence` departure) | `null` |
 | `network.chunk` | `stream`, `instance` (when bound to a view); `status` and `headers` on the first chunk; `format` (`"sse"`, `"lines"`, or `"bytes"`); and `events` (`[{"event", "data", "id"}]`), `lines` (`[string]`), or `data` (base64) | `null`, or `{"updates"}` when bound to a view `instance` |
-| `network.end` | `stream`, `instance` (when bound to a view); `status` and `headers` if no chunk preceded completion; `reason` (`"eof"`, `"cancelled"`, `"timeout"`, `"limit"`, or `"failed"`), plus `message` on failure | `null`, or `{"updates"}` when bound to a view `instance` |
+| `network.end` | `stream`, `instance` (when bound to a view); `status` and `headers` if no chunk preceded completion; `done` (boolean), `reason` (`"eof"`, `"cancelled"`, `"timeout"`, `"limit"`, or `"failed"`), and `error` (`null` on `"eof"`, otherwise equal to `reason`) | `null`, or `{"updates"}` when bound to a view `instance` |
 | `tree.decorate` | `workspace`, `items`, the documents and folders shown | `{"items"}` (section 6.15) |
 | `process.convert` | `processor`, `document`, `text` | `{"text"}` |
 | `process.import` | `processor`, `name`, `content` (base64) | `{"documents"}` (section 6.7) |
@@ -243,9 +243,10 @@ blocking the synchronous Wasm instance:
 - `network.stream` returns `{"stream": "<id>"}` immediately. As response bytes
   arrive, the host frames and coalesces them (flushing every 25 ms or 64 KiB)
   and invokes `refmd_handle` with `network.chunk`, followed by a final
-  `network.end` (`reason`: `"eof"`, `"cancelled"`, `"timeout"`, `"limit"`, or
-  `"failed"`). When bound to `instance`, returning `{"updates": [...]}` from
-  `network.chunk` or `network.end` applies those view updates directly.
+  `network.end` (`done`: boolean, `reason`: `"eof"`, `"cancelled"`, `"timeout"`,
+  `"limit"`, or `"failed"`, and `error`: `null` or the error code). When bound
+  to `instance`, returning `{"updates": [...]}` from `network.chunk` or
+  `network.end` applies those view updates directly.
 - Each plugin may hold at most 4 concurrent streams; each framed SSE event or
   line is at most 1 MiB, and cumulative bytes per stream are at most 64 MiB.
   Streams enforce a 30-second initial response-header timeout, a 60-second idle

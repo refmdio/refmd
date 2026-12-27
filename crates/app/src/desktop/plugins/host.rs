@@ -547,6 +547,24 @@ fn run_desktop_stream_worker(
                 }
                 Ok(true)
             }
+            StreamStep::Flush => {
+                if cancelled.load(Ordering::Relaxed) {
+                    return Ok(false);
+                }
+                if let Some(active_framer) = framer.as_mut()
+                    && active_framer.has_ready()
+                {
+                    last_flush = std::time::Instant::now();
+                    let keep_going = flush_ready(
+                        active_framer,
+                        status_code.unwrap_or(200),
+                        &header_map,
+                        &mut headers_sent,
+                    );
+                    return Ok(keep_going);
+                }
+                Ok(true)
+            }
         },
     ));
 
@@ -572,6 +590,9 @@ fn run_desktop_stream_worker(
                     }
                 }
             }
+            Ok(Err(HttpError::Timeout)) => {
+                stream_err = Some("timeout");
+            }
             Ok(Err(HttpError::Response(msg))) if msg.contains("too large") => {
                 stream_err = Some("limit");
             }
@@ -586,11 +607,12 @@ fn run_desktop_stream_worker(
     } else {
         stream_err
     };
+    let reason = final_error.unwrap_or("eof");
 
     let mut end_obj = Map::new();
     end_obj.insert("stream".into(), Value::String(stream_id));
-    if let Some(inst) = instance {
-        end_obj.insert("instance".into(), Value::String(inst));
+    if let Some(inst) = &instance {
+        end_obj.insert("instance".into(), Value::String(inst.clone()));
     }
     if let Some(st) = status_code {
         end_obj.insert("status".into(), Value::from(st));
@@ -599,11 +621,17 @@ fn run_desktop_stream_worker(
         end_obj.insert("headers".into(), Value::Object(hdrs));
     }
     end_obj.insert("done".into(), Value::Bool(final_error.is_none()));
+    end_obj.insert("reason".into(), Value::String(reason.to_owned()));
     end_obj.insert(
         "error".into(),
         final_error.map_or(Value::Null, |code| Value::String(code.to_owned())),
     );
-    let _ = send_plugin_event("network.end", Value::Object(end_obj));
+    if let Ok(answer) = send_plugin_event("network.end", Value::Object(end_obj))
+        && let Some(inst) = instance.as_deref()
+        && let Some(updates) = answer.get("updates")
+    {
+        client_calls.push_view_updates(&plugin, inst, updates.clone());
+    }
 }
 
 #[cfg(test)]
@@ -990,7 +1018,10 @@ mod tests {
                         b"HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\n\r\n{\"seq\":1}\n",
                     );
                     let _ = sock.flush();
-                    std::thread::sleep(Duration::from_millis(40));
+                    // Send seq 2 within 5ms (< 25ms coalescing window) and then
+                    // pause so `StreamStep::Flush` must flush it without waiting
+                    // for a third chunk or EOF.
+                    std::thread::sleep(Duration::from_millis(5));
                     let _ = sock.write_all(b"{\"seq\":2}\n");
                     let _ = sock.flush();
                     std::thread::sleep(Duration::from_secs(5));
@@ -1045,21 +1076,46 @@ mod tests {
                 } else if job.method == "network.end" {
                     assert_eq!(job.params["stream"], sid);
                     assert_eq!(job.params["done"], true);
+                    assert_eq!(job.params["reason"], "eof");
                     assert_eq!(job.params["error"], serde_json::Value::Null);
                     ended_ok = true;
-                    let _ = job.reply.send(Ok(json!({})));
+                    let _ = job.reply.send(Ok(json!({
+                        "updates": [{ "action": "remove", "target": "end-badge" }]
+                    })));
                     break;
                 }
             }
         });
         assert_eq!(seen_tokens, vec!["hello", "world"]);
         assert!(ended_ok);
+        let mut update_targets = Vec::new();
+        for _ in 0..40 {
+            for item in client_calls.take_asked() {
+                if let crate::shared::plugins::client::Asked::Update { instance, updates } = item
+                    && instance == "view-1"
+                    && let Some(arr) = updates.as_array()
+                {
+                    for u in arr {
+                        if let Some(t) = u["target"].as_str() {
+                            update_targets.push(t.to_owned());
+                        }
+                    }
+                }
+            }
+            if update_targets.iter().any(|t| t == "spinner")
+                && update_targets.iter().any(|t| t == "end-badge")
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
         assert!(
-            client_calls.take_asked().iter().any(|asked| matches!(
-                asked,
-                crate::shared::plugins::client::Asked::Update { instance, .. } if instance == "view-1"
-            )),
+            update_targets.iter().any(|t| t == "spinner"),
             "view updates returned from network.chunk must reach ClientCalls"
+        );
+        assert!(
+            update_targets.iter().any(|t| t == "end-badge"),
+            "view updates returned from network.end must reach ClientCalls"
         );
 
         // 2. NDJSON stream cancelled via `{"cancel": true}` in `network.chunk`
@@ -1071,19 +1127,31 @@ mod tests {
             }))
             .unwrap();
         let sid2 = started2["stream"].as_str().unwrap().to_owned();
+        let mut seen_ndjson = Vec::new();
         let mut end_error = None;
+        let mut end_reason = None;
         futures::executor::block_on(async {
             while let Some(job) = job_rx.next().await {
                 if job.method == "network.chunk" {
                     assert_eq!(job.params["stream"], sid2);
-                    let _ = job.reply.send(Ok(json!({ "cancel": true })));
+                    for line in job.params["lines"].as_array().unwrap() {
+                        seen_ndjson.push(line.as_str().unwrap().to_owned());
+                    }
+                    if seen_ndjson.len() >= 2 {
+                        let _ = job.reply.send(Ok(json!({ "cancel": true })));
+                    } else {
+                        let _ = job.reply.send(Ok(json!({})));
+                    }
                 } else if job.method == "network.end" {
                     end_error = job.params["error"].as_str().map(str::to_owned);
+                    end_reason = job.params["reason"].as_str().map(str::to_owned);
                     let _ = job.reply.send(Ok(json!({})));
                     break;
                 }
             }
         });
+        assert_eq!(seen_ndjson, vec![r#"{"seq":1}"#, r#"{"seq":2}"#]);
         assert_eq!(end_error.as_deref(), Some("cancelled"));
+        assert_eq!(end_reason.as_deref(), Some("cancelled"));
     }
 }

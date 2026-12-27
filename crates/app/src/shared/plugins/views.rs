@@ -985,6 +985,13 @@ impl<B: Hooks> Workbench<B> {
                         if let Some((ws, res, plugin_id, view_id)) = target
                             && !crate::shared::scratch::is_scratch_workspace(ws)
                         {
+                            let is_personal = !self
+                                .workspace_plugins
+                                .get(&ws)
+                                .is_some_and(|cfg| cfg.plugins.contains_key(&plugin_id));
+                            if state.is_some() && is_personal && !self.can_personal_plugins_in(ws) {
+                                continue;
+                            }
                             self.backend.open_presence(ws, res);
                             let backend = self.backend.clone();
                             let send_fn = std::rc::Rc::new(move |next_state: Option<String>| {
