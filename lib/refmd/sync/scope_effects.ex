@@ -46,22 +46,26 @@ defmodule Refmd.Sync.ScopeEffects do
          opts
        )
        when view != nil do
-    auth_types = ObjectType.authorization_types()
+    if Keyword.get(opts, :importing, false) do
+      :ok
+    else
+      auth_types = ObjectType.authorization_types()
 
-    # Capture peers BEFORE reconciliation so peers whose last member was just
-    # removed (`RemoveMember`) still receive the removal entry, while newly
-    # added peers (`AddMember` / `AcceptInvite`) are also included via post-reconcile
-    # `workspace_federation_peers`.
-    pre_peers =
-      if Enum.any?(admitted, &(&1.object_type in auth_types)) do
-        peers_before = Sync.list_peers(workspace)
-        Sync.reconcile_peers_and_leave(workspace, view, opts)
-        peers_before
-      else
-        []
-      end
+      # Capture peers BEFORE reconciliation so peers whose last member was just
+      # removed (`RemoveMember`) still receive the removal entry, while newly
+      # added peers (`AddMember` / `AcceptInvite`) are also included via post-reconcile
+      # `workspace_federation_peers`.
+      pre_peers =
+        if Enum.any?(admitted, &(&1.object_type in auth_types)) do
+          peers_before = Sync.list_peers(workspace)
+          Sync.reconcile_peers_and_leave(workspace, view, opts)
+          peers_before
+        else
+          []
+        end
 
-    Outbox.enqueue_workspace_objects(workspace, objects, origin_server, pre_peers)
+      Outbox.enqueue_workspace_objects(workspace, objects, origin_server, pre_peers)
+    end
   end
 
   defp federate(%{kind: :account, id: account}, objects, _admitted, origin_server, _opts) do

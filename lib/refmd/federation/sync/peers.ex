@@ -90,6 +90,27 @@ defmodule Refmd.Federation.Sync.Peers do
 
   def authorized_peer?(_, _), do: false
 
+  @doc """
+  Returns true while a local invitee holds an unexpired `pending` federated
+  invite for `workspace` from `origin_server`, indicating a Stage-2 join with
+  `origin_server` may be in flight before `import_join_state` completes.
+  """
+  @spec pending_join?(binary(), String.t()) :: boolean()
+  def pending_join?(<<_::128>> = workspace, origin_server) when is_binary(origin_server) do
+    origin = String.downcase(String.trim(origin_server))
+    now = DateTime.utc_now()
+
+    Repo.exists?(
+      from(i in "federated_invites",
+        where:
+          i.workspace == ^workspace and i.inviter_server == ^origin and i.status == "pending" and
+            i.expires_at > ^now,
+        select: 1,
+        limit: 1
+      )
+    )
+  end
+
   @doc "Registers `server_name` as a participating peer of `workspace`."
   @spec register_peer(binary(), String.t()) :: :ok
   def register_peer(<<_::128>> = workspace, server_name) when is_binary(server_name) do

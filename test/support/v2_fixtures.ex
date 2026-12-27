@@ -100,10 +100,32 @@ defmodule Refmd.V2Fixtures do
         {recs ++ [dev_rec], devs ++ [dev], seq, dev_hash}
       end)
 
+    {records, last_seq, last_hash} =
+      if Keyword.get(opts, :encryption_key, false) do
+        seq = last_seq + 1
+
+        enc_tbs = <<
+          1::16,
+          account_id::binary-size(16),
+          seq::64,
+          last_hash::binary-size(48),
+          1_500::64,
+          4::16,
+          0::32,
+          @valid_kem_pk::binary
+        >>
+
+        enc_rec = sign_one!(cert_seed, "refmd.v1.account-encryption-key", enc_tbs)
+        enc_hash = labeled_hash("refmd.v1.account-record-hash", enc_rec)
+        {[auth_rec | dev_records] ++ [enc_rec], seq, enc_hash}
+      else
+        {[auth_rec | dev_records], last_seq, last_hash}
+      end
+
     {records, final_seq, final_hash} =
       case Keyword.get(opts, :home_server) do
         nil ->
-          {[auth_rec | dev_records], last_seq, last_hash}
+          {records, last_seq, last_hash}
 
         home_server when is_binary(home_server) ->
           seq = last_seq + 1
@@ -121,7 +143,7 @@ defmodule Refmd.V2Fixtures do
 
           hs_rec = sign_one!(cert_seed, "refmd.v1.home-server", hs_tbs)
           hs_hash = labeled_hash("refmd.v1.account-record-hash", hs_rec)
-          {[auth_rec | dev_records] ++ [hs_rec], seq, hs_hash}
+          {records ++ [hs_rec], seq, hs_hash}
       end
 
     submission =
@@ -252,5 +274,42 @@ defmodule Refmd.V2Fixtures do
     entry_bytes = sign_one!(invitee_dev.seed, "refmd.v2.authorization-entry", entry_tbs)
     entry_hash = labeled_hash("refmd.v2.authorization-entry-hash", entry_bytes)
     {entry_bytes, entry_hash}
+  end
+
+  def build_workspace_key_delivery_v2(
+        ws,
+        wk_id,
+        recipient_account_id,
+        sender,
+        sender_dev,
+        auth_heads,
+        opts \\ []
+      ) do
+    enc_gen = Keyword.get(opts, :encryption_generation, 0)
+
+    signer_v2 = <<
+      sender_dev.certificate::binary-size(48),
+      sender.sequence::64,
+      encode_hash_vec(auth_heads)::binary
+    >>
+
+    sealed_hpke = <<
+      1::16,
+      1568::16,
+      0::size(1568)-unit(8),
+      48::32,
+      0::size(48)-unit(8)
+    >>
+
+    tbs = <<
+      ws::binary-size(16),
+      wk_id::binary-size(48),
+      recipient_account_id::binary-size(16),
+      enc_gen::32,
+      signer_v2::binary,
+      sealed_hpke::binary
+    >>
+
+    sign_one!(sender_dev.seed, "refmd.v2.workspace-key", tbs)
   end
 end
