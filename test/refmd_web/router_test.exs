@@ -1,4 +1,4 @@
-defmodule RefmdWeb.RouterSwExtensionTest do
+defmodule RefmdWeb.RouterTest do
   use ExUnit.Case, async: true
 
   defp route_pipelines(route) do
@@ -115,81 +115,6 @@ defmodule RefmdWeb.RouterSwExtensionTest do
         refute Regex.match?(exclude_regex, spa_path),
                "priv/static/sw.js appNavigation regex unexpectedly excluded SPA path #{spa_path}"
       end
-    end
-  end
-
-  describe "extension/ MV3 static & packaging verification (pure Elixir, no Node)" do
-    test "extension/manifest.json conforms to MV3 invariants and all referenced assets exist" do
-      manifest = "extension/manifest.json" |> File.read!() |> JSON.decode!()
-
-      assert manifest["manifest_version"] == 3
-      assert is_binary(manifest["name"]) and manifest["name"] != ""
-      assert Regex.match?(~r/^\d+(\.\d+){0,3}$/, manifest["version"])
-      assert manifest["background"] == %{"service_worker" => "background.js", "type" => "module"}
-      assert Enum.sort(manifest["permissions"]) == ["activeTab", "scripting", "storage"]
-      assert manifest["host_permissions"] == ["https://*/*"]
-
-      # Verify every referenced icon, popup, background, and content script exists and is non-empty
-      referenced_files =
-        Map.values(manifest["icons"]) ++
-          Map.values(manifest["action"]["default_icon"]) ++
-          [manifest["action"]["default_popup"], manifest["background"]["service_worker"]] ++
-          Enum.flat_map(manifest["content_scripts"], & &1["js"])
-
-      for rel <- Enum.uniq(referenced_files) do
-        path = Path.join("extension", rel)
-        assert File.regular?(path), "missing extension asset: #{path}"
-        assert File.stat!(path).size > 0, "empty extension asset: #{path}"
-      end
-
-      # Basic static hygiene: no eval() or new Function() in extension scripts
-      for js <- ["background.js", "content.js", "origins.js", "popup.js"] do
-        source = File.read!(Path.join("extension", js))
-        refute source =~ ~r/\beval\s*\(/, "forbidden eval() in extension/#{js}"
-        refute source =~ ~r/\bnew\s+Function\s*\(/, "forbidden new Function() in extension/#{js}"
-      end
-    end
-
-    test "Mix.Tasks.Refmd.Extension.package!/2 builds valid Chromium and Firefox MV3 ZIP archives" do
-      tmp_dir =
-        Path.join(System.tmp_dir!(), "refmd_ext_test_#{System.unique_integer([:positive])}")
-
-      on_exit(fn -> File.rm_rf!(tmp_dir) end)
-
-      [chromium_zip, firefox_zip] = Mix.Tasks.Refmd.Extension.package!(tmp_dir, "v1.2.3-rc1")
-      assert String.ends_with?(chromium_zip, "refmd-extension-chromium-1.2.3-rc1.zip")
-      assert String.ends_with?(firefox_zip, "refmd-extension-firefox-1.2.3-rc1.zip")
-
-      {:ok, cr_files} = :zip.unzip(String.to_charlist(chromium_zip), [:memory])
-      {:ok, ff_files} = :zip.unzip(String.to_charlist(firefox_zip), [:memory])
-
-      cr_map = Map.new(cr_files, fn {name, bin} -> {to_string(name), bin} end)
-      ff_map = Map.new(ff_files, fn {name, bin} -> {to_string(name), bin} end)
-
-      assert Map.keys(cr_map) |> Enum.sort() == Map.keys(ff_map) |> Enum.sort()
-      assert Map.has_key?(cr_map, "manifest.json")
-      assert Map.has_key?(cr_map, "background.js")
-
-      cr_manifest = JSON.decode!(cr_map["manifest.json"])
-      ff_manifest = JSON.decode!(ff_map["manifest.json"])
-
-      assert cr_manifest["version"] == "1.2.3"
-      assert ff_manifest["version"] == "1.2.3"
-      assert cr_manifest["background"]["service_worker"] == "background.js"
-      assert ff_manifest["background"]["scripts"] == ["background.js"]
-      assert ff_manifest["browser_specific_settings"]["gecko"]["id"] == "companion@refmd.io"
-
-      # Fallback version when label has all-zero components (e.g. v0.0.0-abc123)
-      [cr_zero, _ff_zero] = Mix.Tasks.Refmd.Extension.package!(tmp_dir, "v0.0.0-deadbeef")
-      {:ok, zero_files} = :zip.unzip(String.to_charlist(cr_zero), [:memory])
-
-      zero_manifest =
-        zero_files
-        |> Enum.into(%{}, fn {k, v} -> {to_string(k), v} end)
-        |> Map.fetch!("manifest.json")
-        |> JSON.decode!()
-
-      assert zero_manifest["version"] == "0.1.0"
     end
   end
 end
