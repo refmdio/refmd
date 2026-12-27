@@ -18,6 +18,8 @@ pub mod paths;
 pub mod pkt;
 pub mod protocol;
 pub mod sync;
+#[cfg(any(test, feature = "fuzzing"))]
+pub mod testing;
 pub mod tree;
 
 #[cfg(feature = "ssh")]
@@ -42,8 +44,7 @@ pub use host::{
 };
 pub use sync::{
     ConflictDoc, Outcome, PendingChange, SyncMode, SyncOptions, WorkspaceInspection,
-    inspect_workspace, resolve_document_conflict, synchronize, synchronize_with,
-    try_inspect_workspace,
+    resolve_document_conflict, synchronize, synchronize_with, try_inspect_workspace,
 };
 
 #[cfg(any(feature = "ssh", feature = "tls-http"))]

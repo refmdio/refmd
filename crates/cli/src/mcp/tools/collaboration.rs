@@ -111,19 +111,16 @@ impl Runner<'_> {
         let reference = arguments.string("document")?;
         let engine = self.remote.lock()?;
         let (workspace, item) = items::document(&engine, self.access, &reference, Action::Read)?;
-        let attachments: Vec<Value> = engine
-            .document_attachments(workspace, item.resource)?
-            .into_iter()
-            .map(|(rel_path, id)| {
-                let status = engine.attachment_status(workspace, id).ok().flatten();
-                json!({
-                    "id": encode_id(&id),
-                    "path": rel_path,
-                    "chunks": status.as_ref().map_or(0, |s| s.chunks),
-                    "size": status.and_then(|s| s.size),
-                })
-            })
-            .collect();
+        let mut attachments = Vec::new();
+        for (rel_path, id) in engine.document_attachments(workspace, item.resource)? {
+            let status = engine.attachment_status(workspace, id)?;
+            attachments.push(json!({
+                "id": encode_id(&id),
+                "path": rel_path,
+                "chunks": status.as_ref().map_or(0, |s| s.chunks),
+                "size": status.and_then(|s| s.size),
+            }));
+        }
         Ok(Output::data(json!({
             "uri": items::uri(workspace, item.resource),
             "attachments": attachments,

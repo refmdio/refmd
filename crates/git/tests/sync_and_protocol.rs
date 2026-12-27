@@ -1,7 +1,4 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::future::Future;
-use std::pin::Pin;
-use std::task::{Context, Poll, Waker};
 
 use base64ct::{Base64, Encoding as _};
 use refmd_git::config::{Config, Data, FileState, Settings, State, credential_name};
@@ -16,21 +13,12 @@ use refmd_git::pack;
 use refmd_git::pkt::{self, Packet, Reader};
 use refmd_git::protocol::{Auth, Depth, Remote};
 use refmd_git::sync::{
-    Outcome, SyncMode, SyncOptions, config as resolve_config, inspect_workspace,
-    resolve_document_conflict, synchronize, synchronize_with, try_inspect_workspace,
+    Outcome, SyncMode, SyncOptions, config as resolve_config, resolve_document_conflict,
+    synchronize, synchronize_with, try_inspect_workspace,
 };
+use refmd_git::testing::{NoopHost, block_on};
 use refmd_git::tree;
 use serde_json::{Value, json};
-
-fn block_on<F: Future>(future: F) -> F::Output {
-    let mut future = std::pin::pin!(future);
-    let waker = Waker::noop();
-    let mut cx = Context::from_waker(waker);
-    match Pin::as_mut(&mut future).poll(&mut cx) {
-        Poll::Ready(output) => output,
-        Poll::Pending => panic!("in-memory test future unexpectedly yielded Pending"),
-    }
-}
 
 // ============================================================================
 // Reusable In-Memory Git Smart-HTTP + SSH Remote & RefMD Workspace Host
@@ -1218,67 +1206,7 @@ fn host_rpc_json_round_trips_and_default_trait_methods() {
     assert_eq!(kg.fingerprint, "SHA256:abc");
 
     // Default Host trait methods (`ssh_exec`, `ssh_keygen`, `time_offset_minutes`)
-    struct MinimalHost;
-    impl Host for MinimalHost {
-        fn documents<'a>(&'a mut self, _: Option<&'a str>) -> HostFuture<'a, Vec<DocumentInfo>> {
-            Box::pin(async { Ok(Vec::new()) })
-        }
-        fn document_text<'a>(&'a mut self, _: &'a str) -> HostFuture<'a, String> {
-            Box::pin(async { Ok(String::new()) })
-        }
-        fn folders<'a>(&'a mut self, _: &'a str) -> HostFuture<'a, Option<Vec<FolderInfo>>> {
-            Box::pin(async { Ok(None) })
-        }
-        fn create_folder<'a>(
-            &'a mut self,
-            _: &'a str,
-            _: Option<&'a str>,
-            _: &'a str,
-        ) -> HostFuture<'a, String> {
-            Box::pin(async { Ok(String::new()) })
-        }
-        fn create_document<'a>(
-            &'a mut self,
-            _: &'a str,
-            _: Option<&'a str>,
-            _: &'a str,
-            _: &'a str,
-        ) -> HostFuture<'a, String> {
-            Box::pin(async { Ok(String::new()) })
-        }
-        fn edit_document<'a>(
-            &'a mut self,
-            _: &'a str,
-            _: usize,
-            _: usize,
-            _: &'a str,
-        ) -> HostFuture<'a, ()> {
-            Box::pin(async { Ok(()) })
-        }
-        fn data_get<'a>(&'a mut self, _: &'a str) -> HostFuture<'a, Value> {
-            Box::pin(async { Ok(Value::Null) })
-        }
-        fn data_set<'a>(&'a mut self, _: &'a str, _: &'a Value) -> HostFuture<'a, ()> {
-            Box::pin(async { Ok(()) })
-        }
-        fn fetch<'a>(&'a mut self, _: &'a HttpRequest) -> HostFuture<'a, HttpResponse> {
-            Box::pin(async { Err(GitError::Http(500)) })
-        }
-        fn credential<'a>(&'a mut self, _: &'a str) -> HostFuture<'a, Option<String>> {
-            Box::pin(async { Ok(None) })
-        }
-        fn set_credential<'a>(&'a mut self, _: &'a str, _: Option<&'a str>) -> HostFuture<'a, ()> {
-            Box::pin(async { Ok(()) })
-        }
-        fn notify<'a>(&'a mut self, _: &'a str, _: &'a str) -> HostFuture<'a, ()> {
-            Box::pin(async { Ok(()) })
-        }
-        fn now(&mut self) -> Option<i64> {
-            None
-        }
-    }
-
-    let mut minimal = MinimalHost;
+    let mut minimal = NoopHost;
     assert_eq!(minimal.time_offset_minutes(), 0);
     assert!(matches!(
         block_on(minimal.ssh_exec(&ssh_req)),
@@ -1504,7 +1432,7 @@ fn protocol_ssh_v2_and_v0_branch_fetch_push_and_errors() {
 }
 
 #[test]
-fn protocol_error_bva_http_statuses_framing_and_corrupt_pack() {
+fn remote_rejects_http_error_statuses_malformed_framing_and_corrupt_pack() {
     // Invalid config URL -> Remote::from_config error
     let bad_cfg = Config {
         url: "ftp://invalid".into(),
@@ -1937,12 +1865,13 @@ fn sync_modes_pull_only_push_only_subfolder_and_config_resolution() {
     assert_eq!(pull2.created, 1);
     assert!(pull2.pushed.is_none());
     let saved = host.saved_data();
-    let inspection = block_on(inspect_workspace(
+    let inspection = block_on(try_inspect_workspace(
         &mut host,
         settings.workspaces.get("ws"),
         &saved.state,
         "ws",
-    ));
+    ))
+    .unwrap();
     assert_eq!(inspection.changes.len(), 1);
     assert_eq!(inspection.changes[0].kind, "M");
     assert_eq!(inspection.changes[0].path, "Doc.md");
@@ -2059,12 +1988,13 @@ fn sync_diverged_overlapping_conflict_pause_resolve_and_push() {
 
     // Inspecting workspace reports the unresolved conflict.
     let saved = host.saved_data();
-    let inspection = block_on(inspect_workspace(
+    let inspection = block_on(try_inspect_workspace(
         &mut host,
         saved.config.as_ref(),
         &saved.state,
         "ws",
-    ));
+    ))
+    .unwrap();
     assert_eq!(inspection.conflicts.len(), 1);
     assert_eq!(inspection.conflicts[0].document, doc_id);
 
@@ -2377,7 +2307,7 @@ fn sync_inspect_workspace_matrix() {
     );
     state.excluded.insert(d_excluded);
 
-    let inspection = block_on(inspect_workspace(&mut host, None, &state, "ws"));
+    let inspection = block_on(try_inspect_workspace(&mut host, None, &state, "ws")).unwrap();
     assert_eq!(inspection.tracked_count, 3);
     assert_eq!(inspection.conflicts.len(), 1);
     assert_eq!(inspection.conflicts[0].document, d_conflict);
@@ -2400,11 +2330,12 @@ fn sync_inspect_workspace_matrix() {
     );
     let _ = d_added;
 
-    // Host failure on `documents()` returns empty default inspection cleanly.
+    // Host failure on `documents()` propagates `GitError::Host` instead of
+    // masquerading as an empty workspace with zero tracked files.
     host.fail_documents_call = true;
-    let failed = block_on(inspect_workspace(&mut host, None, &state, "ws"));
-    assert_eq!(failed.tracked_count, 0);
-    assert!(failed.changes.is_empty());
+    let failed = block_on(try_inspect_workspace(&mut host, None, &state, "ws"))
+        .expect_err("documents() failure must propagate as GitError::Host");
+    assert!(matches!(failed, GitError::Host(_)), "{failed:?}");
 }
 
 #[test]
@@ -2469,18 +2400,13 @@ fn inspect_workspace_does_not_report_false_deletion_on_document_text_error_and_c
         },
     );
 
-    // Simulate `host.document_text` failing for a tracked document.
+    // Simulate `host.document_text` failing for a tracked document:
+    // `try_inspect_workspace` propagates `GitError::Host` rather than emitting
+    // a false `D` deletion.
     host.texts.remove(&doc_id);
     let try_err = block_on(try_inspect_workspace(&mut host, None, &state, "ws"))
         .expect_err("try_inspect_workspace must propagate document_text error");
     assert!(matches!(try_err, GitError::Host(_)), "{try_err:?}");
-
-    let inspection = block_on(inspect_workspace(&mut host, None, &state, "ws"));
-    assert!(
-        !inspection.changes.iter().any(|c| c.kind == "D"),
-        "document_text failure must never produce a false D deletion: {:?}",
-        inspection.changes
-    );
 
     // `synchronize` must propagate `document_text` failure as Err(GitError::Host).
     host.set_config(Config {

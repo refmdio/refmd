@@ -348,7 +348,7 @@ pub fn attachments_list(remote: &dyn Remote, target: &str) -> Result<Report, Cli
     let mut lines = Vec::new();
     let mut items = Vec::new();
     for (rel_path, id) in map {
-        let status = engine.attachment_status(workspace, id).ok().flatten();
+        let status = engine.attachment_status(workspace, id)?;
         let size = status.as_ref().and_then(|s| s.size);
         let chunks = status.as_ref().map_or(0, |s| s.chunks);
         let size_str = size

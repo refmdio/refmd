@@ -12,8 +12,8 @@ use refmd_git::host::Host;
 use refmd_git::merge::ConflictSide;
 use refmd_git::protocol::Remote;
 use refmd_git::sync::{
-    ConflictDoc, PendingChange, SyncMode, SyncOptions, inspect_workspace,
-    resolve_document_conflict, synchronize_with,
+    ConflictDoc, PendingChange, SyncMode, SyncOptions, resolve_document_conflict, synchronize_with,
+    try_inspect_workspace,
 };
 
 use super::format_timestamp;
@@ -65,7 +65,7 @@ async fn load_workspace_state(
     });
     let tz_offset_minutes = host.time_offset_minutes();
     let (tracked_count, pending_changes, conflicts) = if configured {
-        let inspection = inspect_workspace(host, Some(&config), &data.state, workspace).await;
+        let inspection = try_inspect_workspace(host, Some(&config), &data.state, workspace).await?;
         (
             inspection.tracked_count,
             inspection.changes,
@@ -414,19 +414,24 @@ impl<B: Hooks> GitSyncSettingsView<B> {
             };
             cx.notify();
             cx.spawn_in(window, async move |this, cx| {
-                let data: Data = host
-                    .data_get(&ws_id)
-                    .await
-                    .ok()
-                    .and_then(|v| serde_json::from_value(v).ok())
-                    .unwrap_or_default();
-                let inspection =
-                    inspect_workspace(host.as_mut(), Some(&draft_config), &data.state, &ws_id)
-                        .await;
+                let inspected = async {
+                    let raw = host.data_get(&ws_id).await?;
+                    let data = parse_stored_data(raw)?;
+                    try_inspect_workspace(host.as_mut(), Some(&draft_config), &data.state, &ws_id)
+                        .await
+                }
+                .await;
                 let _ = this.update_in(cx, |this, _, cx| {
-                    this.tracked_count = inspection.tracked_count;
-                    this.pending_changes = inspection.changes;
-                    this.conflicts = inspection.conflicts;
+                    match inspected {
+                        Ok(inspection) => {
+                            this.tracked_count = inspection.tracked_count;
+                            this.pending_changes = inspection.changes;
+                            this.conflicts = inspection.conflicts;
+                        }
+                        Err(err) => {
+                            this.status = Some((err.to_string(), true));
+                        }
+                    }
                     cx.notify();
                 });
             })

@@ -335,19 +335,6 @@ pub async fn try_inspect_workspace(
     })
 }
 
-/// Inspects local documents against the last synchronized state without making
-/// any network requests. Returns an empty inspection if reading the host fails.
-pub async fn inspect_workspace(
-    host: &mut dyn Host,
-    config: Option<&Config>,
-    state: &State,
-    workspace: &str,
-) -> WorkspaceInspection {
-    try_inspect_workspace(host, config, state, workspace)
-        .await
-        .unwrap_or_default()
-}
-
 /// Resolves all conflict markers in `document` by keeping `side` (`Ours` = RefMD
 /// or `Theirs` = Git).
 pub async fn resolve_document_conflict(
@@ -1363,100 +1350,13 @@ mod tests {
         assert!(!is_markdown_document(Some("org.refmd.bases/base")));
     }
 
-    fn block_on<F: std::future::Future>(future: F) -> F::Output {
-        let mut future = std::pin::pin!(future);
-        let waker = std::task::Waker::noop();
-        let mut cx = std::task::Context::from_waker(waker);
-        match future.as_mut().poll(&mut cx) {
-            std::task::Poll::Ready(out) => out,
-            std::task::Poll::Pending => panic!("stub test future unexpectedly yielded Pending"),
-        }
-    }
-
     #[test]
     fn selective_scope_inspects_only_selected_documents_and_folders() {
-        use crate::host::{FolderInfo, HostFuture, HttpRequest, HttpResponse};
-
-        struct StubHost {
-            docs: Vec<DocumentInfo>,
-            folders: Vec<FolderInfo>,
-            texts: BTreeMap<String, String>,
-        }
-
-        impl Host for StubHost {
-            fn documents<'a>(
-                &'a mut self,
-                _workspace: Option<&'a str>,
-            ) -> HostFuture<'a, Vec<DocumentInfo>> {
-                let docs = self.docs.clone();
-                Box::pin(async move { Ok(docs) })
-            }
-            fn document_text<'a>(&'a mut self, document: &'a str) -> HostFuture<'a, String> {
-                let text = self.texts.get(document).cloned().unwrap_or_default();
-                Box::pin(async move { Ok(text) })
-            }
-            fn folders<'a>(
-                &'a mut self,
-                _workspace: &'a str,
-            ) -> HostFuture<'a, Option<Vec<FolderInfo>>> {
-                let folders = self.folders.clone();
-                Box::pin(async move { Ok(Some(folders)) })
-            }
-            fn create_folder<'a>(
-                &'a mut self,
-                _: &'a str,
-                _: Option<&'a str>,
-                _: &'a str,
-            ) -> HostFuture<'a, String> {
-                Box::pin(async { unreachable!() })
-            }
-            fn create_document<'a>(
-                &'a mut self,
-                _: &'a str,
-                _: Option<&'a str>,
-                _: &'a str,
-                _: &'a str,
-            ) -> HostFuture<'a, String> {
-                Box::pin(async { unreachable!() })
-            }
-            fn edit_document<'a>(
-                &'a mut self,
-                _: &'a str,
-                _: usize,
-                _: usize,
-                _: &'a str,
-            ) -> HostFuture<'a, ()> {
-                Box::pin(async { Ok(()) })
-            }
-            fn data_get<'a>(&'a mut self, _: &'a str) -> HostFuture<'a, Value> {
-                Box::pin(async { Ok(Value::Null) })
-            }
-            fn data_set<'a>(&'a mut self, _: &'a str, _: &'a Value) -> HostFuture<'a, ()> {
-                Box::pin(async { Ok(()) })
-            }
-            fn fetch<'a>(&'a mut self, _: &'a HttpRequest) -> HostFuture<'a, HttpResponse> {
-                Box::pin(async { unreachable!() })
-            }
-            fn credential<'a>(&'a mut self, _: &'a str) -> HostFuture<'a, Option<String>> {
-                Box::pin(async { Ok(None) })
-            }
-            fn set_credential<'a>(
-                &'a mut self,
-                _: &'a str,
-                _: Option<&'a str>,
-            ) -> HostFuture<'a, ()> {
-                Box::pin(async { Ok(()) })
-            }
-            fn notify<'a>(&'a mut self, _: &'a str, _: &'a str) -> HostFuture<'a, ()> {
-                Box::pin(async { Ok(()) })
-            }
-            fn now(&mut self) -> Option<i64> {
-                Some(1)
-            }
-        }
+        use crate::host::FolderInfo;
+        use crate::testing::{StubHost, block_on};
 
         let mut host = StubHost {
-            folders: vec![
+            folders: Some(vec![
                 FolderInfo {
                     workspace: "ws".into(),
                     folder: "ws.f1".into(),
@@ -1471,7 +1371,7 @@ mod tests {
                     path: "Notes/Deep".into(),
                     title: "Deep".into(),
                 },
-            ],
+            ]),
             docs: vec![
                 DocumentInfo {
                     workspace: "ws".into(),
@@ -1503,6 +1403,7 @@ mod tests {
                 ("ws.d2".into(), "two".into()),
                 ("ws.d3".into(), "three".into()),
             ]),
+            ..StubHost::default()
         };
 
         // Previously synced `ws.d2`, now unchecked -> must NOT appear as deleted (`D`).
@@ -1523,7 +1424,8 @@ mod tests {
             ..Config::default()
         };
 
-        let inspection = block_on(inspect_workspace(&mut host, Some(&cfg), &state, "ws"));
+        let inspection =
+            block_on(try_inspect_workspace(&mut host, Some(&cfg), &state, "ws")).unwrap();
         assert_eq!(inspection.tracked_count, 0);
         let paths: Vec<(&str, &str)> = inspection
             .changes

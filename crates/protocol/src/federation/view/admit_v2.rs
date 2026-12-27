@@ -629,6 +629,11 @@ impl FederatedWorkspaceView {
         let state = self.resolve_state(&content.signer.authorization)?;
         let (_, sender_cert, perms) =
             self.verify_member_signer(&content.signer, &state, false, Some(content.resource))?;
+        // `verify_member_signer` computes `perms` via `effective_permissions_for`:
+        // an owner's Full device receives `Permissions::ALL` (including `Purge`),
+        // whereas an owner's Restricted device is intersected with its scope.
+        // Passing `is_owner = false` ensures a read-only Restricted device of an
+        // owner cannot bypass its scope to purge resources.
         if !crate::policy::can_purge_resource_decision(perms, false) {
             return Err(Rejection::Forbidden);
         }
