@@ -42,6 +42,7 @@ pub struct GuestKeyDeliveryContentV2 {
 
 pub type GuestKeyDeliveryV2 = Signed<GuestKeyDeliveryContentV2>;
 
+#[cfg(any(test, feature = "fuzzing", hax))]
 pub fn deliver_guest_keys_v2(
     context: GuestKeyContextV2,
     keys: &GuestKeysV2,

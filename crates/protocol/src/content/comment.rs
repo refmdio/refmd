@@ -1,16 +1,22 @@
 //! Comment events (key hierarchy, section 6.4; wire format, section 8.4).
 
+#[cfg(any(test, feature = "fuzzing", hax))]
 use zeroize::Zeroizing;
 
 use super::batch::check_sender;
 use super::header::ContentHeader;
 use crate::keys::{DerivedKey, derived_key};
+#[cfg(any(test, feature = "fuzzing", hax))]
 use crate::suite::signature;
+#[cfg(any(test, feature = "fuzzing", hax))]
+use crate::wire::encode;
 use crate::wire::label::{aead, signature as label};
-use crate::wire::ops::{decrypt, encrypt, signed, verify_signed};
+use crate::wire::ops::{decrypt, verify_signed};
+#[cfg(any(test, feature = "fuzzing", hax))]
+use crate::wire::ops::{encrypt, signed};
 use crate::wire::{
     AeadCiphertext, Decode, Encode, Error, Id, Reader, SignaturePublicKey, Signed, Timestamp,
-    Writer, decode, encode,
+    Writer, decode,
 };
 
 /// `CommentEventType`.
@@ -51,6 +57,7 @@ pub struct CommentBody {
 
 /// Encrypts a comment event with the comment key and signs it. `body` is
 /// required for `post` and `edit`, and absent otherwise.
+#[cfg(any(test, feature = "fuzzing", hax))]
 pub fn seal_comment_event(
     header: ContentHeader,
     kind: CommentEventType,

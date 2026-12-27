@@ -5,9 +5,12 @@ use zeroize::Zeroizing;
 use super::batch::check_sender;
 use super::header::ContentHeader;
 use crate::keys::{DerivedKey, derived_key};
+#[cfg(any(test, feature = "fuzzing", hax))]
 use crate::suite::signature;
 use crate::wire::label::{aead, hash as hash_label, signature as label};
-use crate::wire::ops::{decrypt, encrypt, hash, signed, verify_signed};
+use crate::wire::ops::{decrypt, hash, verify_signed};
+#[cfg(any(test, feature = "fuzzing", hax))]
+use crate::wire::ops::{encrypt, signed};
 use crate::wire::{
     AeadCiphertext, Decode, Encode, Error, Hash, Id, Reader, SignaturePublicKey, Signed, Writer,
 };
@@ -66,6 +69,7 @@ fn chunk_context(header: &ContentHeader, attachment: Id, index: u32, count: u32)
 /// attachment key, and signs the manifest. `generation` is the sender's
 /// generation for the attachment key and label; one encryption is counted per
 /// chunk.
+#[cfg(any(test, feature = "fuzzing", hax))]
 pub fn seal_attachment(
     header: ContentHeader,
     attachment: Id,

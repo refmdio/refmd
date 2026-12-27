@@ -131,6 +131,7 @@ pub fn open_scoped_keys(
 
 /// Seals the seed of an audit key pair to a member's account encryption key
 /// and signs the delivery.
+#[cfg(any(test, feature = "fuzzing", hax))]
 pub fn deliver_audit_key(
     context: AuditKeyContext,
     audit_seed: &[u8; kem::SEED_LEN],

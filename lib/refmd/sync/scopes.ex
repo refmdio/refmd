@@ -24,8 +24,6 @@ defmodule Refmd.Sync.Scopes do
     Supervisor.init(children, strategy: :one_for_all)
   end
 
-  @doc false
-  defdelegate via(kind, id), to: Events, as: :scope_via
   defdelegate topic(kind, id), to: Events, as: :scope_topic
   defdelegate submit(kind, id, submission, principal), to: ScopeServer
   defdelegate submit_federated(kind, id, submission, principal, origin_server), to: ScopeServer

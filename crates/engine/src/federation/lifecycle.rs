@@ -99,6 +99,7 @@ impl Engine {
     }
 
     /// Lists active federation warnings for `workspace`.
+    #[cfg(test)]
     pub fn eclipse_warnings(&self, workspace: Id) -> Result<Vec<FederationWarning>, Error> {
         let mut stmt = self.store().connection().prepare(
             "SELECT warning_kind, detail, recorded_at FROM federation_warnings

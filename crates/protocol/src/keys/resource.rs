@@ -4,11 +4,16 @@
 use std::collections::BTreeSet;
 
 use super::derived::{ResourceVersion, resource_key_check};
+#[cfg(any(test, feature = "fuzzing", hax))]
+use super::first_error;
 use super::merkle::RESOURCE_KEY_TREE;
-use super::{SymmetricKey, first_error, to_key};
+use super::{SymmetricKey, to_key};
+#[cfg(any(test, feature = "fuzzing", hax))]
 use crate::suite::signature;
 use crate::wire::label::{aead, signature as label};
-use crate::wire::ops::{decrypt, encrypt, signed, verify_signed};
+use crate::wire::ops::{decrypt, verify_signed};
+#[cfg(any(test, feature = "fuzzing", hax))]
+use crate::wire::ops::{encrypt, signed};
 use crate::wire::{
     AeadCiphertext, Decode, Encode, Error, Hash, Id, Reader, SignaturePublicKey, Signed, Signer,
     Writer,
@@ -56,6 +61,7 @@ pub struct ResourceKeyExcerpt {
 }
 
 /// One resource key version to include in a new batch.
+#[cfg(any(test, feature = "fuzzing", hax))]
 pub struct NewResourceKey<'a> {
     pub resource: Id,
     pub version: u64,
@@ -65,6 +71,7 @@ pub struct NewResourceKey<'a> {
 }
 
 /// The inputs of a new batch.
+#[cfg(any(test, feature = "fuzzing", hax))]
 pub struct NewResourceKeys<'a> {
     pub workspace: Id,
     /// The current epoch in the referenced authorization state.
@@ -80,6 +87,7 @@ pub struct NewResourceKeys<'a> {
     pub chain_generation: u32,
 }
 
+#[cfg(any(test, feature = "fuzzing", hax))]
 impl NewResourceKeys<'_> {
     /// Wraps every key under the workspace key, chains each previous version
     /// under its successor, and signs the batch.

@@ -7,7 +7,6 @@
 
 pub mod browser;
 pub mod capability;
-pub mod catalog;
 pub mod dispatch;
 #[cfg(any(test, feature = "fuzzing"))]
 pub mod fuzz;
@@ -21,7 +20,8 @@ pub mod wasi;
 pub mod worker;
 
 /// JSON Schema for RefMD plugin manifests (`manifest.json`).
-pub const MANIFEST_SCHEMA: &str = include_str!("../assets/manifest.schema.json");
+pub const MANIFEST_SCHEMA: &str =
+    include_str!("../../../priv/static/schemas/plugin-manifest-v1.json");
 
 /// A failure reported to a plugin or to the client.
 #[derive(Clone, Debug, PartialEq, Eq)]

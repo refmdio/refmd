@@ -15,7 +15,7 @@ defmodule RefmdWeb.PasskeyControllerTest do
   defp rp_hash, do: :crypto.hash(:sha256, URI.parse(RefmdWeb.Endpoint.url()).host)
 
   defp client_data(type, challenge) do
-    Jason.encode!(%{type: type, challenge: challenge, origin: RefmdWeb.Endpoint.url()})
+    JSON.encode!(%{type: type, challenge: challenge, origin: RefmdWeb.Endpoint.url()})
   end
 
   defp attestation(key, challenge) do

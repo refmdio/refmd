@@ -3,12 +3,18 @@
 
 use super::derived::{WorkspaceEpoch, workspace_key_check};
 use super::{SymmetricKey, to_key};
-use crate::suite::{kem, signature};
+use crate::suite::kem;
+#[cfg(any(test, feature = "fuzzing", hax))]
+use crate::suite::signature;
+#[cfg(any(test, feature = "fuzzing", hax))]
+use crate::wire::KemPublicKey;
 use crate::wire::label::{aead, hpke as hpke_label, signature as label};
-use crate::wire::ops::{decrypt, encrypt, open, seal, signed, verify_signed};
+use crate::wire::ops::{decrypt, open, verify_signed};
+#[cfg(any(test, feature = "fuzzing", hax))]
+use crate::wire::ops::{encrypt, seal, signed};
 use crate::wire::{
-    AeadCiphertext, Decode, Encode, Error, Hash, HpkeCiphertext, Id, KemPublicKey, Reader,
-    SignaturePublicKey, Signed, Signer, Writer,
+    AeadCiphertext, Decode, Encode, Error, Hash, HpkeCiphertext, Id, Reader, SignaturePublicKey,
+    Signed, Signer, Writer,
 };
 
 /// `WorkspaceKeyContext`.
@@ -33,6 +39,7 @@ pub type WorkspaceKeyDelivery = Signed<WorkspaceKeyDeliveryContent>;
 
 /// Seals a workspace key to the recipient account's current account
 /// encryption key and signs the delivery with the sender's device key.
+#[cfg(any(test, feature = "fuzzing", hax))]
 pub fn deliver_workspace_key(
     context: WorkspaceKeyContext,
     workspace_key: &[u8; 32],
@@ -91,6 +98,7 @@ pub fn open_workspace_key(
 
 /// `previous_key` of `ReplaceWorkspaceKey`: *Encrypt(new workspace key,
 /// `refmd.v1.key-chain`, `WorkspaceEpoch` of the new epoch, previous key)*.
+#[cfg(any(test, feature = "fuzzing", hax))]
 pub fn chain_workspace_key(
     new_key: &[u8; 32],
     new_epoch: &WorkspaceEpoch,

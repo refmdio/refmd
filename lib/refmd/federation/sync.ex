@@ -14,8 +14,6 @@ defmodule Refmd.Federation.Sync do
   defdelegate delete_workspace(workspace), to: Peers
   defdelegate delete_expired_records(now), to: Peers
 
-  @doc false
-  defdelegate handle_last_local_member_left(workspace), to: RemovalProofs
   defdelegate stored_removal_proof(workspace, account), to: RemovalProofs
 
   defdelegate handle_join(origin_server, workspace, params), to: Replication
@@ -23,7 +21,6 @@ defmodule Refmd.Federation.Sync do
   defdelegate receive_transaction(origin_server, txn_id, payload), to: Replication
   defdelegate export_state(workspace, opts \\ []), to: Replication
   defdelegate export_missing(workspace, known_heads, limit), to: Replication
-  defdelegate backfill_from_peer(workspace, peer_server), to: Replication
 
   defdelegate fetch_remote_chunk(workspace, attachment, index), to: Attachments
 end

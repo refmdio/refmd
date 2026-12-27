@@ -49,7 +49,7 @@ defmodule RefmdWeb.PageControllerTest do
 
     manifest = build_conn() |> get("/manifest.webmanifest")
     assert manifest.status == 200
-    assert %{"start_url" => "/", "display" => "standalone"} = Jason.decode!(manifest.resp_body)
+    assert %{"start_url" => "/", "display" => "standalone"} = JSON.decode!(manifest.resp_body)
 
     worker = build_conn() |> get("/sw.js")
     assert worker.status == 200

@@ -14,7 +14,10 @@ defmodule Refmd.Protocol do
   `sequence` is the current last sequence number for a conflict.
   """
 
-  use Rustler, otp_app: :refmd, crate: "refmd_nif"
+  use Rustler,
+    otp_app: :refmd,
+    crate: "refmd_nif",
+    features: if(Mix.env() == :prod, do: [], else: ["test-bench"])
 
   @typedoc "A 16-byte identifier."
   @type id :: <<_::128>>
@@ -357,9 +360,11 @@ defmodule Refmd.Protocol do
   def federated_workspace_view_replay_stored(_view, _objects),
     do: :erlang.nif_error(:nif_not_loaded)
 
-  @doc false
-  @spec mldsa87_sign_batch(binary(), binary(), [binary()]) ::
-          {:ok, [binary()]} | {:error, :invalid}
-  def mldsa87_sign_batch(_seed, _label, _messages),
-    do: :erlang.nif_error(:nif_not_loaded)
+  if Mix.env() != :prod do
+    @doc false
+    @spec mldsa87_sign_batch(binary(), binary(), [binary()]) ::
+            {:ok, [binary()]} | {:error, :invalid}
+    def mldsa87_sign_batch(_seed, _label, _messages),
+      do: :erlang.nif_error(:nif_not_loaded)
+  end
 end

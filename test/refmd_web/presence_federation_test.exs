@@ -168,7 +168,7 @@ defmodule RefmdWeb.PresenceFederationTest do
       payload_bytes = <<1, 2, 3, 4, 5, 6, 7, 8>>
 
       body =
-        Jason.encode!(%{
+        JSON.encode!(%{
           workspace: ctx.ws_b64,
           resource: ctx.res_b64,
           message: Base.encode64(payload_bytes)
@@ -224,7 +224,7 @@ defmodule RefmdWeb.PresenceFederationTest do
                k == "authorization" and String.starts_with?(v, "Refmd-S2S origin=\"alpha.test\"")
              end)
 
-      decoded = Jason.decode!(body)
+      decoded = JSON.decode!(body)
       assert decoded["workspace"] == ctx.ws_b64
       assert decoded["resource"] == ctx.res_b64
       assert Base.decode64!(decoded["message"]) == local_msg
@@ -253,7 +253,7 @@ defmodule RefmdWeb.PresenceFederationTest do
         )
 
       body =
-        Jason.encode!(%{
+        JSON.encode!(%{
           workspace: ctx.ws_b64,
           resource: ctx.res_b64,
           message: Base.encode64(<<42, 43>>)
@@ -271,7 +271,7 @@ defmodule RefmdWeb.PresenceFederationTest do
       oversized = :binary.copy(<<0xAA>>, 16 * 1024 + 1)
 
       body_too_large =
-        Jason.encode!(%{
+        JSON.encode!(%{
           workspace: ctx.ws_b64,
           resource: ctx.res_b64,
           message: Base.encode64(oversized)
@@ -281,7 +281,7 @@ defmodule RefmdWeb.PresenceFederationTest do
       assert json_response(conn1, 413) == %{"error" => "too_large"}
 
       body_empty =
-        Jason.encode!(%{
+        JSON.encode!(%{
           workspace: ctx.ws_b64,
           resource: ctx.res_b64,
           message: ""
@@ -296,7 +296,7 @@ defmodule RefmdWeb.PresenceFederationTest do
       ctx = setup_federated_workspace(peer.server)
 
       body =
-        Jason.encode!(%{
+        JSON.encode!(%{
           workspace: ctx.ws_b64,
           resource: ctx.res_b64,
           message: Base.encode64(<<1, 2, 3>>)
@@ -348,7 +348,7 @@ defmodule RefmdWeb.PresenceFederationTest do
         fake_res = Base.url_encode64(:crypto.strong_rand_bytes(16), padding: false)
 
         body =
-          Jason.encode!(%{
+          JSON.encode!(%{
             workspace: fake_ws,
             resource: fake_res,
             message: Base.encode64(<<1, 2>>)
@@ -363,7 +363,7 @@ defmodule RefmdWeb.PresenceFederationTest do
 
       # Presence enforces tight ±60s clock skew (90s old request is rejected with 401).
       stale_body =
-        Jason.encode!(%{
+        JSON.encode!(%{
           workspace: Base.url_encode64(:crypto.strong_rand_bytes(16), padding: false),
           resource: Base.url_encode64(:crypto.strong_rand_bytes(16), padding: false),
           message: Base.encode64(<<1, 2>>)

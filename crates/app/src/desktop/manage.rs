@@ -261,10 +261,13 @@ impl Manage for Backend {
             return answer(Err(error));
         }
         let (workspace, role) = (Id::from(workspace), Id::from(role));
-        let inviter = self.inviter();
+        let Some(inviter) = self.inviter() else {
+            return crate::shared::backend::unsupported();
+        };
         let engine = self.shared_engine();
         match inviter {
             // A directory of known accounts answers at once.
+            #[cfg(any(test, feature = "perf-harness"))]
             super::backend::Inviter::Directory(_) => {
                 let found = inviter.invite(&email, workspace, role);
                 // Without a server, the invitation is held here, as the
@@ -326,7 +329,11 @@ impl Manage for Backend {
                 })
                 .collect()
         };
-        match self.inviter() {
+        let Some(inviter) = self.inviter() else {
+            return crate::shared::backend::unsupported();
+        };
+        match inviter {
+            #[cfg(any(test, feature = "perf-harness"))]
             super::backend::Inviter::Directory(_) => {
                 let held = self.held_invitations().borrow().clone();
                 let pending = self.engine().pending_invitations(workspace, &held, now());

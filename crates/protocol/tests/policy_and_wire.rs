@@ -19,10 +19,9 @@ use refmd_protocol::federation::{
     is_valid_handle_localpart, is_valid_server_name,
 };
 use refmd_protocol::policy::{
-    SENDER_COUNTER_LIMIT, V2WriteMode, V2WriteModeInput, can_use_workspace_key_v2,
-    evaluate_v2_write_mode, is_valid_handle_localpart_syntax, is_valid_server_host_bytes,
-    is_valid_server_port_bytes, pack_recovery_five_bits, reserve_counter_batch,
-    unpack_recovery_280,
+    SENDER_COUNTER_LIMIT, can_use_workspace_key_v2, is_valid_handle_localpart_syntax,
+    is_valid_server_host_bytes, is_valid_server_port_bytes, pack_recovery_five_bits,
+    reserve_counter_batch, unpack_recovery_280,
 };
 use refmd_protocol::suite::{ContentSuite, KemSuite, SignatureSuite, kem, signature};
 use refmd_protocol::sync::{AnyObject, Submission};
@@ -778,18 +777,6 @@ fn authorization_decision_table_role_device_epoch(
             auth_log.apply(&update, &logs).is_ok(),
             expect_manage_workspace_allowed
         );
-        assert_eq!(
-            evaluate_v2_write_mode(V2WriteModeInput {
-                has_active_v2_key: false,
-                is_v2: false,
-                server_dag_v2: false,
-                is_full_device: true,
-                deleted: false,
-                has_write_permission: true,
-                has_pending_v1_auth: false,
-            }),
-            V2WriteMode::StayLegacyV1
-        );
         return;
     }
 
@@ -924,18 +911,7 @@ fn authorization_decision_table_role_device_epoch(
     if matches!(epoch_mode, EpochMode::KeyRotated) {
         assert!(can_use_workspace_key_v2(false, false));
         assert!(!can_use_workspace_key_v2(true, false));
-        assert_eq!(
-            evaluate_v2_write_mode(V2WriteModeInput {
-                has_active_v2_key: false,
-                is_v2: true,
-                server_dag_v2: true,
-                is_full_device: true,
-                deleted: false,
-                has_write_permission: true,
-                has_pending_v1_auth: false,
-            }),
-            V2WriteMode::FailClosedNoV2Key
-        );
+        assert!(!can_use_workspace_key_v2(false, true));
     }
 
     let (actor_account, actor_dev, actor_seq) = match role {

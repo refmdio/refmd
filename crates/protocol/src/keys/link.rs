@@ -6,14 +6,20 @@ use base64ct::{Base64UrlUnpadded, Encoding};
 use zeroize::Zeroizing;
 
 use super::derived::{ResourceVersion, resource_key_check};
-use super::{SymmetricKey, first_error, to_key};
+#[cfg(any(test, feature = "fuzzing", hax))]
+use super::first_error;
+use super::{SymmetricKey, to_key};
 use crate::authorization::ShareLevel;
 use crate::suite::{kem, signature};
+#[cfg(any(test, feature = "fuzzing", hax))]
+use crate::wire::encode;
 use crate::wire::label::{aead, hash as hash_label, hpke as hpke_label, signature as label};
-use crate::wire::ops::{decrypt, encrypt, hash, open, seal, signed, verify_signed};
+use crate::wire::ops::{decrypt, hash, open, signed, verify_signed};
+#[cfg(any(test, feature = "fuzzing", hax))]
+use crate::wire::ops::{encrypt, seal};
 use crate::wire::{
     AeadCiphertext, Decode, Encode, Error, Hash, HpkeCiphertext, Id, KemPublicKey, Reader,
-    SignaturePublicKey, Signed, Signer, Timestamp, Writer, decode, encode,
+    SignaturePublicKey, Signed, Signer, Timestamp, Writer, decode,
 };
 
 /// `LinkKeyItem`: a resource key version wrapped under a link wrapping key.
@@ -114,6 +120,7 @@ pub fn guest_certificate_hash(certificate: &GuestCertificate) -> Hash {
 }
 
 /// A resource key version to wrap for a link.
+#[cfg(any(test, feature = "fuzzing", hax))]
 pub struct LinkKeyInput<'a> {
     pub resource: Id,
     pub version: u64,
@@ -125,6 +132,7 @@ pub struct LinkKeyInput<'a> {
 /// room for one encryption per key.
 // In the protocol models an error ends the trace, so the error recorded in the
 // loop is never observed there.
+#[cfg(any(test, feature = "fuzzing", hax))]
 #[cfg_attr(hax, hax_lib::pv_unchecked_results)]
 pub fn wrap_link_keys(
     workspace: Id,
@@ -165,6 +173,7 @@ pub fn wrap_link_keys(
 }
 
 /// Wraps one resource key under a link wrapping key.
+#[cfg(any(test, feature = "fuzzing", hax))]
 fn link_key_item(
     workspace: Id,
     key: &LinkKeyInput<'_>,
@@ -280,6 +289,7 @@ pub fn verify_guest_certificate(
 }
 
 /// Builds and signs a guest profile with an encrypted display name.
+#[cfg(any(test, feature = "fuzzing", hax))]
 pub fn guest_profile(
     certificate: &GuestCertificate,
     version: &ResourceVersion,
@@ -339,6 +349,7 @@ pub fn open_guest_profile(
 }
 
 /// Seals resource keys to a guest's encryption key and signs the delivery.
+#[cfg(any(test, feature = "fuzzing", hax))]
 pub fn deliver_guest_keys(
     context: GuestKeyContext,
     keys: &GuestKeys,

@@ -74,7 +74,7 @@ defmodule Refmd.ScenarioFixtures do
   defp load_cached(key, path) do
     case :persistent_term.get(key, :miss) do
       :miss ->
-        data = path |> File.read!() |> Jason.decode!()
+        data = path |> File.read!() |> JSON.decode!()
         :persistent_term.put(key, data)
         data
 

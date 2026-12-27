@@ -288,13 +288,6 @@ impl Engine {
         index_pending_count_in(self.store().connection())
     }
 
-    /// Indexes at most `limit` of the documents changed since they were last
-    /// indexed, for clients that index a few at a time while idle so that
-    /// searches stay fast. Returns how many it indexed.
-    pub fn index_some_documents(&self, limit: usize) -> Result<usize, Error> {
-        crate::document::index_pending(self.store().connection(), Some(limit))
-    }
-
     /// The stored records of an account's log, in order.
     pub fn account_records(
         &self,

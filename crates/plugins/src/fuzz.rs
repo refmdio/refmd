@@ -5,9 +5,6 @@ use quick_xml::events::Event;
 
 use crate::browser::{limit_memory, redirected_away};
 use crate::capability::Capability;
-use crate::catalog::{
-    is_newer_version, parse_catalog, verify_p384_signature, verify_plugin_package, verify_sha384,
-};
 use crate::manifest::Manifest;
 use crate::pack::inspect_module;
 use crate::sanitize::{decode_data_url, raster_size, sanitize_svg, svg_dimensions};
@@ -173,12 +170,9 @@ pub fn fuzz_wasm_module(bytes: &[u8]) {
     let _ = limit_memory(bytes);
 }
 
-/// Fuzzes plugin manifest JSON and signed catalog JSON parsers.
-pub fn fuzz_manifest_and_catalog(bytes: &[u8]) {
+/// Fuzzes plugin manifest JSON parsing and validation.
+pub fn fuzz_manifest(bytes: &[u8]) {
     let _ = Manifest::from_json(bytes);
-    if let Ok(json) = std::str::from_utf8(bytes) {
-        let _ = parse_catalog(json);
-    }
 }
 
 /// Fuzzes browser redirect checks and plugin capability URL/origin parsers.
@@ -187,20 +181,4 @@ pub fn fuzz_browser_and_capability(text: &str) {
     let _ = redirected_away(req, final_url);
     let _ = Capability::network_for(req);
     let _ = Capability::user_origin(req);
-}
-
-/// Fuzzes catalog SHA-384, P-384 signature, semver comparison, and package verification.
-pub fn fuzz_catalog_crypto(text: &str) {
-    let parts: Vec<&str> = text.splitn(3, '\0').collect();
-    let a = parts.first().copied().unwrap_or_default();
-    let b = parts.get(1).copied().unwrap_or_default();
-    let c = parts.get(2).copied().unwrap_or_default();
-    let _ = verify_sha384(a.as_bytes(), b);
-    let _ = verify_p384_signature(a.as_bytes(), b, c);
-    let _ = is_newer_version(a, b);
-    if let Ok(cat) = parse_catalog(a)
-        && let Some(entry) = cat.plugins.first()
-    {
-        let _ = verify_plugin_package(b.as_bytes(), entry, (!c.is_empty()).then_some(c));
-    }
 }

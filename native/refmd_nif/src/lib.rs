@@ -8,6 +8,7 @@
 //! an exception and never terminates the virtual machine.
 
 mod account;
+#[cfg(feature = "test-bench")]
 mod bench;
 mod codec;
 mod federation;

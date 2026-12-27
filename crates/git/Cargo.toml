@@ -106,7 +106,6 @@ required-features = ["ssh"]
 proptest.workspace = true
 refmd-git = { path = ".", default-features = false, features = ["fuzzing"] }
 refmd-perf-support = { path = "../../test/perf/support" }
-rstest.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 rustls = { workspace = true, features = ["std"] }

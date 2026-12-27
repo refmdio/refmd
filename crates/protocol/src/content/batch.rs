@@ -4,9 +4,12 @@ use zeroize::Zeroizing;
 
 use super::header::ContentHeader;
 use crate::keys::{DerivedKey, derived_key};
+#[cfg(any(test, feature = "fuzzing", hax))]
 use crate::suite::signature;
 use crate::wire::label::{aead, signature as label};
-use crate::wire::ops::{decrypt, encrypt, signed, verify_signed};
+use crate::wire::ops::{decrypt, verify_signed};
+#[cfg(any(test, feature = "fuzzing", hax))]
+use crate::wire::ops::{encrypt, signed};
 use crate::wire::{
     AeadCiphertext, Decode, Encode, Error, Hash, Reader, SignaturePublicKey, Signed, Writer,
 };
@@ -41,6 +44,7 @@ pub struct SnapshotContent {
 pub type Snapshot = Signed<SnapshotContent>;
 
 /// Encrypts a collaborative update with the content key and signs the batch.
+#[cfg(any(test, feature = "fuzzing", hax))]
 pub fn seal_update_batch(
     header: ContentHeader,
     resource_key: &[u8; 32],
@@ -91,6 +95,7 @@ pub fn open_update_batch(
 }
 
 /// Encrypts the document state with the content key and signs the snapshot.
+#[cfg(any(test, feature = "fuzzing", hax))]
 pub fn seal_snapshot(
     header: ContentHeader,
     mut covers: Vec<Coverage>,

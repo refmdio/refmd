@@ -81,20 +81,7 @@ mod wasm {
     }
 
     impl WasiState {
-        fn new(
-            vfs: Vfs,
-            sab: SharedArrayBuffer,
-            scope: DedicatedWorkerGlobalScope,
-            init_lua: Option<String>,
-        ) -> Self {
-            let mut vfs = vfs;
-            let mut has_init = false;
-            if let Some(code) = init_lua
-                && !code.trim().is_empty()
-            {
-                vfs.write_file("home/.config/nvim/init.lua", code.into_bytes());
-                has_init = true;
-            }
+        fn new(vfs: Vfs, sab: SharedArrayBuffer, scope: DedicatedWorkerGlobalScope) -> Self {
             let ring_ctrl = Int32Array::new(&sab);
             let total_len = sab.byte_length() as usize;
             let ring_cap = total_len.saturating_sub(RING_HEADER);
@@ -110,7 +97,7 @@ mod wasm {
                     path: String::new(),
                 },
             );
-            let args = build_wasi_args(has_init);
+            let args = build_wasi_args();
             let env = build_wasi_env();
 
             Self {
@@ -219,12 +206,9 @@ mod wasm {
                     post_error(&scope_for_msg, "SharedArrayBuffer is not available");
                     return;
                 };
-                let init_lua = Reflect::get(&data, &"initLua".into())
-                    .ok()
-                    .and_then(|v| v.as_string());
                 let scope_async = scope_for_msg.clone();
                 spawn_local(async move {
-                    if let Err(err) = boot(scope_async.clone(), sab, init_lua).await {
+                    if let Err(err) = boot(scope_async.clone(), sab).await {
                         post_error(&scope_async, &err);
                     }
                 });
@@ -311,11 +295,7 @@ mod wasm {
         Ok(Uint8Array::new(&buf).to_vec())
     }
 
-    async fn boot(
-        scope: DedicatedWorkerGlobalScope,
-        sab: SharedArrayBuffer,
-        init_lua: Option<String>,
-    ) -> Result<(), String> {
+    async fn boot(scope: DedicatedWorkerGlobalScope, sab: SharedArrayBuffer) -> Result<(), String> {
         let cache_name = resolve_cache_name(&scope).await;
         let wasm_bytes = fetch_cached(&scope, &cache_name, WASM_URL).await?;
         let runtime_bytes = fetch_cached(&scope, &cache_name, RUNTIME_URL).await?;
@@ -324,12 +304,7 @@ mod wasm {
         vfs.unpack_tar_gz(&runtime_bytes)?;
         drop(runtime_bytes);
 
-        let state = Rc::new(RefCell::new(WasiState::new(
-            vfs,
-            sab,
-            scope.clone(),
-            init_lua,
-        )));
+        let state = Rc::new(RefCell::new(WasiState::new(vfs, sab, scope.clone())));
         let imports = build_imports(state.clone());
 
         let instantiated = JsFuture::from(WebAssembly::instantiate_buffer(&wasm_bytes, &imports))

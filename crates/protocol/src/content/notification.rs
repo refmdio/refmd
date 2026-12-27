@@ -1,11 +1,17 @@
 //! Notifications (key hierarchy, section 6.7; wire format, section 8.7).
 
-use crate::suite::{kem, signature};
+use crate::suite::kem;
+#[cfg(any(test, feature = "fuzzing", hax))]
+use crate::suite::signature;
+#[cfg(any(test, feature = "fuzzing", hax))]
+use crate::wire::KemPublicKey;
 use crate::wire::label::{hpke as hpke_label, signature as label};
-use crate::wire::ops::{open, seal, signed, verify_signed};
+use crate::wire::ops::{open, verify_signed};
+#[cfg(any(test, feature = "fuzzing", hax))]
+use crate::wire::ops::{seal, signed};
 use crate::wire::{
-    Decode, Encode, Error, HpkeCiphertext, Id, KemPublicKey, Reader, SignaturePublicKey, Signed,
-    Signer, Writer, decode, encode,
+    Decode, Encode, Error, HpkeCiphertext, Id, Reader, SignaturePublicKey, Signed, Signer, Writer,
+    decode, encode,
 };
 
 /// `NotificationType`.
@@ -51,6 +57,7 @@ pub type Notification = Signed<NotificationContent>;
 
 /// Seals a notification to the recipient's account encryption key and signs
 /// it.
+#[cfg(any(test, feature = "fuzzing", hax))]
 pub fn seal_notification(
     context: NotificationContext,
     body: &NotificationBody,

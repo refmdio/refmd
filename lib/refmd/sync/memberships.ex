@@ -17,7 +17,6 @@ defmodule Refmd.Sync.Memberships do
   defdelegate owners_from_members(members), to: Events
   defdelegate account_log_topic(account_id), to: Events
   defdelegate topic(account), to: Events, as: :memberships_topic
-  defdelegate changed(accounts), to: Events, as: :memberships_changed
 
   @doc "The workspaces whose latest state has `account` as a member."
   @spec list(binary()) :: [binary()]

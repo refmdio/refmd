@@ -2459,11 +2459,9 @@ name = "refmd-plugins"
 version = "0.0.0"
 dependencies = [
  "base64ct",
- "p384",
  "quick-xml",
  "serde",
  "serde_json",
- "sha2",
  "wasmparser",
 ]
 

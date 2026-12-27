@@ -108,37 +108,69 @@ pub trait Backend: 'static {
     fn take_events(&self) -> Option<LocalBoxStream<'static, BackendEvent>>;
 
     /// A setting of this device for the account, such as the layout of the
-    /// window. Kept in memory until a client stores it.
+    /// window. Kept in memory for minimal test stubs that do not store them.
     fn setting(&self, name: &str) -> Reply<Option<String>> {
-        let key = (self.label().to_string(), name.to_owned());
-        let value = MEMORY.with(|memory| memory.borrow().get(&key).cloned());
-        Box::pin(futures::future::ready(Ok(value)))
+        #[cfg(test)]
+        {
+            let key = (self.label().to_string(), name.to_owned());
+            let value = MEMORY.with(|memory| memory.borrow().get(&key).cloned());
+            Box::pin(futures::future::ready(Ok(value)))
+        }
+        #[cfg(not(test))]
+        {
+            let _ = name;
+            Box::pin(futures::future::ready(Ok(None)))
+        }
     }
 
     fn set_setting(&self, name: &str, value: String) -> Reply<()> {
-        let key = (self.label().to_string(), name.to_owned());
-        MEMORY.with(|memory| memory.borrow_mut().insert(key, value));
-        Box::pin(futures::future::ready(Ok(())))
+        #[cfg(test)]
+        {
+            let key = (self.label().to_string(), name.to_owned());
+            MEMORY.with(|memory| memory.borrow_mut().insert(key, value));
+            Box::pin(futures::future::ready(Ok(())))
+        }
+        #[cfg(not(test))]
+        {
+            let _ = (name, value);
+            unsupported()
+        }
     }
 
     /// The workspace's E2EE-synced shared plugin configuration JSON, if stored.
     fn workspace_plugins(&self, workspace: ItemId) -> Reply<Option<String>> {
-        let key = (
-            self.label().to_string(),
-            format!("workspace_plugins.{}", workspace.encode()),
-        );
-        let value = MEMORY.with(|memory| memory.borrow().get(&key).cloned());
-        Box::pin(futures::future::ready(Ok(value)))
+        #[cfg(test)]
+        {
+            let key = (
+                self.label().to_string(),
+                format!("workspace_plugins.{}", workspace.encode()),
+            );
+            let value = MEMORY.with(|memory| memory.borrow().get(&key).cloned());
+            Box::pin(futures::future::ready(Ok(value)))
+        }
+        #[cfg(not(test))]
+        {
+            let _ = workspace;
+            Box::pin(futures::future::ready(Ok(None)))
+        }
     }
 
     /// Saves the workspace's E2EE-synced shared plugin configuration JSON.
     fn set_workspace_plugins(&self, workspace: ItemId, value: String) -> Reply<()> {
-        let key = (
-            self.label().to_string(),
-            format!("workspace_plugins.{}", workspace.encode()),
-        );
-        MEMORY.with(|memory| memory.borrow_mut().insert(key, value));
-        Box::pin(futures::future::ready(Ok(())))
+        #[cfg(test)]
+        {
+            let key = (
+                self.label().to_string(),
+                format!("workspace_plugins.{}", workspace.encode()),
+            );
+            MEMORY.with(|memory| memory.borrow_mut().insert(key, value));
+            Box::pin(futures::future::ready(Ok(())))
+        }
+        #[cfg(not(test))]
+        {
+            let _ = (workspace, value);
+            unsupported()
+        }
     }
 
     /// This device opened a document; others' carets in it are reported.
@@ -196,8 +228,9 @@ pub trait Backend: 'static {
     fn changed_locally(&self) {}
 }
 
+#[cfg(test)]
 thread_local! {
-    /// Device settings of clients that do not store them yet.
+    /// Device settings of minimal test stubs that do not store them.
     static MEMORY: std::cell::RefCell<std::collections::BTreeMap<(String, String), String>> =
         std::cell::RefCell::default();
 }

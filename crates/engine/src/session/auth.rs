@@ -250,6 +250,7 @@ impl Tokens {
 
     /// Tokens that hold only a refresh token with a fresh ephemeral DPoP key,
     /// used in tests without a persisted store.
+    #[cfg(test)]
     pub fn from_refresh_token(refresh: &str) -> Self {
         Self::from_stored(
             refresh,

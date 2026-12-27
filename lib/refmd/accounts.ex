@@ -11,7 +11,7 @@ defmodule Refmd.Accounts do
   import Ecto.Changeset
   import Ecto.Query
 
-  alias Refmd.Accounts.{Invitation, User}
+  alias Refmd.Accounts.{Invitations, User}
   alias Refmd.Repo
 
   @min_password_length 12
@@ -227,12 +227,7 @@ defmodule Refmd.Accounts do
     |> Repo.exists?()
   end
 
-  defp pending_invitation?(email) do
-    from(i in Invitation,
-      where: fragment("? = ?::citext", i.email, ^email) and is_nil(i.accepted_account)
-    )
-    |> Repo.exists?()
-  end
+  defp pending_invitation?(email), do: Invitations.pending?(email)
 
   defp validate_registration(changeset, email, opts) do
     if is_binary(email) and not registration_allowed?(email, opts) do

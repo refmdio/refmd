@@ -652,6 +652,7 @@ impl WorkspaceState {
 
     /// Whether the audit key is pending replacement; clients write no audit
     /// entries meanwhile (authorization, section 8).
+    #[cfg(any(test, feature = "fuzzing", hax))]
     pub fn audit_key_pending(&self) -> bool {
         self.audit_pending
     }

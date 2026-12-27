@@ -168,80 +168,6 @@ pub fn evaluate_restricted_enrollment(
 }
 
 // ---------------------------------------------------------------------------
-// One-way v1 -> v2 workspace upgrade eligibility & downgrade prevention
-// ---------------------------------------------------------------------------
-
-/// Inputs to the automatic v1 -> v2 workspace upgrade eligibility check.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct AutoUpgradeInput {
-    pub server_dag_v2: bool,
-    pub is_full_device: bool,
-    pub has_outbox: bool,
-    pub is_forked: bool,
-    pub is_v2: bool,
-    pub deleted: bool,
-    pub needs_key_replacement: bool,
-}
-
-/// Whether a legacy v1 workspace is eligible for automatic upgrade to v2 DAG
-/// mode on sync catch-up.
-pub fn can_auto_upgrade_workspace(input: AutoUpgradeInput) -> bool {
-    input.server_dag_v2
-        && input.is_full_device
-        && !input.has_outbox
-        && !input.is_forked
-        && !input.is_v2
-        && !input.deleted
-        && !input.needs_key_replacement
-}
-
-/// Inputs to the write-path v1 / v2 mode decision.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct V2WriteModeInput {
-    pub has_active_v2_key: bool,
-    pub is_v2: bool,
-    pub server_dag_v2: bool,
-    pub is_full_device: bool,
-    pub deleted: bool,
-    pub has_write_permission: bool,
-    pub has_pending_v1_auth: bool,
-}
-
-/// Decision for how a client write proceeds on a workspace.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum V2WriteMode {
-    /// Use the active v2 workspace key.
-    UseActiveV2Key,
-    /// Workspace is in v2 mode but no usable v2 key is held: fail closed and
-    /// never fall back to legacy v1 writes.
-    FailClosedNoV2Key,
-    /// Workspace is deleted and cannot be upgraded.
-    RefuseDeleted,
-    /// Legacy v1 workspace is eligible for one-way upgrade to v2.
-    EligibleToUpgrade,
-    /// Workspace remains in legacy v1 mode for this write.
-    StayLegacyV1,
-}
-
-/// Evaluates the write mode for a workspace, enforcing the one-way v1 -> v2
-/// ratchet so a v2 workspace can never downgrade to legacy v1 writes.
-pub fn evaluate_v2_write_mode(input: V2WriteModeInput) -> V2WriteMode {
-    if input.has_active_v2_key {
-        V2WriteMode::UseActiveV2Key
-    } else if input.is_v2 {
-        V2WriteMode::FailClosedNoV2Key
-    } else if !input.server_dag_v2 || !input.is_full_device {
-        V2WriteMode::StayLegacyV1
-    } else if input.deleted {
-        V2WriteMode::RefuseDeleted
-    } else if input.has_write_permission && !input.has_pending_v1_auth {
-        V2WriteMode::EligibleToUpgrade
-    } else {
-        V2WriteMode::StayLegacyV1
-    }
-}
-
-// ---------------------------------------------------------------------------
 // Key quarantine & transitive chain verification
 // ---------------------------------------------------------------------------
 
@@ -991,31 +917,6 @@ mod tests {
             classify_auth_entry_fork(u64::MAX, u64::MAX, false),
             AuthEntryFork::SecondEntry
         );
-    }
-
-    #[test]
-    fn v2_write_mode_never_downgrades_v2_workspace() {
-        let active = evaluate_v2_write_mode(V2WriteModeInput {
-            has_active_v2_key: true,
-            is_v2: true,
-            server_dag_v2: false,
-            is_full_device: false,
-            deleted: false,
-            has_write_permission: false,
-            has_pending_v1_auth: true,
-        });
-        assert_eq!(active, V2WriteMode::UseActiveV2Key);
-
-        let missing = evaluate_v2_write_mode(V2WriteModeInput {
-            has_active_v2_key: false,
-            is_v2: true,
-            server_dag_v2: true,
-            is_full_device: true,
-            deleted: false,
-            has_write_permission: true,
-            has_pending_v1_auth: false,
-        });
-        assert_eq!(missing, V2WriteMode::FailClosedNoV2Key);
     }
 
     #[test]

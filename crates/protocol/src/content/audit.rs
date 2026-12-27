@@ -1,12 +1,18 @@
 //! Audit entries (key hierarchy, section 6.6; wire format, section 8.6).
 
-use crate::suite::{kem, signature};
+use crate::suite::kem;
+#[cfg(any(test, feature = "fuzzing", hax))]
+use crate::suite::signature;
 use crate::wire::label::{hpke as hpke_label, signature as label};
-use crate::wire::ops::{open, seal, signed, verify_signed};
+use crate::wire::ops::{open, verify_signed};
+#[cfg(any(test, feature = "fuzzing", hax))]
+use crate::wire::ops::{seal, signed};
 use crate::wire::{
-    Decode, Encode, Error, HpkeCiphertext, Id, KemPublicKey, Reader, SignaturePublicKey, Signed,
-    Signer, Timestamp, Writer, decode, encode,
+    Decode, Encode, Error, HpkeCiphertext, Id, Reader, SignaturePublicKey, Signed, Signer,
+    Timestamp, Writer, decode,
 };
+#[cfg(any(test, feature = "fuzzing", hax))]
+use crate::wire::{KemPublicKey, encode};
 
 /// `AuditOperation`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,6 +84,7 @@ pub struct AuditEntryContent {
 pub type AuditEntry = Signed<AuditEntryContent>;
 
 /// Seals an audit record to the current audit encapsulation key and signs it.
+#[cfg(any(test, feature = "fuzzing", hax))]
 pub fn seal_audit_entry(
     context: AuditContext,
     record: &AuditRecord,

@@ -56,20 +56,24 @@ pub fn plan_ring_read(cap: usize, head: usize, tail: usize, max_len: usize) -> O
 }
 
 /// Builds NUL-terminated WASI `argv` entries for headless embedded Neovim.
-pub fn build_wasi_args(has_init: bool) -> Vec<Vec<u8>> {
-    let mut raw = vec!["nvim", "--headless", "--embed", "-i", "NONE", "-n"];
-    if has_init {
-        raw.extend(["-u", "/nvim/home/.config/nvim/init.lua"]);
-    } else {
-        raw.extend(["-u", "NORC"]);
-    }
-    raw.into_iter()
-        .map(|s| {
-            let mut b = s.as_bytes().to_vec();
-            b.push(0);
-            b
-        })
-        .collect()
+pub fn build_wasi_args() -> Vec<Vec<u8>> {
+    [
+        "nvim",
+        "--headless",
+        "--embed",
+        "-i",
+        "NONE",
+        "-n",
+        "-u",
+        "NORC",
+    ]
+    .into_iter()
+    .map(|s| {
+        let mut b = s.as_bytes().to_vec();
+        b.push(0);
+        b
+    })
+    .collect()
 }
 
 /// Builds NUL-terminated WASI `environ` entries rooted at `/nvim`.
@@ -127,16 +131,9 @@ mod tests {
 
     #[test]
     fn wasi_args_and_env_are_nul_terminated() {
-        let no_init = build_wasi_args(false);
-        assert!(no_init.iter().all(|a| a.ends_with(&[0])));
-        assert!(no_init.iter().any(|a| a == b"NORC\0"));
-
-        let with_init = build_wasi_args(true);
-        assert!(
-            with_init
-                .iter()
-                .any(|a| a == b"/nvim/home/.config/nvim/init.lua\0")
-        );
+        let args = build_wasi_args();
+        assert!(args.iter().all(|a| a.ends_with(&[0])));
+        assert!(args.iter().any(|a| a == b"NORC\0"));
 
         let env = build_wasi_env();
         assert!(env.iter().all(|e| e.ends_with(&[0])));

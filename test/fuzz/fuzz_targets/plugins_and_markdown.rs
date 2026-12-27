@@ -23,7 +23,7 @@ fuzz_target!(|data: &[u8]| {
                 refmd_plugins::fuzz::fuzz_browser_and_capability(text);
             }
         }
-        3 => refmd_plugins::fuzz::fuzz_manifest_and_catalog(payload),
+        3 => refmd_plugins::fuzz::fuzz_manifest(payload),
         4 => {
             if let Ok(text) = std::str::from_utf8(payload) {
                 refmd_markdown::fuzz::fuzz_front_matter(text);
@@ -57,7 +57,7 @@ fuzz_target!(|data: &[u8]| {
         }
         _ => {
             if let Ok(text) = std::str::from_utf8(payload) {
-                refmd_plugins::fuzz::fuzz_catalog_crypto(text);
+                refmd_plugins::fuzz::fuzz_browser_and_capability(text);
             }
         }
     }

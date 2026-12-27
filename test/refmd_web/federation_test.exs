@@ -269,7 +269,7 @@ defmodule RefmdWeb.FederationTest do
       assert json_response(conn1, 403) == %{"error" => "forbidden"}
 
       txn_path = "/_refmd/federation/v1/transactions/txn-unauth-1"
-      txn_body = Jason.encode!(%{workspace: ws_b64, objects: [], account_records: []})
+      txn_body = JSON.encode!(%{workspace: ws_b64, objects: [], account_records: []})
 
       conn2 =
         build_conn()
@@ -553,7 +553,7 @@ defmodule RefmdWeb.FederationTest do
                k == "authorization" and String.starts_with?(v, "Refmd-S2S origin=\"alpha.test\"")
              end)
 
-      assert {:ok, %{"objects" => [%{"type" => 32}]}} = Jason.decode(body)
+      assert {:ok, %{"objects" => [%{"type" => 32}]}} = JSON.decode(body)
       assert Repo.all(from(o in "federation_outbox", select: o.id)) == []
     end
 

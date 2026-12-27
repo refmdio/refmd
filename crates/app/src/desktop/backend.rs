@@ -2,6 +2,7 @@
 //! engine synchronized with a server held in memory.
 
 use std::cell::RefCell;
+#[cfg(any(test, feature = "perf-harness"))]
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -16,11 +17,13 @@ use refmd_engine::{Engine, Error, Id};
 #[derive(Clone)]
 pub enum Inviter {
     Api(Api),
+    #[cfg(any(test, feature = "perf-harness"))]
     Directory(BTreeMap<String, Id>),
 }
 
 /// The invitations a test directory holds, as the server would: (email,
 /// signed invitation, whether the address has an account).
+#[cfg(any(test, feature = "perf-harness"))]
 pub type HeldInvitations =
     std::rc::Rc<RefCell<Vec<(String, refmd_protocol::sync::Invitation, bool)>>>;
 
@@ -34,6 +37,7 @@ impl Inviter {
                     .and_then(|result| result)
                     .map_err(|error| error.to_string())
             }
+            #[cfg(any(test, feature = "perf-harness"))]
             Self::Directory(directory) => Ok(directory
                 .get(&email.trim().to_lowercase())
                 .copied()
@@ -209,8 +213,10 @@ pub struct Backend {
     engine: Arc<Mutex<Engine>>,
     session: RefCell<Option<Session>>,
     events: RefCell<Option<UnboundedReceiver<SessionEvent>>>,
+    #[cfg(any(test, feature = "perf-harness"))]
     directory: RefCell<BTreeMap<String, Id>>,
     /// Without a session, the invitations held for tests.
+    #[cfg(any(test, feature = "perf-harness"))]
     held: HeldInvitations,
     plugins: std::cell::OnceCell<std::rc::Rc<super::plugins::PluginManager>>,
     on_change: std::rc::Rc<dyn Fn()>,
@@ -236,7 +242,9 @@ impl Backend {
         Self {
             engine,
             events: RefCell::new(events),
+            #[cfg(any(test, feature = "perf-harness"))]
             directory: RefCell::new(BTreeMap::new()),
+            #[cfg(any(test, feature = "perf-harness"))]
             held: HeldInvitations::default(),
             plugins: std::cell::OnceCell::new(),
             session: RefCell::new(Some(session)),
@@ -298,9 +306,8 @@ impl Backend {
         self
     }
 
-    /// Makes email addresses known to a local backend's inviter. Used by
-    /// tests.
     /// The invitations held without a session, for tests.
+    #[cfg(any(test, feature = "perf-harness"))]
     pub fn held_invitations(&self) -> HeldInvitations {
         self.held.clone()
     }
@@ -333,10 +340,13 @@ impl Backend {
     }
 
     /// How to reach the server for invitations.
-    pub fn inviter(&self) -> Inviter {
+    pub fn inviter(&self) -> Option<Inviter> {
         match self.session.borrow().as_ref() {
-            Some(session) => Inviter::Api(session.api()),
-            None => Inviter::Directory(self.directory.borrow().clone()),
+            Some(session) => Some(Inviter::Api(session.api())),
+            #[cfg(any(test, feature = "perf-harness"))]
+            None => Some(Inviter::Directory(self.directory.borrow().clone())),
+            #[cfg(not(any(test, feature = "perf-harness")))]
+            None => None,
         }
     }
 

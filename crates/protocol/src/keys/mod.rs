@@ -30,6 +30,7 @@ pub fn random_key() -> Result<SymmetricKey, crate::wire::Error> {
 }
 
 /// The first of two errors, for loops that record an error and continue.
+#[cfg(any(test, feature = "fuzzing", hax))]
 fn first_error(
     first: Option<crate::wire::Error>,
     next: crate::wire::Error,

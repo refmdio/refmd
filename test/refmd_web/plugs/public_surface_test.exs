@@ -321,7 +321,7 @@ defmodule RefmdWeb.Plugs.PublicSurfaceTest do
           |> get(path)
 
         assert conn.status == 404
-        assert Jason.decode!(conn.resp_body) == %{"errors" => %{"detail" => "Not Found"}}
+        assert JSON.decode!(conn.resp_body) == %{"errors" => %{"detail" => "Not Found"}}
       end
     end
 

@@ -2,10 +2,9 @@
 
 use proptest::prelude::*;
 use refmd_perf_support::mutate_bytes;
-use refmd_plugins::catalog::{CatalogEntry, verify_plugin_package};
 use refmd_plugins::fuzz::{
-    assert_svg_safe, fuzz_browser_and_capability, fuzz_catalog_crypto, fuzz_manifest_and_catalog,
-    fuzz_raster, fuzz_svg, fuzz_wasm_module,
+    assert_svg_safe, fuzz_browser_and_capability, fuzz_manifest, fuzz_raster, fuzz_svg,
+    fuzz_wasm_module,
 };
 use refmd_plugins::sanitize::{MAX_SVG_DEPTH, sanitize_svg};
 
@@ -66,8 +65,8 @@ fn wasm_and_manifest_parsers_enforce_size_and_format_boundaries() {
     }
 
     let valid_manifest = br#"{"id":"sample","name":"Sample","version":"0.1.0","api":1,"scope":"personal","capabilities":["read_documents"]}"#;
-    fuzz_manifest_and_catalog(valid_manifest);
-    fuzz_manifest_and_catalog(&valid_manifest[..valid_manifest.len() - 1]);
+    fuzz_manifest(valid_manifest);
+    fuzz_manifest(&valid_manifest[..valid_manifest.len() - 1]);
 }
 
 proptest! {
@@ -114,7 +113,7 @@ proptest! {
         pos in any::<usize>(),
     ) {
         fuzz_wasm_module(&wasm);
-        fuzz_manifest_and_catalog(&json_bytes);
+        fuzz_manifest(&json_bytes);
         fuzz_raster(&wasm);
 
         let mut prefixed = Vec::with_capacity(8 + wasm.len());
@@ -123,35 +122,15 @@ proptest! {
         fuzz_wasm_module(&prefixed);
 
         let valid_manifest = br#"{"id":"sample","name":"Sample","version":"0.1.0","api":1,"scope":"personal","capabilities":["read_documents"]}"#;
-        fuzz_manifest_and_catalog(&mutate_bytes(valid_manifest, op, pos, &json_bytes[..json_bytes.len().min(16)]));
+        fuzz_manifest(&mutate_bytes(valid_manifest, op, pos, &json_bytes[..json_bytes.len().min(16)]));
     }
 
-    // EC4: Catalog, crypto verifiers, browser redirects, and capabilities (multi-line).
+    // EC4: Browser redirects and capabilities (multi-line).
     #[test]
-    fn catalog_crypto_and_capability_parsers_never_panic_on_multiline_inputs(
-        json in "(?s).{0,256}",
-        payload in prop::collection::vec(any::<u8>(), 0..128),
-        hex_str in "(?s).{0,128}",
-        sig_b64 in "(?s).{0,128}",
-        pub_b64 in "(?s).{0,128}",
-        v1 in "(?s).{0,32}",
+    fn browser_redirect_and_capability_parsers_never_panic_on_multiline_inputs(
         url1 in "(?s).{0,128}",
         url2 in "(?s).{0,128}",
     ) {
-        fuzz_catalog_crypto(&format!("{json}\0{hex_str}\0{pub_b64}"));
         fuzz_browser_and_capability(&format!("{url1}\0{url2}"));
-
-        let entry = CatalogEntry {
-            id: "test-plugin".into(),
-            name: "Test".into(),
-            version: v1,
-            description: String::new(),
-            download_url: "https://example.test/plugin.wasm".into(),
-            sha384: hex_str,
-            signature_p384: Some(sig_b64),
-            min_host_version: None,
-        };
-        let _ = verify_plugin_package(&payload, &entry, Some(&pub_b64));
-        let _ = verify_plugin_package(&payload, &entry, None);
     }
 }
