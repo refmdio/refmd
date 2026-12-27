@@ -557,3 +557,99 @@ fn asking_again_replaces_a_request_and_a_newer_one_comes_last() {
     server.sync(&mut phone).unwrap();
     assert_eq!(phone.enrollment_progress(102).unwrap(), Enrolling::Enrolled);
 }
+
+#[test]
+fn first_enrollment_request_does_not_expire_when_batch_clock_is_zero_or_stale() {
+    let mut server = LocalServer::default();
+    let t0 = 1_000_000;
+    server.set_clock(t0);
+
+    let mut alice = engine();
+    let account = alice.create_account(t0).unwrap().account;
+    server.sync(&mut alice).unwrap();
+
+    // Case 1: 11 minutes later (`batch_clock == 0` on a fresh enrolling device
+    // that flushes its first request before catch-up finishes, as `enroll()` does).
+    let t1 = t0 + ENROLLMENT_REQUEST_LIFETIME + 60_000;
+    server.set_clock(t1);
+
+    let mut browser = engine();
+    browser.prepare_device(account).unwrap();
+    browser.request_enrollment("Firefox on Linux", t1).unwrap();
+    server.flush(&mut browser, Scope::Account(account)).unwrap();
+    // Before catch-up arrives, account log is not yet loaded so progress waits.
+    assert_eq!(browser.enrollment_progress(t1).unwrap(), Enrolling::Waiting);
+    // Catch-up delivers the account log and the authoritative server timestamp `t1`
+    // for the already-acknowledged request position.
+    server
+        .catch_up(&mut browser, Scope::Account(account))
+        .unwrap();
+    assert_eq!(
+        browser.enrollment_progress(t1).unwrap(),
+        Enrolling::Waiting,
+        "first enrollment request must not immediately expire after catch-up"
+    );
+
+    // Full device answers and approves on the very first attempt.
+    server.sync(&mut alice).unwrap();
+    assert!(alice.answer_enrollment_requests(t1 + 1_000).unwrap());
+    server.sync(&mut alice).unwrap();
+    server.sync(&mut browser).unwrap();
+    let Enrolling::Compare { emoji } = browser.enrollment_progress(t1 + 1_000).unwrap() else {
+        panic!("expected Compare on first enrollment attempt");
+    };
+    server.sync(&mut browser).unwrap();
+    server.sync(&mut alice).unwrap();
+    let prompt = alice
+        .enrollment_prompts(t1 + 2_000)
+        .unwrap()
+        .into_iter()
+        .next()
+        .expect("prompt on full device");
+    assert_eq!(prompt.emoji, emoji);
+    alice
+        .approve_enrollment(prompt.request, &emoji, DeviceAccess::Full, t1 + 2_000)
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+    server.sync(&mut browser).unwrap();
+    assert_eq!(
+        browser.enrollment_progress(t1 + 3_000).unwrap(),
+        Enrolling::Enrolled
+    );
+
+    // Case 2: Account stays idle for >10 minutes (`batch_clock` on a caught-up
+    // new device is `t1 + 2_000`, which is > ENROLLMENT_REQUEST_LIFETIME older
+    // than `t2`).
+    let t2 = t1 + ENROLLMENT_REQUEST_LIFETIME + 120_000;
+    server.set_clock(t2);
+
+    let mut desktop = engine();
+    desktop.prepare_device(account).unwrap();
+    server.sync(&mut desktop).unwrap();
+    desktop.request_enrollment("RefMD on Linux", t2).unwrap();
+    // Immediately after `flush` (`acknowledge`) and before the live broadcast
+    // returns from the server, progress must already stay `Waiting`.
+    server.flush(&mut desktop, Scope::Account(account)).unwrap();
+    assert_eq!(
+        desktop.enrollment_progress(t2).unwrap(),
+        Enrolling::Waiting,
+        "first request on caught-up idle account must not expire right after acknowledge"
+    );
+    // And after receiving the server broadcast (`take_in`), it remains `Waiting`
+    // until `t2 + ENROLLMENT_REQUEST_LIFETIME`, then expires at `+ 1`.
+    server
+        .catch_up(&mut desktop, Scope::Account(account))
+        .unwrap();
+    assert_eq!(
+        desktop
+            .enrollment_progress(t2 + ENROLLMENT_REQUEST_LIFETIME)
+            .unwrap(),
+        Enrolling::Waiting
+    );
+    assert_eq!(
+        desktop
+            .enrollment_progress(t2 + ENROLLMENT_REQUEST_LIFETIME + 1)
+            .unwrap(),
+        Enrolling::Expired
+    );
+}

@@ -13,6 +13,7 @@ pub struct Queued {
     pub id: i64,
     pub scope: Scope,
     pub submission: Submission,
+    pub created: Timestamp,
     /// The change as the user asked for it, for changes that are built again
     /// on a newer log head after a conflict (`members::Intent`).
     pub intent: Option<Vec<u8>>,
@@ -84,7 +85,7 @@ pub fn pending(connection: &Connection, scope: Scope) -> rusqlite::Result<Vec<Qu
     query_queued(
         connection,
         scope,
-        "SELECT id, submission, intent FROM outbox
+        "SELECT id, submission, created_at, intent FROM outbox
          WHERE scope_kind = ?1 AND scope_id = ?2
          ORDER BY id",
     )
@@ -97,7 +98,7 @@ pub fn pending_control(connection: &Connection, scope: Scope) -> rusqlite::Resul
     query_queued(
         connection,
         scope,
-        "SELECT id, submission, intent FROM outbox
+        "SELECT id, submission, created_at, intent FROM outbox
          WHERE scope_kind = ?1 AND scope_id = ?2 AND is_control = 1
          ORDER BY id",
     )
@@ -110,18 +111,20 @@ fn query_queued(connection: &Connection, scope: Scope, sql: &str) -> rusqlite::R
         Ok((
             row.get::<_, i64>(0)?,
             row.get::<_, Vec<u8>>(1)?,
-            row.get::<_, Option<Vec<u8>>>(2)?,
+            row.get::<_, i64>(2)?,
+            row.get::<_, Option<Vec<u8>>>(3)?,
         ))
     })?;
     let mut queued = Vec::new();
     for row in rows {
-        let (row_id, bytes, intent) = row?;
+        let (row_id, bytes, created_at, intent) = row?;
         // The outbox holds only submissions this client encoded.
         if let Ok(submission) = decode(&bytes) {
             queued.push(Queued {
                 id: row_id,
                 scope,
                 submission,
+                created: created_at.max(0) as Timestamp,
                 intent,
             });
         }

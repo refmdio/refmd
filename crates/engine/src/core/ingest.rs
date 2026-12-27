@@ -48,7 +48,8 @@ impl Engine {
         save_checkpoint: bool,
         live_after_catchup: bool,
     ) -> Result<Changes, Error> {
-        let mut changes = self.in_batch(|engine| engine.take_in(scope, &batch.objects, true))?;
+        let mut changes =
+            self.in_batch(|engine| engine.take_in(scope, &batch.objects, true, true))?;
         changes.extend(std::mem::take(&mut self.acknowledged));
         // Once the scope has caught up, its latest state is the server's:
         // a workspace this device lost is deleted (storage, section 7).
@@ -161,7 +162,7 @@ impl Engine {
         workspace: Id,
         objects: &[refmd_protocol::sync::StoredObject],
     ) -> Result<Changes, Error> {
-        self.in_batch(|engine| engine.take_in(Scope::Workspace(workspace), objects, false))
+        self.in_batch(|engine| engine.take_in(Scope::Workspace(workspace), objects, false, true))
     }
 
     /// Records that the server stored a queued submission at `positions`
@@ -180,7 +181,7 @@ impl Engine {
             crate::outbox::remove(self.store().connection(), item.id)?;
             return Ok(Changes::default());
         }
-        let stored = self.batch_clock;
+        let stored = self.batch_clock.max(item.created);
         let objects: Vec<refmd_protocol::sync::StoredObject> = item
             .submission
             .objects
@@ -195,7 +196,7 @@ impl Engine {
         let scope = item.scope;
         let id = item.id;
         let mut changes = self.in_batch(|engine| {
-            let changes = engine.take_in(scope, &objects, false)?;
+            let changes = engine.take_in(scope, &objects, false, false)?;
             crate::outbox::remove(engine.store().connection(), id)?;
             Ok(changes)
         })?;
@@ -209,6 +210,7 @@ impl Engine {
         scope: Scope,
         objects: &[refmd_protocol::sync::StoredObject],
         advance: bool,
+        authoritative: bool,
     ) -> Result<Changes, Error> {
         let (kind, id) = scope.key();
         {
@@ -221,7 +223,9 @@ impl Engine {
                 engine.deferred.snapshots_v2 = v2;
             }
             for stored in objects {
-                engine.batch_clock = engine.batch_clock.max(stored.stored);
+                if authoritative {
+                    engine.batch_clock = engine.batch_clock.max(stored.stored);
+                }
                 last = last.max(Some(stored.position));
                 let known = engine
                     .store
@@ -230,9 +234,27 @@ impl Engine {
                         "SELECT 1 FROM objects WHERE scope_kind = ?1 AND scope_id = ?2 AND position = ?3",
                     )?
                     .exists(params![kind, id.to_vec(), stored.position as i64])?;
-                // An object delivered again, for example by a resource
-                // request, was taken in when it was first stored.
+                // An object delivered again, for example by catch-up after
+                // `acknowledge` or by a resource request, was already evaluated;
+                // when `authoritative`, replace any provisional `stored_at`
+                // written by `acknowledge` with the server's `stored` timestamp.
                 if known {
+                    if authoritative {
+                        engine
+                            .store
+                            .connection()
+                            .prepare_cached(
+                                "UPDATE objects SET stored_at = ?1
+                                 WHERE scope_kind = ?2 AND scope_id = ?3 AND position = ?4
+                                   AND stored_at != ?1",
+                            )?
+                            .execute(params![
+                                stored.stored as i64,
+                                kind,
+                                id.to_vec(),
+                                stored.position as i64
+                            ])?;
+                    }
                     continue;
                 }
                 let evaluation = match scope {
