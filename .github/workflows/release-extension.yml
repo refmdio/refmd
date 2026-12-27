@@ -2,8 +2,8 @@ name: Release Browser Extension
 
 # Independent release pipeline for the RefMD Companion browser extension (`extension/`):
 #   - Packages Chromium & Firefox Manifest V3 ZIPs via `mix refmd.extension`
-#   - Uploads & publishes to Chrome Web Store (when OAuth2 secrets are configured)
-#   - Submits to Firefox Add-ons / AMO via `web-ext` (when AMO JWT secrets are configured)
+#   - Uploads & publishes to Chrome Web Store via API v2 (Service Account JSON or OAuth2)
+#   - Submits listed version to Firefox Add-ons (AMO) via REST API v5 (without blocking on human review)
 #   - Publishes Cosign-signed GitHub Release (`RefMD Companion vX.Y.Z`) on `extension-v*` tags
 on:
   push:
@@ -87,9 +87,15 @@ jobs:
           name: extension-zips
           path: dist/extension
 
-      - name: Upload and publish to Chrome Web Store
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+
+      - name: Upload and publish to Chrome Web Store (API v2)
         env:
+          CHROME_PUBLISHER_ID: ${{ vars.CHROME_PUBLISHER_ID || 'c056beeb-9b89-4de0-bd4a-ba4b8270b916' }}
           CHROME_EXTENSION_ID: ${{ vars.CHROME_EXTENSION_ID || 'iicffcahloghagglpipjgdnegbefpeod' }}
+          CHROME_SERVICE_ACCOUNT_KEY: ${{ secrets.CHROME_SERVICE_ACCOUNT_KEY }}
           CHROME_CLIENT_ID: ${{ secrets.CHROME_CLIENT_ID }}
           CHROME_CLIENT_SECRET: ${{ secrets.CHROME_CLIENT_SECRET }}
           CHROME_REFRESH_TOKEN: ${{ secrets.CHROME_REFRESH_TOKEN }}
@@ -101,25 +107,137 @@ jobs:
             echo "Dry-run mode: skipping Chrome Web Store upload."
             exit 0
           fi
-          if [ -z "$CHROME_CLIENT_ID" ] || [ -z "$CHROME_CLIENT_SECRET" ] || [ -z "$CHROME_REFRESH_TOKEN" ]; then
-            echo "::notice::Chrome Web Store OAuth2 secrets are not configured; skipping automated upload."
-            exit 0
-          fi
-          access_token=$(curl -fsSL -X POST https://oauth2.googleapis.com/token \
-            -d "client_id=${CHROME_CLIENT_ID}" \
-            -d "client_secret=${CHROME_CLIENT_SECRET}" \
-            -d "refresh_token=${CHROME_REFRESH_TOKEN}" \
-            -d "grant_type=refresh_token" | jq -r '.access_token')
-          curl -fsSL -X PUT \
-            -H "Authorization: Bearer ${access_token}" \
-            -H "x-goog-api-version: 2" \
-            -T "$zip_file" \
-            "https://www.googleapis.com/upload/chromewebstore/v1.1/items/${CHROME_EXTENSION_ID}"
-          curl -fsSL -X POST \
-            -H "Authorization: Bearer ${access_token}" \
-            -H "x-goog-api-version: 2" \
-            -H "Content-Length: 0" \
-            "https://www.googleapis.com/chromewebstore/v1.1/items/${CHROME_EXTENSION_ID}/publish"
+          ZIP_FILE="$zip_file" node --input-type=module <<'EOF'
+          import crypto from "node:crypto";
+          import fs from "node:fs";
+
+          const publisherId = process.env.CHROME_PUBLISHER_ID;
+          const extensionId = process.env.CHROME_EXTENSION_ID;
+          const saKeyRaw = (process.env.CHROME_SERVICE_ACCOUNT_KEY || "").trim();
+          const clientId = (process.env.CHROME_CLIENT_ID || "").trim();
+          const clientSecret = (process.env.CHROME_CLIENT_SECRET || "").trim();
+          const refreshToken = (process.env.CHROME_REFRESH_TOKEN || "").trim();
+          const zipBytes = fs.readFileSync(process.env.ZIP_FILE);
+
+          const b64url = (buf) => Buffer.from(buf).toString("base64url");
+
+          async function getAccessToken() {
+            if (saKeyRaw) {
+              const sa = JSON.parse(saKeyRaw);
+              const tokenUri = sa.token_uri || "https://oauth2.googleapis.com/token";
+              const now = Math.floor(Date.now() / 1000);
+              const header = b64url(JSON.stringify({ alg: "RS256", typ: "JWT" }));
+              const payload = b64url(
+                JSON.stringify({
+                  iss: sa.client_email,
+                  scope: "https://www.googleapis.com/auth/chromewebstore",
+                  aud: tokenUri,
+                  iat: now,
+                  exp: now + 3600,
+                })
+              );
+              const unsigned = `${header}.${payload}`;
+              const sig = crypto.sign("RSA-SHA256", Buffer.from(unsigned), sa.private_key);
+              const assertion = `${unsigned}.${b64url(sig)}`;
+              const res = await fetch(tokenUri, {
+                method: "POST",
+                headers: { "Content-Type": "application/x-www-form-urlencoded" },
+                body: new URLSearchParams({
+                  grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
+                  assertion,
+                }),
+              });
+              const data = await res.json();
+              if (!res.ok || !data.access_token) {
+                throw new Error(`Service account token exchange failed (${res.status}): ${JSON.stringify(data)}`);
+              }
+              return data.access_token;
+            }
+            if (clientId && clientSecret && refreshToken) {
+              const res = await fetch("https://oauth2.googleapis.com/token", {
+                method: "POST",
+                headers: { "Content-Type": "application/x-www-form-urlencoded" },
+                body: new URLSearchParams({
+                  client_id: clientId,
+                  client_secret: clientSecret,
+                  refresh_token: refreshToken,
+                  grant_type: "refresh_token",
+                }),
+              });
+              const data = await res.json();
+              if (!res.ok || !data.access_token) {
+                throw new Error(`OAuth2 token refresh failed (${res.status}): ${JSON.stringify(data)}`);
+              }
+              return data.access_token;
+            }
+            return null;
+          }
+
+          const token = await getAccessToken();
+          if (!token) {
+            console.log("::notice::Chrome Web Store credentials (CHROME_SERVICE_ACCOUNT_KEY or CHROME_CLIENT_ID/SECRET/REFRESH_TOKEN) are not configured; skipping automated upload.");
+            process.exit(0);
+          }
+
+          const itemPath = `publishers/${publisherId}/items/${extensionId}`;
+          const uploadRes = await fetch(
+            `https://chromewebstore.googleapis.com/upload/v2/${itemPath}:upload`,
+            {
+              method: "POST",
+              headers: {
+                Authorization: `Bearer ${token}`,
+                "Content-Type": "application/zip",
+              },
+              body: zipBytes,
+            }
+          );
+          const uploadText = await uploadRes.text();
+          let uploadData = {};
+          try { uploadData = JSON.parse(uploadText); } catch {}
+          if (!uploadRes.ok || uploadData.uploadState === "FAILED") {
+            throw new Error(`Chrome Web Store upload failed (${uploadRes.status}): ${uploadText}`);
+          }
+          console.log(`Upload state: ${uploadData.uploadState}`);
+
+          if (uploadData.uploadState === "IN_PROGRESS") {
+            for (let attempt = 1; attempt <= 40; attempt += 1) {
+              await new Promise((r) => setTimeout(r, 3000));
+              const stRes = await fetch(
+                `https://chromewebstore.googleapis.com/v2/${itemPath}:fetchStatus`,
+                { headers: { Authorization: `Bearer ${token}` } }
+              );
+              const stData = await stRes.json();
+              if (!stRes.ok) {
+                throw new Error(`fetchStatus failed (${stRes.status}): ${JSON.stringify(stData)}`);
+              }
+              console.log(`Async upload status (${attempt}/40): ${stData.lastAsyncUploadState}`);
+              if (stData.lastAsyncUploadState === "SUCCEEDED") break;
+              if (stData.lastAsyncUploadState === "FAILED") {
+                throw new Error(`Async upload failed: ${JSON.stringify(stData)}`);
+              }
+              if (attempt === 40) {
+                throw new Error("Timed out waiting for Chrome Web Store async upload processing");
+              }
+            }
+          }
+
+          const pubRes = await fetch(
+            `https://chromewebstore.googleapis.com/v2/${itemPath}:publish`,
+            {
+              method: "POST",
+              headers: {
+                Authorization: `Bearer ${token}`,
+                "Content-Type": "application/json",
+              },
+              body: "{}",
+            }
+          );
+          const pubText = await pubRes.text();
+          if (!pubRes.ok) {
+            throw new Error(`Chrome Web Store publish failed (${pubRes.status}): ${pubText}`);
+          }
+          console.log(`Chrome Web Store submission succeeded: ${pubText}`);
+          EOF
 
   publish-firefox:
     name: Submit to Firefox Add-ons (AMO)
@@ -136,8 +254,9 @@ jobs:
         with:
           node-version: "24"
 
-      - name: Submit listed version to Firefox AMO
+      - name: Submit listed version to Firefox AMO (API v5)
         env:
+          AMO_ADDON_ID: ${{ vars.AMO_ADDON_ID || 'companion@refmd.io' }}
           AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
           AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
@@ -148,17 +267,98 @@ jobs:
             echo "Dry-run mode: skipping Firefox AMO submission."
             exit 0
           fi
-          if [ -z "$AMO_JWT_ISSUER" ] || [ -z "$AMO_JWT_SECRET" ]; then
-            echo "::notice::AMO_JWT_ISSUER / AMO_JWT_SECRET are not configured; skipping automated submission."
-            exit 0
-          fi
-          mkdir -p unpacked-firefox
-          unzip -q "$zip_file" -d unpacked-firefox
-          npx --yes web-ext@8.6.0 sign \
-            --source-dir unpacked-firefox \
-            --channel listed \
-            --api-key "$AMO_JWT_ISSUER" \
-            --api-secret "$AMO_JWT_SECRET"
+          ZIP_FILE="$zip_file" node --input-type=module <<'EOF'
+          import crypto from "node:crypto";
+          import fs from "node:fs";
+          import path from "node:path";
+
+          const addonId = (process.env.AMO_ADDON_ID || "companion@refmd.io").trim();
+          const issuer = (process.env.AMO_JWT_ISSUER || "").trim();
+          const secret = (process.env.AMO_JWT_SECRET || "").trim();
+          if (!issuer || !secret) {
+            console.log("::notice::AMO_JWT_ISSUER / AMO_JWT_SECRET are not configured; skipping automated submission.");
+            process.exit(0);
+          }
+
+          const b64url = (buf) => Buffer.from(buf).toString("base64url");
+          function makeJwt() {
+            const now = Math.floor(Date.now() / 1000);
+            const header = b64url(JSON.stringify({ alg: "HS256", typ: "JWT" }));
+            const payload = b64url(
+              JSON.stringify({
+                iss: issuer,
+                jti: crypto.randomUUID(),
+                iat: now,
+                exp: now + 180,
+              })
+            );
+            const unsigned = `${header}.${payload}`;
+            const sig = crypto.createHmac("sha256", secret).update(unsigned).digest();
+            return `${unsigned}.${b64url(sig)}`;
+          }
+
+          const zipPath = process.env.ZIP_FILE;
+          const form = new FormData();
+          form.append(
+            "upload",
+            new Blob([fs.readFileSync(zipPath)], { type: "application/zip" }),
+            path.basename(zipPath)
+          );
+          form.append("channel", "listed");
+
+          const upRes = await fetch("https://addons.mozilla.org/api/v5/addons/upload/", {
+            method: "POST",
+            headers: { Authorization: `JWT ${makeJwt()}` },
+            body: form,
+          });
+          const upText = await upRes.text();
+          if (!upRes.ok) {
+            throw new Error(`AMO upload failed (${upRes.status}): ${upText}`);
+          }
+          let detail = JSON.parse(upText);
+          console.log(`Uploaded to AMO: uuid=${detail.uuid}, processed=${detail.processed}`);
+
+          for (let attempt = 1; !detail.processed && attempt <= 60; attempt += 1) {
+            await new Promise((r) => setTimeout(r, 3000));
+            const pollRes = await fetch(
+              `https://addons.mozilla.org/api/v5/addons/upload/${detail.uuid}/`,
+              { headers: { Authorization: `JWT ${makeJwt()}` } }
+            );
+            const pollText = await pollRes.text();
+            if (!pollRes.ok) {
+              throw new Error(`AMO upload poll failed (${pollRes.status}): ${pollText}`);
+            }
+            detail = JSON.parse(pollText);
+            console.log(`Validation poll (${attempt}/60): processed=${detail.processed}, valid=${detail.valid}`);
+          }
+          if (!detail.processed) {
+            throw new Error("Timed out waiting for AMO upload validation");
+          }
+          if (!detail.valid) {
+            throw new Error(`AMO validation failed: ${JSON.stringify(detail.validation, null, 2)}`);
+          }
+
+          const verRes = await fetch(
+            `https://addons.mozilla.org/api/v5/addons/addon/${encodeURIComponent(addonId)}/versions/`,
+            {
+              method: "POST",
+              headers: {
+                Authorization: `JWT ${makeJwt()}`,
+                "Content-Type": "application/json",
+              },
+              body: JSON.stringify({ upload: detail.uuid }),
+            }
+          );
+          const verText = await verRes.text();
+          if (!verRes.ok) {
+            if (verRes.status === 409 || verText.includes("already exists")) {
+              console.log(`AMO version already exists; skipping: ${verText}`);
+              process.exit(0);
+            }
+            throw new Error(`AMO version creation failed (${verRes.status}): ${verText}`);
+          }
+          console.log(`Firefox AMO listed version submitted for review: ${verText}`);
+          EOF
 
   publish-release:
     name: Publish GitHub Release
