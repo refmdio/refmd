@@ -66,7 +66,7 @@ zeroize = { workspace = true, features = ["derive"], optional = true }
 # desktop binary or main web app bundle.
 rustls = { workspace = true, features = ["tls12"], optional = true }
 rustls-pki-types = { version = "1.16.0", default-features = false, features = ["alloc"], optional = true }
-rustls-pq-rustcrypto = { version = "0.1.10", default-features = false, features = ["alloc", "tls12", "zeroize"], optional = true }
+rustls-pq-rustcrypto = { version = "0.1.16", default-features = false, features = ["alloc", "tls12", "zeroize"], optional = true }
 webpki-roots = { workspace = true, optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

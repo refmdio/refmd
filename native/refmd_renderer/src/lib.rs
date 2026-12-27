@@ -19,7 +19,7 @@ mod atoms {
 }
 
 fn binary<'a>(env: Env<'a>, bytes: &[u8]) -> Term<'a> {
-    let mut owned = OwnedBinary::new(bytes.len()).expect("allocation");
+    let mut owned = OwnedBinary::new(bytes.len());
     owned.as_mut_slice().copy_from_slice(bytes);
     owned.release(env).encode(env)
 }

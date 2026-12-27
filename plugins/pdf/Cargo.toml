@@ -12,8 +12,8 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 base64ct.workspace = true
-hayro = "0.10"
-png = "0.18"
+hayro = "0.10.0"
+png = "0.18.1"
 refmd-sdk.workspace = true
 serde_json.workspace = true
 

@@ -13,12 +13,12 @@ crate-type = ["cdylib", "rlib"]
 base64ct.workspace = true
 refmd-sdk.workspace = true
 serde_json.workspace = true
-weavon = { version = "0.3.0", default-features = false, features = ["all-formats"] }
-weavon-ast = "0.3.0"
-weavon-core = "0.3.0"
-weavon-data = "0.3.0"
-weavon-pdf = "0.3.0"
-weavon-wasm = { version = "0.3.0", features = ["all-formats"] }
+weavon = { version = "0.3.3", default-features = false, features = ["all-formats"] }
+weavon-ast = "0.3.3"
+weavon-core = "0.3.3"
+weavon-data = "0.3.3"
+weavon-pdf = "0.3.3"
+weavon-wasm = { version = "0.3.3", features = ["all-formats"] }
 
 [lints]
 workspace = true

@@ -16,7 +16,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 boa_engine = { version = "0.22.0", default-features = false }
 refmd-sdk = { path = "../../rust" }
-serde_json = "1.0.154"
+serde_json = "1.0.157"
 
 [lints.rust]
 unsafe_code = "deny"

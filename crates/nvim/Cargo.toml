@@ -42,11 +42,11 @@ tar = { workspace = true, optional = true }
 
 # Desktop Wasmtime WASI host (`native-runtime` feature).
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-bytes = { version = "1", optional = true }
+bytes = { version = "1.12.2", optional = true }
 sha2 = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["io-util"], optional = true }
 wasmtime = { workspace = true, features = ["cache", "cranelift", "gc", "gc-drc", "parallel-compilation", "runtime", "std"], optional = true }
-wasmtime-wasi = { version = "51.0.2", default-features = false, features = ["p1"], optional = true }
+wasmtime-wasi = { version = "52.0.1", default-features = false, features = ["p1"], optional = true }
 
 # Browser Web Worker (`nvim-worker` feature).
 [target.'cfg(target_arch = "wasm32")'.dependencies]

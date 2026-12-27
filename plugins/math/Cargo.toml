@@ -10,7 +10,7 @@ publish.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-ab_glyph = { version = "0.2.32", default-features = false, features = ["std"] }
+ab_glyph = { version = "0.2.33", default-features = false, features = ["std"] }
 ratex-font = "0.1.16"
 ratex-katex-fonts = "0.1.16"
 ratex-layout = "0.1.16"

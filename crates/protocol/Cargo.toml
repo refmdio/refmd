@@ -16,7 +16,7 @@ base64ct.workspace = true
 getrandom.workspace = true
 hkdf = "0.13.0"
 hmac = "0.13.0"
-hpke = { version = "0.15.2", default-features = false, features = ["alloc", "aes", "hkdfsha2", "mlkem"] }
+hpke = { version = "0.15.3", default-features = false, features = ["alloc", "aes", "hkdfsha2", "mlkem"] }
 ml-dsa = { workspace = true, features = ["rand_core", "zeroize"] }
 sha2.workspace = true
 zeroize = { workspace = true, features = ["derive"] }
@@ -30,7 +30,7 @@ getrandom = { workspace = true, features = ["wasm_js"] }
 # configuration is set only when those models are extracted, so product builds
 # never depend on these crates.
 [target.'cfg(hax)'.dependencies]
-hax-lib = "0.5.0"
+hax-lib = "=0.5.0"
 
 [dev-dependencies]
 libcrux-ml-dsa = "0.0.13"

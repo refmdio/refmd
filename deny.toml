@@ -7,10 +7,11 @@ all-features = false
 version = 2
 yanked = "deny"
 ignore = [
-    # Reviewed: zbus 6.x is updated to >= 6.9.0; zbus 5.19 remains transitively
-    # pinned by gpui-kit (accesskit_unix / ashpd) and secret-service, where
-    # RefMD is only a user-session D-Bus client (never a system-bus service),
-    # and no patched zbus 5.x release exists upstream yet.
+    # Reviewed: zbus 6.x is updated to >= 6.9.0 (including secret-service 6 via
+    # zbus-secret-service-keyring-store 2.0); zbus 5.19 remains transitively
+    # pinned only by gpui-kit (accesskit_unix / ashpd), where RefMD is only a
+    # user-session D-Bus client (never a system-bus service), and no patched
+    # zbus 5.x release exists upstream yet.
     { id = "RUSTSEC-2026-0724", reason = "zbus 6.x upgraded to 6.9.0; transitive zbus 5.19 in user-session desktop client awaits upstream gpui-kit/accesskit_unix migration to zbus 6" },
 ]
 

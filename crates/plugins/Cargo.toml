@@ -8,7 +8,7 @@ publish.workspace = true
 
 [dependencies]
 base64ct.workspace = true
-quick-xml = "0.42.0"
+quick-xml = "0.43.0"
 serde.workspace = true
 serde_json.workspace = true
 wasmparser = { version = "0.264.0", default-features = false, features = ["std"] }
