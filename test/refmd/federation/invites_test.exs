@@ -1272,5 +1272,48 @@ defmodule Refmd.Federation.InvitesTest do
              |> put(txn_path3, txn_body)
              |> json_response(403) == %{"error" => "forbidden"}
     end
+
+    test "enforces @max_pending_invites_per_origin = 10 across 9, 10, and 11 pending invites" do
+      inviter = V2Fixtures.build_account(1, home_server: "beta.test:8448")
+      [inviter_dev] = inviter.devices
+      invitee = V2Fixtures.build_account(1, home_server: "alpha.test")
+
+      assert {:ok, _} =
+               Scopes.submit(:account, invitee.id, invitee.initial_submission, invitee.id)
+
+      invitee_user = AccountsFixtures.bound_user_fixture(invitee.id)
+      {:ok, _} = Refmd.Accounts.confirm_user(invitee_user, false)
+
+      make_payload = fn ->
+        ws = :crypto.strong_rand_bytes(16)
+        {_sub, head_hash, _wk} = V2Fixtures.build_create_workspace(ws, inviter, inviter_dev)
+
+        {invite_bytes, _} =
+          V2Fixtures.build_federated_invite(ws, inviter, inviter_dev, invitee, [head_hash],
+            invitee_home_server: "alpha.test"
+          )
+
+        {ws,
+         %{
+           "invite" => Base.encode64(invite_bytes),
+           "inviter_account" => ScenarioFixtures.id64(inviter.id),
+           "inviter_records" => Enum.map(inviter.records, &Base.encode64/1)
+         }}
+      end
+
+      # Invites 1..9 and 10 (exact @max_pending_invites_per_origin = 10) succeed
+      for _ <- 1..10 do
+        {ws, payload} = make_payload.()
+        assert {:ok, _} = Invites.receive_invite("beta.test:8448", ws, payload)
+      end
+
+      assert length(Invites.list_pending(invitee.id)) == 10
+
+      # 11th pending invite from the same origin to the same invitee is rate-limited
+      {ws11, payload11} = make_payload.()
+
+      assert {:error, :rate_limited} =
+               Invites.receive_invite("beta.test:8448", ws11, payload11)
+    end
   end
 end

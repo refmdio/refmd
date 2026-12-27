@@ -402,5 +402,39 @@ defmodule RefmdWeb.GitRelayTest do
       :gen_tcp.close(server_sock)
       :gen_tcp.close(ssh_listen)
     end
+
+    test "enforces binary-only frames, 64 MiB transfer cap, timeouts, and tcp close/error handling" do
+      state = %Socket{
+        user_id: "u1",
+        host: "github.com",
+        port: 443,
+        proto: :tls,
+        tcp: :fake_tcp,
+        client_verified: true,
+        server_verified: true,
+        total_bytes: 0
+      }
+
+      assert {:stop, :normal, {1003, _}, _} = Socket.handle_in({"hi", opcode: :text}, state)
+
+      over_state = %{state | total_bytes: 64 * 1024 * 1024}
+
+      assert {:stop, :normal, {1009, _}, _} =
+               Socket.handle_in({<<1>>, opcode: :binary}, over_state)
+
+      assert {:stop, :normal, {1009, _}, _} =
+               Socket.handle_info({:tcp, :fake_tcp, <<1>>}, over_state)
+
+      assert {:stop, :normal, {1000, _}, %{tcp: nil}} =
+               Socket.handle_info({:tcp_closed, :fake_tcp}, state)
+
+      assert {:stop, :normal, {1011, _}, %{tcp: nil}} =
+               Socket.handle_info({:tcp_error, :fake_tcp, :econnreset}, state)
+
+      assert {:stop, :normal, {1000, _}, _} = Socket.handle_info(:max_duration, state)
+      assert {:stop, :normal, {1000, _}, _} = Socket.handle_info(:idle_timeout, state)
+      assert {:ok, ^state} = Socket.handle_info(:unexpected, state)
+      assert :ok = Socket.terminate(:normal, %{tcp: nil})
+    end
   end
 end

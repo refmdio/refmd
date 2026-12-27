@@ -76,7 +76,19 @@ defmodule RefmdWeb.PushControllerTest do
 
     assert :ok = Push.subscribe(user.id, sub1)
     assert :ok = Push.subscribe(user.id, sub2)
-    assert :ok = Push.unsubscribe(user.id, "https://push.example/1")
+
+    assert %{"status" => "unsubscribed"} =
+             build_conn()
+             |> authed_conn(user)
+             |> delete("/api/push/subscriptions", %{"endpoint" => "https://push.example/1"})
+             |> json_response(200)
+
+    assert %{"error" => "missing_endpoint"} =
+             build_conn()
+             |> authed_conn(user)
+             |> delete("/api/push/subscriptions", %{"endpoint" => 123})
+             |> json_response(400)
+
     assert [%{endpoint: "https://push.example/2"}] = Push.list(user.id)
     assert :ok = Push.unsubscribe(user.id, "https://push.example/2")
   end

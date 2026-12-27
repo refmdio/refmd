@@ -35,5 +35,21 @@ defmodule Refmd.ClusterTest do
     Application.put_env(:refmd, :cluster_strategy, :postgres)
     Application.delete_env(:refmd, :dns_cluster_query)
     assert Cluster.mode() == :postgres
+
+    prev_cookie = System.get_env("RELEASE_COOKIE")
+
+    on_exit(fn ->
+      if prev_cookie,
+        do: System.put_env("RELEASE_COOKIE", prev_cookie),
+        else: System.delete_env("RELEASE_COOKIE")
+    end)
+
+    if not Node.alive?() do
+      System.delete_env("RELEASE_COOKIE")
+
+      assert_raise RuntimeError, ~r/RELEASE_COOKIE must be set/, fn ->
+        Cluster.start()
+      end
+    end
   end
 end

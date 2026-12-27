@@ -203,8 +203,71 @@ defmodule Refmd.Sync.QuotasTest do
     assert Quotas.workspace_usage(workspace) == ws_after_resource + 512
     assert :ok = Retention.cleanup_deleted_workspace(workspace, now)
     ws_after_delete = Quotas.workspace_usage(workspace)
-    assert ws_after_delete <= ws_after_resource
+    assert Quotas.workspace_usage(workspace) <= ws_after_resource
     Quotas.recount_scope(:workspace, workspace)
     assert Quotas.workspace_usage(workspace) == ws_after_delete
+  end
+
+  test "enforces exact limit-1, limit, limit+1, zero, and nil boundaries and batch reassign_creators/1",
+       %{scenario: scenario} do
+    owner = Base.decode64!(scenario["owner"])
+    member = Base.decode64!(scenario["member"])
+    workspace = Base.decode64!(scenario["workspace"])
+
+    for idx <- [0, 1, 2] do
+      assert {:ok, _} = submit(Enum.at(scenario["steps"], idx), owner)
+    end
+
+    ws_used = Quotas.workspace_usage(workspace)
+    acct_used = Quotas.account_usage(owner)
+
+    for {limit, added, expected} <- [
+          {nil, 10_000_000, :ok},
+          {ws_used + 100, 99, :ok},
+          {ws_used + 100, 100, :ok},
+          {ws_used + 100, 101, {:error, :quota}},
+          {0, 0, {:error, :quota}},
+          {0, 1, {:error, :quota}}
+        ] do
+      Application.put_env(:refmd, Quotas, workspace_bytes: limit, account_bytes: nil)
+      assert Quotas.check(:workspace, workspace, added) == expected
+    end
+
+    for {limit, added, expected} <- [
+          {acct_used + 50, 49, :ok},
+          {acct_used + 50, 50, :ok},
+          {acct_used + 50, 51, {:error, :quota}}
+        ] do
+      Application.put_env(:refmd, Quotas, workspace_bytes: nil, account_bytes: limit)
+      assert Quotas.check(:account, owner, added) == expected
+      assert Quotas.check(:workspace, workspace, added) == expected
+    end
+
+    empty_ws = :crypto.strong_rand_bytes(16)
+    Application.put_env(:refmd, Quotas, workspace_bytes: 0, account_bytes: nil)
+    assert Quotas.check(:workspace, empty_ws, 0) == :ok
+    assert Quotas.check(:workspace, empty_ws, 1) == {:error, :quota}
+
+    Application.put_env(:refmd, Quotas, workspace_bytes: 123, account_bytes: 456)
+    assert Quotas.limits() == %{workspace_bytes: 123, account_bytes: 456}
+    assert workspace in Quotas.workspaces_attributed_to(owner)
+    assert Quotas.chunk_bytes_by_workspace([]) == %{}
+    assert is_list(Quotas.list_scopes())
+
+    assert :ok = Quotas.decrement_scope(:workspace, workspace, 0)
+    assert :ok = Quotas.decrement_scope(:workspace, workspace, 10)
+    assert Quotas.workspace_usage(workspace) == ws_used - 10
+    assert :ok = Quotas.decrement_scope(:workspace, workspace, ws_used + 10_000)
+    assert Quotas.workspace_usage(workspace) == 0
+    assert :ok = Quotas.recount_scope(:workspace, workspace)
+    assert Quotas.workspace_usage(workspace) == ws_used
+    assert :ok = Quotas.sync_creator(workspace, [])
+
+    # Batch reassign_creators/1 handles empty list, transfer to new creator, and clearing creator (nil)
+    assert :ok = Quotas.reassign_creators([])
+    assert :ok = Quotas.reassign_creators([{workspace, member}])
+    assert Quotas.workspace_creator(workspace) == member
+    assert :ok = Quotas.reassign_creators([{workspace, nil}])
+    assert Quotas.workspace_creator(workspace) == nil
   end
 end

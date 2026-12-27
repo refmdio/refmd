@@ -6,6 +6,11 @@ defmodule RefmdWeb.AccountSecurityTest do
   alias Refmd.Accounts
   alias Refmd.Accounts.Passkey
 
+  setup do
+    :ets.delete_all_objects(Refmd.RateLimit)
+    :ok
+  end
+
   defp sign_in_conn(conn, user) do
     conn
     |> Plug.Test.init_test_session(%{})

@@ -263,5 +263,35 @@ defmodule Refmd.Accounts.MethodsTest do
         end
       )
     end)
+
+    with_env(Refmd.Accounts, [login_methods: [:password, :oidc]], fn ->
+      with_env(
+        :oidc_providers,
+        %{
+          "okta" => %{
+            "client_id" => "cid-okta",
+            "client_secret" => "sec-okta",
+            "base_url" => "https://example.okta.com",
+            "redirect_uri" => "https://app.refmd.io/auth/user/okta/callback",
+            "name" => "Okta SSO"
+          },
+          "google" => %{
+            "client_id" => "cid-g",
+            "client_secret" => "sec-g",
+            "base_url" => "https://accounts.google.com",
+            "redirect_uri" => "https://app.refmd.io/auth/user/google/callback"
+          }
+        },
+        fn ->
+          assert Config.enabled?(:oidc)
+          assert %{name: "Okta SSO"} = Config.oidc_config("okta")
+          assert %{base_url: "https://accounts.google.com"} = Config.oidc_config("google")
+
+          enabled = Config.enabled_oidc_providers()
+          assert Enum.any?(enabled, &(&1.id == "okta" and &1.name == "Okta SSO"))
+          assert Enum.any?(enabled, &(&1.id == "google" and &1.icon == :google))
+        end
+      )
+    end)
   end
 end

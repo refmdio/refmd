@@ -363,9 +363,21 @@ defmodule Refmd.Sync.MembershipsTest do
     assert plan_ephemeral.rows_filtered == 0
   end
 
-  test "returns empty owners and false member? for nonexistent workspace" do
+  test "returns empty owners, empty member_set, and false member? for nonexistent workspace, and member_set for active workspace",
+       %{scenario: scenario} do
     unknown_ws = :crypto.strong_rand_bytes(16)
     assert Memberships.owners(unknown_ws) == []
+    assert Memberships.member_set(unknown_ws) == MapSet.new()
     refute Memberships.member?(unknown_ws, :crypto.strong_rand_bytes(16))
+
+    owner = Base.decode64!(scenario["owner"])
+    member = Base.decode64!(scenario["member"])
+    workspace = Base.decode64!(scenario["workspace"])
+
+    for idx <- [0, 1, 2, 3] do
+      {:ok, _} = Refmd.ScenarioFixtures.submit_step(Enum.at(scenario["steps"], idx), owner)
+    end
+
+    assert Memberships.member_set(workspace) == MapSet.new([owner, member])
   end
 end

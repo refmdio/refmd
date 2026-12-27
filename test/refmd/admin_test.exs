@@ -126,15 +126,19 @@ defmodule Refmd.AdminTest do
              "Invalid workspace id"
 
     srv = "spam-#{System.unique_integer([:positive])}.example"
+    assert Refmd.Federation.Config.peer_allowed?(srv)
 
     assert capture_io(fn ->
              assert Admin.run(["federation", "block", srv, "abuse", "report"]) == 0
            end) =~ "Blocked federation server"
 
+    refute Refmd.Federation.Config.peer_allowed?(srv)
     assert capture_io(fn -> assert Admin.run(["federation", "blocked"]) == 0 end) =~ srv
 
     assert capture_io(fn -> assert Admin.run(["federation", "unblock", srv]) == 0 end) =~
              "Unblocked"
+
+    assert Refmd.Federation.Config.peer_allowed?(srv)
 
     assert capture_io(:stderr, fn -> assert Admin.run(["federation", "unblock", srv]) == 1 end) =~
              "not in the dynamic blocklist"
@@ -174,5 +178,25 @@ defmodule Refmd.AdminTest do
 
     out_all = capture_io(fn -> assert Admin.run(["workspaces"]) == 0 end)
     assert out_all =~ "\tactive\t"
+
+    usage_out = capture_io(fn -> assert Admin.run(["usage"]) == 0 end)
+    assert usage_out =~ "workspace\t"
+
+    assert capture_io(:stderr, fn ->
+             assert Admin.run(["change-email", to_string(owner_user.email), ""]) == 1
+           end) =~ "Could not change email"
+
+    assert capture_io(:stderr, fn ->
+             assert Admin.run(["federation", "block", "127.0.0.1"]) == 1
+           end) =~ "Could not block"
+
+    # Sole owner of a shared workspace refuses non-forced deletion and succeeds with --force
+    assert capture_io(:stderr, fn ->
+             assert Admin.run(["delete-user", to_string(owner_user.email)]) == 1
+           end) =~ "sole owner of shared workspace"
+
+    assert capture_io(fn ->
+             assert Admin.run(["delete-user", to_string(owner_user.email), "--force"]) == 0
+           end) =~ "deleted."
   end
 end

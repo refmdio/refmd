@@ -13,9 +13,14 @@ defmodule RefmdWeb.MetricsControllerTest do
     :ok
   end
 
-  test "serves /metrics openly when unconfigured and enforces bearer token when configured" do
+  test "serves /metrics openly on loopback when unconfigured, rejects proxied requests, and enforces bearer token when configured" do
     Application.delete_env(:refmd, :metrics_token)
     assert build_conn() |> get("/metrics") |> response(200) =~ "refmd_"
+
+    assert build_conn()
+           |> put_req_header("x-forwarded-for", "203.0.113.5")
+           |> get("/metrics")
+           |> response(404)
 
     Application.put_env(:refmd, :metrics_token, "metrics-secret-token")
     assert build_conn() |> get("/metrics") |> response(404)

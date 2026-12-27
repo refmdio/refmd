@@ -1,9 +1,7 @@
-defmodule Refmd.Federation.HttpClientAndBlocklistTest do
+defmodule Refmd.Federation.HttpClientTest do
   use Refmd.DataCase, async: false
 
-  import Ecto.Query
-
-  alias Refmd.Federation.{Blocklist, HttpClient}
+  alias Refmd.Federation.{HttpClient, HttpTransport, PeerStore, S2sAuth}
 
   setup do
     Ecto.Adapters.SQL.Sandbox.mode(Refmd.Repo, {:shared, self()})
@@ -33,7 +31,11 @@ defmodule Refmd.Federation.HttpClientAndBlocklistTest do
     :ok
   end
 
-  test "HttpClient opens circuit breaker after 5 consecutive failures and rejects invalid server names" do
+  def mock_tuple_transport(:get, "tuple.example:8448", "/_refmd/key/v1/server", _headers, _body) do
+    {:ok, %{status: 200, headers: [], body: "{}"}}
+  end
+
+  test "opens circuit breaker after 5 consecutive failures and rejects IP server names" do
     Application.put_env(:refmd, :federation_transport, fn _, _, _, _, _ ->
       {:error, :econnrefused}
     end)
@@ -49,27 +51,7 @@ defmodule Refmd.Federation.HttpClientAndBlocklistTest do
     assert {:error, :invalid_server_name} = HttpClient.resolve_server_target("127.0.0.1")
   end
 
-  test "Blocklist validates server names and reloads ETS cache from database" do
-    assert {:error, _} = Blocklist.block("127.0.0.1", "bad")
-    assert {:error, :not_found} = Blocklist.unblock("never-blocked.example")
-
-    {:ok, _} = Blocklist.block("prune-me.example", "test")
-    assert "prune-me.example" in Blocklist.servers()
-
-    Refmd.Repo.delete_all(from(e in Blocklist.Entry, where: e.server_name == "prune-me.example"))
-
-    assert :ok = Blocklist.reload()
-    refute "prune-me.example" in Blocklist.servers()
-
-    # Default nil reason and GenServer :refresh tick
-    assert {:ok, _} = Blocklist.block("default-reason.example")
-    send(Process.whereis(Blocklist), :refresh)
-    _ = :sys.get_state(Blocklist)
-    assert Process.alive?(Process.whereis(Blocklist))
-    assert :ok = Blocklist.unblock("default-reason.example")
-  end
-
-  test "HttpClient caches .well-known delegations, rejects disabled federation, and NetPolicy checks IPs" do
+  test "caches .well-known delegations and rejects signed_request when federation is disabled" do
     Application.put_env(:refmd, :federation_transport, fn
       :get, "cached-del.example", "/.well-known/refmd/server", _, _ ->
         {:ok, %{status: 200, headers: [], body: ~s({"server":"app.cached-del.example:443"})}}
@@ -78,7 +60,6 @@ defmodule Refmd.Federation.HttpClientAndBlocklistTest do
         {:ok, %{status: 404, headers: [], body: ""}}
     end)
 
-    # First call populates cache; second call hits ETS cache for both {:ok, delegated} and :none
     assert {:ok, "app.cached-del.example:443"} =
              HttpClient.resolve_server_target("cached-del.example")
 
@@ -88,26 +69,13 @@ defmodule Refmd.Federation.HttpClientAndBlocklistTest do
     assert {:ok, "cached-none.example"} = HttpClient.resolve_server_target("cached-none.example")
     assert {:ok, "cached-none.example"} = HttpClient.resolve_server_target("cached-none.example")
 
-    # Disabled federation rejects signed_request immediately
     Application.put_env(:refmd, Refmd.Federation, enabled: false, server_name: "alpha.test")
 
     assert {:error, :federation_disabled} =
              HttpClient.signed_request(:get, "beta.test:8448", "/_refmd/federation/v1/state")
-
-    # NetPolicy default opts and real DNS resolution for localhost
-    assert Refmd.NetPolicy.allowed_ip?({1, 1, 1, 1})
-
-    assert {:ok, {127, 0, 0, 1}} =
-             Refmd.NetPolicy.resolve_and_validate("localhost", allow_loopback: true)
   end
 
-  def mock_tuple_transport(:get, "tuple.example:8448", "/_refmd/key/v1/server", _headers, _body) do
-    {:ok, %{status: 200, headers: [], body: "{}"}}
-  end
-
-  test "HttpTransport enforces .well-known port/self/denylist boundaries, tuple transport, and S2sAuth header grammar" do
-    alias Refmd.Federation.{HttpTransport, PeerStore, S2sAuth}
-
+  test "enforces .well-known port/self/denylist boundaries, tuple transport, batch PeerStore.register_peers/2, and S2sAuth grammar" do
     Application.put_env(:refmd, Refmd.Federation,
       enabled: true,
       server_name: "alpha.test",
@@ -133,8 +101,6 @@ defmodule Refmd.Federation.HttpClientAndBlocklistTest do
         {:ok, %{status: 200, headers: [], body: ~s({"server":"target.example"})}}
     end)
 
-    # Self-delegation, denylisted target, privileged port (<1024 != 443 when loopback disabled),
-    # and out-of-range port (>65535) all fall back safely to the origin domain.
     assert {:ok, "self-del.example"} = HttpTransport.resolve_server_target("self-del.example")
     assert {:ok, "deny-del.example"} = HttpTransport.resolve_server_target("deny-del.example")
     assert {:ok, "priv-port.example"} = HttpTransport.resolve_server_target("priv-port.example")
@@ -142,7 +108,6 @@ defmodule Refmd.Federation.HttpClientAndBlocklistTest do
     assert {:ok, "target.example"} = HttpTransport.resolve_server_target("no-port.example")
     assert :ok = HttpTransport.clear_caches()
 
-    # {Module, :fun} transport tuple and PeerStore peer lifecycle
     Application.put_env(:refmd, :federation_transport, {__MODULE__, :mock_tuple_transport})
 
     assert {:ok, %{status: 200}} =
@@ -151,12 +116,26 @@ defmodule Refmd.Federation.HttpClientAndBlocklistTest do
     ws = :crypto.strong_rand_bytes(16)
     assert :ok = PeerStore.register_peer(ws, "alpha.test")
     assert [] = PeerStore.list_peers(ws)
-    assert :ok = PeerStore.register_peer(ws, "Peer.Example:8448")
-    assert ["peer.example:8448"] = PeerStore.list_peers(ws)
+
+    assert :ok =
+             PeerStore.register_peers(ws, [
+               "alpha.test",
+               "denied.example",
+               "127.0.0.1",
+               "Peer.Example:8448",
+               "peer.example:8448",
+               "Gamma.Example:8448"
+             ])
+
+    assert Enum.sort(PeerStore.list_peers(ws)) == [
+             "denied.example",
+             "gamma.example:8448",
+             "peer.example:8448"
+           ]
+
     assert :ok = PeerStore.delete_workspace(ws)
     assert [] = PeerStore.list_peers(ws)
 
-    # S2sAuth header grammar boundaries and disabled federation check
     nonce_b64 = Base.url_encode64(:crypto.strong_rand_bytes(16), padding: false)
     sig_b64 = Base.url_encode64("sig", padding: false)
 
