@@ -118,6 +118,7 @@ pub struct DocumentDetails<B: References> {
     backlinks: Option<Vec<DocumentItem>>,
     input: Entity<InputState>,
     message: Option<SharedString>,
+    save_gen: u64,
     _subscription: Subscription,
 }
 
@@ -192,6 +193,7 @@ impl<B: References> DocumentDetails<B> {
             backlinks: None,
             input,
             message: None,
+            save_gen: 0,
             _subscription: subscription,
         };
         details.refresh(window, cx);
@@ -303,12 +305,16 @@ impl<B: References> DocumentDetails<B> {
 
     fn save(&mut self, tags: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
         self.message = None;
+        self.save_gen = self.save_gen.wrapping_add(1);
+        let save_gen = self.save_gen;
         let previous = std::mem::replace(&mut self.tags, tags.clone());
         let reply = self
             .backend
             .set_document_tags(self.workspace, self.resource, tags);
         settle_in(self, window, cx, reply, move |this, result, _, cx| {
-            if let Err(error) = result {
+            if let Err(error) = result
+                && this.save_gen == save_gen
+            {
                 this.tags = previous;
                 this.message = Some(error.into());
             }

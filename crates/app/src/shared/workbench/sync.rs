@@ -127,7 +127,11 @@ impl<B: Hooks> Workbench<B> {
                 this.documents_load_in_flight = None;
             }
             if this.workspace == Some(workspace) && this.documents_load_gen == load_gen {
-                this.set_documents(result.unwrap_or_default());
+                let Ok(documents) = result else {
+                    cx.notify();
+                    return;
+                };
+                this.set_documents(documents);
                 this.documents_loaded = true;
                 let rendered_views: Vec<_> = this
                     .editing
@@ -1767,6 +1771,92 @@ mod tests {
                 !wb.share_dialog_open() && wb.share_panel().is_none(),
                 "closing mobile Share dialog must clear share_dialog_view and drop SharingPanel"
             );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn load_workspace_documents_error_preserves_existing_documents_and_open_tabs(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+            crate::bind_keys(cx);
+        });
+        let backend = crate::testing::TestBackend::new();
+        let doc_id = ItemId([1; 16]);
+        backend.add_workspace(ws_item(WS_A, "Workspace A", true));
+        backend.add_document(WS_A, doc_item(1, "Keep Me"), "Hello");
+
+        let fail_docs = Rc::new(Cell::new(false));
+        let fail_docs_hook = fail_docs.clone();
+        let backend_for_hook = backend.clone();
+        backend.on_documents(move |ws| {
+            if fail_docs_hook.get() {
+                return Box::pin(futures::future::ready(Err("database busy".to_owned())));
+            }
+            let docs = backend_for_hook
+                .documents
+                .borrow()
+                .get(&ws)
+                .cloned()
+                .unwrap_or_default();
+            Box::pin(futures::future::ready(Ok(docs)))
+        });
+
+        let (handle, workbench) = {
+            let backend = backend.clone();
+            crate::shared::open_test_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        Default::default(),
+                        size(px(1000.), px(700.)),
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                |window, cx| cx.new(|cx| Workbench::new(backend, window, cx)),
+            )
+            .expect("open test window")
+        };
+        cx.run_until_parked();
+
+        cx.update_window(handle, |_, window, cx| {
+            workbench.update(cx, |wb, cx| {
+                wb.open_document(doc_id, window, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+
+        assert_eq!(cx.read(|cx| workbench.read(cx).documents.len()), 1);
+        assert!(cx.read(|cx| workbench.read(cx).editor().is_some()));
+
+        // Now simulate a transient backend error when refreshing the document list
+        // while a check for deleted open documents is pending.
+        fail_docs.set(true);
+        cx.update_window(handle, |_, _, cx| {
+            workbench.update(cx, |wb, cx| {
+                wb.pending_open_docs_check = true;
+                wb.load_workspace_documents(WS_A, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+
+        cx.read(|cx| {
+            let wb = workbench.read(cx);
+            assert_eq!(
+                wb.documents.len(),
+                1,
+                "existing documents must not be wiped when backend.documents() fails"
+            );
+            assert_eq!(wb.documents[0].resource, doc_id);
+            assert!(
+                wb.editor().is_some(),
+                "open tab must not be closed when backend.documents() fails"
+            );
+            assert_eq!(wb.editor().unwrap().read(cx).resource(), doc_id);
         });
     }
 }

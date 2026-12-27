@@ -142,3 +142,63 @@ mod links_presence_and_lists;
 mod rendered_blocks_and_search;
 mod rendered_editing;
 mod tabs_and_panes;
+
+#[gpui_kit::test]
+fn out_of_order_rename_does_not_revert_synced_title(cx: &mut TestAppContext) {
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
+
+    use futures::channel::oneshot;
+
+    type PendingRename = (String, oneshot::Sender<Result<(), String>>);
+
+    init(cx);
+    let (backend, _senders) = memory_backend();
+    let renames: Rc<RefCell<VecDeque<PendingRename>>> = Rc::new(RefCell::new(VecDeque::new()));
+    let renames_hook = renames.clone();
+    backend.on_rename(move |_, _, title| {
+        let (tx, rx) = oneshot::channel();
+        renames_hook.borrow_mut().push_back((title, tx));
+        Box::pin(async move { rx.await.unwrap_or_else(|_| Err("dropped".into())) })
+    });
+
+    let (handle, workbench) = open(cx, &backend);
+    act(cx, handle, &workbench, |wb, window, cx| {
+        wb.open_document(ALPHA, window, cx);
+    });
+
+    // Trigger rename("A") then rename("B") while both are in flight.
+    act(cx, handle, &workbench, |wb, window, cx| {
+        let editor = wb.editor().unwrap().clone();
+        editor.update(cx, |ed, cx| {
+            ed.title
+                .update(cx, |t, cx| t.set_value("A".to_owned(), window, cx));
+            ed.save_now(cx);
+            ed.title
+                .update(cx, |t, cx| t.set_value("B".to_owned(), window, cx));
+            ed.save_now(cx);
+        });
+    });
+
+    let (first_title, first_tx) = renames.borrow_mut().pop_front().expect("first rename");
+    let (second_title, second_tx) = renames.borrow_mut().pop_front().expect("second rename");
+    assert_eq!(first_title, "A");
+    assert_eq!(second_title, "B");
+
+    // Newer rename("B") settles first, then older rename("A") settles late.
+    second_tx.send(Ok(())).unwrap();
+    cx.run_until_parked();
+    first_tx.send(Ok(())).unwrap();
+    cx.run_until_parked();
+
+    // Calling save_now() again must NOT dispatch a redundant rename("B"):
+    // synced_title must still be "B", not reverted to "A".
+    act(cx, handle, &workbench, |wb, _, cx| {
+        let editor = wb.editor().unwrap().clone();
+        editor.update(cx, |ed, cx| ed.save_now(cx));
+    });
+    assert!(
+        renames.borrow().is_empty(),
+        "stale rename(\"A\") must not revert synced_title and trigger a spurious rename(\"B\")"
+    );
+}

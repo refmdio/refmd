@@ -219,12 +219,15 @@ impl<B: Backend> DocumentEditor<B> {
         if title != self.synced_title {
             dispatched = true;
             self.title_gen = self.title_gen.wrapping_add(1);
+            let title_gen = self.title_gen;
             let reply = self
                 .backend
                 .rename(self.workspace, self.resource, title.clone());
             settle(self, cx, reply, move |this, result, cx| match result {
                 Ok(()) => {
-                    this.synced_title = title;
+                    if this.title_gen == title_gen {
+                        this.synced_title = title;
+                    }
                     cx.emit(EditorEvent::Saved {
                         title_changed: true,
                     });

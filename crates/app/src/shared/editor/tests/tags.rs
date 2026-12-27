@@ -212,3 +212,99 @@ fn displays_and_activates_inline_and_frontmatter_tags(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(*clicked.borrow(), ["tutorial"]);
 }
+
+#[gpui_kit::test]
+fn out_of_order_failed_tag_save_does_not_clobber_newer_succeeded_save(cx: &mut TestAppContext) {
+    use std::collections::VecDeque;
+
+    use futures::channel::oneshot;
+
+    type PendingTagSave = (Vec<String>, oneshot::Sender<Result<(), String>>);
+
+    struct ControlledTags {
+        inner: Rc<TestBackend>,
+        pending: RefCell<VecDeque<PendingTagSave>>,
+    }
+
+    delegate_backend!(ControlledTags, inner);
+
+    impl References for ControlledTags {
+        fn document_tags(&self, _: ItemId, _: ItemId) -> Reply<Vec<String>> {
+            ready(Ok(Vec::new()))
+        }
+        fn set_document_tags(&self, _: ItemId, _: ItemId, tags: Vec<String>) -> Reply<()> {
+            let (tx, rx) = oneshot::channel();
+            self.pending.borrow_mut().push_back((tags, tx));
+            Box::pin(async move { rx.await.unwrap_or_else(|_| Err("dropped".into())) })
+        }
+        fn workspace_tags(&self, _: ItemId) -> Reply<Vec<String>> {
+            ready(Ok(Vec::new()))
+        }
+        fn backlinks(&self, _: ItemId, _: ItemId) -> Reply<Vec<DocumentItem>> {
+            ready(Ok(Vec::new()))
+        }
+    }
+
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let backend = Rc::new(ControlledTags {
+        inner: TestBackend::new(),
+        pending: RefCell::default(),
+    });
+    let (handle, details) = {
+        let backend = backend.clone();
+        crate::shared::open_test_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    Default::default(),
+                    size(px(500.), px(700.)),
+                ))),
+                ..Default::default()
+            },
+            cx,
+            |window, cx| {
+                cx.new(|cx| {
+                    DocumentDetails::new(backend, WORKSPACE, PLAN, "Plan".into(), window, cx)
+                })
+            },
+        )
+        .expect("open test window")
+    };
+    cx.run_until_parked();
+
+    cx.update_window(handle, |_, window, cx| {
+        details.update(cx, |d, cx| {
+            d.add("alpha".into(), window, cx);
+            d.add("beta".into(), window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    let (first_tags, first_tx) = backend
+        .pending
+        .borrow_mut()
+        .pop_front()
+        .expect("first save");
+    let (second_tags, second_tx) = backend
+        .pending
+        .borrow_mut()
+        .pop_front()
+        .expect("second save");
+    assert_eq!(first_tags, vec!["alpha"]);
+    assert_eq!(second_tags, vec!["alpha", "beta"]);
+
+    // Newer save succeeds first; older save fails later.
+    second_tx.send(Ok(())).unwrap();
+    cx.run_until_parked();
+    first_tx.send(Err("stale network error".into())).unwrap();
+    cx.run_until_parked();
+
+    assert_eq!(
+        cx.read(|cx| details.read(cx).tags().to_vec()),
+        vec!["alpha".to_owned(), "beta".to_owned()],
+        "older failed save must not roll back newer succeeded tags"
+    );
+}

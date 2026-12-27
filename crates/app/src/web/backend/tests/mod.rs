@@ -323,6 +323,15 @@ impl Worker {
             Call::GuestComments { .. } => Answer::Comments {
                 threads: Vec::new(),
             },
+            Call::PostComment { .. } => Answer::Done,
+            Call::Versions { .. } => Answer::Versions {
+                versions: Vec::new(),
+                can_edit: true,
+            },
+            Call::CreateShareLink { .. } => Answer::LinkCreated {
+                id: self.id(),
+                url: Some("https://refmd.example/s/link".into()),
+            },
             Call::SkippedObjects => Answer::SkippedObjects { count: 2 },
             other => return Err(format!("unsupported request: {other:?}")),
         })
@@ -1120,8 +1129,9 @@ fn comments_and_history_go_through_the_worker() {
         Some(3..5),
         "Hi".into(),
     ))
-    .ok();
-    futures::executor::block_on(backend.versions(workspace, resource)).ok();
+    .unwrap();
+    let versions = futures::executor::block_on(backend.versions(workspace, resource)).unwrap();
+    assert!(versions.can_edit);
     let worker = worker.0.borrow();
     let calls = &worker.requests;
     assert!(calls.iter().any(|call| matches!(
@@ -1141,7 +1151,7 @@ fn share_links_carry_their_guest_limit_and_invitee() {
 
     let worker = Rc::new(Memory(RefCell::default()));
     let backend = WebBackend::new(worker.clone(), "https://refmd.example", Status::Online);
-    futures::executor::block_on(backend.create_share_link_with(
+    let (_link_id, url) = futures::executor::block_on(backend.create_share_link_with(
         ItemId([1; 16]),
         ItemId([2; 16]),
         refmd_model::ShareLevel::Edit,
@@ -1152,7 +1162,8 @@ fn share_links_carry_their_guest_limit_and_invitee() {
             password: None,
         },
     ))
-    .ok();
+    .unwrap();
+    assert_eq!(url.as_deref(), Some("https://refmd.example/s/link"));
     let worker = worker.0.borrow();
     assert!(worker.requests.iter().any(|call| matches!(
         call,

@@ -112,6 +112,8 @@ type DocumentTextHook = Rc<dyn Fn(ItemId, ItemId) -> Reply<String>>;
 type SearchHook = Rc<dyn Fn(String) -> Reply<Vec<SearchItem>>>;
 type SettingHook = Rc<dyn Fn(&str) -> Reply<Option<String>>>;
 type SetSettingHook = Rc<dyn Fn(&str, String) -> Reply<()>>;
+type SetTextHook = Rc<dyn Fn(ItemId, ItemId, String) -> Reply<()>>;
+type RenameHook = Rc<dyn Fn(ItemId, ItemId, String) -> Reply<()>>;
 
 /// Configurable in-memory [`Backend`] test adapter.
 ///
@@ -144,6 +146,8 @@ pub struct TestBackend {
     on_search: RefCell<Option<SearchHook>>,
     on_setting: RefCell<Option<SettingHook>>,
     on_set_setting: RefCell<Option<SetSettingHook>>,
+    on_set_text: RefCell<Option<SetTextHook>>,
+    on_rename: RefCell<Option<RenameHook>>,
 }
 
 #[allow(dead_code)]
@@ -174,6 +178,8 @@ impl TestBackend {
             on_search: RefCell::new(None),
             on_setting: RefCell::new(None),
             on_set_setting: RefCell::new(None),
+            on_set_text: RefCell::new(None),
+            on_rename: RefCell::new(None),
         })
     }
 
@@ -277,6 +283,14 @@ impl TestBackend {
         *self.on_set_setting.borrow_mut() = Some(Rc::new(f));
     }
 
+    pub fn on_set_text(&self, f: impl Fn(ItemId, ItemId, String) -> Reply<()> + 'static) {
+        *self.on_set_text.borrow_mut() = Some(Rc::new(f));
+    }
+
+    pub fn on_rename(&self, f: impl Fn(ItemId, ItemId, String) -> Reply<()> + 'static) {
+        *self.on_rename.borrow_mut() = Some(Rc::new(f));
+    }
+
     pub fn next_id(&self) -> ItemId {
         let next = self.next_id.get().wrapping_add(1);
         self.next_id.set(next);
@@ -330,13 +344,6 @@ impl Backend for TestBackend {
             .borrow()
             .get(&(workspace, resource))
             .cloned()
-            .or_else(|| {
-                self.texts
-                    .borrow()
-                    .iter()
-                    .find(|((_, r), _)| *r == resource)
-                    .map(|(_, t)| t.clone())
-            })
             .unwrap_or_default();
         self.reply(Ok(text))
     }
@@ -420,12 +427,18 @@ impl Backend for TestBackend {
     }
 
     fn set_text(&self, workspace: ItemId, resource: ItemId, text: String) -> Reply<()> {
+        if let Some(hook) = self.on_set_text.borrow().as_ref() {
+            return hook(workspace, resource, text);
+        }
         self.save_count.set(self.save_count.get() + 1);
         self.texts.borrow_mut().insert((workspace, resource), text);
         self.reply(Ok(()))
     }
 
     fn rename(&self, workspace: ItemId, resource: ItemId, title: String) -> Reply<()> {
+        if let Some(hook) = self.on_rename.borrow().as_ref() {
+            return hook(workspace, resource, title);
+        }
         let mut docs = self.documents.borrow_mut();
         let doc = docs
             .get_mut(&workspace)

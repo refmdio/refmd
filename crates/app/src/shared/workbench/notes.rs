@@ -140,8 +140,12 @@ impl<B: Hooks> Workbench<B> {
                 if this.focused_document() != target_doc {
                     return;
                 }
-                let Ok(raw) = result else {
-                    return;
+                let raw = match result {
+                    Ok(raw) => raw,
+                    Err(error) => {
+                        notify(window, error, cx);
+                        return;
+                    }
                 };
                 let now_ms = crate::shared::text::now_millis() as i64;
                 let expanded = crate::shared::features::expand_template_at(
@@ -204,7 +208,11 @@ impl<B: Hooks> Workbench<B> {
                                 &templates_cfg,
                             )
                         }
-                        _ => String::new(),
+                        Ok(_) => String::new(),
+                        Err(error) => {
+                            notify(window, error, cx);
+                            return;
+                        }
                     };
                     this.create_daily_note(workspace, parent, today, body, window, cx);
                 },
@@ -235,8 +243,12 @@ impl<B: Hooks> Workbench<B> {
             cx,
             create,
             move |this, result, window, cx| {
-                let Ok(new_id) = result else {
-                    return;
+                let new_id = match result {
+                    Ok(new_id) => new_id,
+                    Err(error) => {
+                        notify(window, error, cx);
+                        return;
+                    }
                 };
                 if body.is_empty() {
                     this.open_item(workspace, new_id, window, cx);
@@ -248,7 +260,11 @@ impl<B: Hooks> Workbench<B> {
                     window,
                     cx,
                     write,
-                    move |this, _, window, cx| {
+                    move |this, result, window, cx| {
+                        if let Err(error) = result {
+                            notify(window, error, cx);
+                            return;
+                        }
                         this.open_item(workspace, new_id, window, cx);
                     },
                 );
@@ -384,8 +400,12 @@ impl<B: Hooks> Workbench<B> {
             cx,
             create,
             move |this, result, window, cx| {
-                let Ok(new_id) = result else {
-                    return;
+                let new_id = match result {
+                    Ok(new_id) => new_id,
+                    Err(error) => {
+                        notify(window, error, cx);
+                        return;
+                    }
                 };
                 let write = this.backend.set_text(workspace, new_id, extracted);
                 crate::shared::backend::settle_in(
@@ -393,7 +413,11 @@ impl<B: Hooks> Workbench<B> {
                     window,
                     cx,
                     write,
-                    move |this, _, window, cx| {
+                    move |this, result, window, cx| {
+                        if let Err(error) = result {
+                            notify(window, error, cx);
+                            return;
+                        }
                         let link = crate::shared::tags::markdown_link(&title, workspace, new_id);
                         if let Some(editor) = this.editor.clone()
                             && editor.read(cx).resource() == current_res
@@ -491,8 +515,12 @@ impl<B: Hooks> Workbench<B> {
             cx,
             read_target,
             move |this, result, window, cx| {
-                let Ok(existing) = result else {
-                    return;
+                let existing = match result {
+                    Ok(existing) => existing,
+                    Err(error) => {
+                        notify(window, error, cx);
+                        return;
+                    }
                 };
                 let merged = if existing.trim().is_empty() {
                     source_text
@@ -505,7 +533,11 @@ impl<B: Hooks> Workbench<B> {
                     window,
                     cx,
                     write,
-                    move |this, _, window, cx| {
+                    move |this, result, window, cx| {
+                        if let Err(error) = result {
+                            notify(window, error, cx);
+                            return;
+                        }
                         this.open_document(target_res, window, cx);
                         notify(
                             window,

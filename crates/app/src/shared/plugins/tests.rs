@@ -570,6 +570,26 @@ fn editor_ext_inline_render_and_rendered_mode(cx: &mut gpui_kit::TestAppContext)
     })
     .unwrap();
     cx.run_until_parked();
+
+    let match_start = f.initial.find("`dice: 2d6`").unwrap() as u64;
+    cx.update_window(f.handle, |_, window, cx| {
+        window.render_frame(cx);
+        let wb = f.workbench.read(cx);
+        assert_eq!(
+            wb.layout().active_tab().map(|tab| tab.mode),
+            Some(crate::shared::layout::Mode::Rendered),
+            "EditRendered must switch the active tab to Rendered mode"
+        );
+        let chip = window.find(gpui_kit::ElementId::NamedInteger(
+            "plugin-inline-org.example.ext-dice".into(),
+            match_start,
+        ));
+        assert!(
+            chip.visible(),
+            "inline plugin chip must be rendered and visible in rendered mode"
+        );
+    })
+    .unwrap();
 }
 
 #[cfg(not(target_arch = "wasm32"))]

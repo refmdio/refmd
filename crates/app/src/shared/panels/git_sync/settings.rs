@@ -44,12 +44,20 @@ pub(super) struct LoadedState {
     tz_offset_minutes: i64,
 }
 
+fn parse_stored_data(value: serde_json::Value) -> Result<Data, GitError> {
+    if value.is_null() || value.as_object().is_some_and(|map| map.is_empty()) {
+        return Ok(Data::default());
+    }
+    serde_json::from_value(value)
+        .map_err(|e| GitError::Host(format!("invalid git sync state: {e}")))
+}
+
 async fn load_workspace_state(
     host: &mut dyn Host,
     workspace: &str,
 ) -> Result<LoadedState, GitError> {
     let raw = host.data_get(workspace).await?;
-    let data: Data = serde_json::from_value(raw).unwrap_or_default();
+    let data = parse_stored_data(raw)?;
     let configured = data.config.is_some();
     let config = data.config.clone().unwrap_or_else(|| Config {
         branch: "main".into(),
@@ -490,12 +498,8 @@ impl<B: Hooks> GitSyncSettingsView<B> {
         config: &Config,
         secret: &str,
     ) -> Result<bool, String> {
-        let mut data: Data = host
-            .data_get(ws_id)
-            .await
-            .ok()
-            .and_then(|v| serde_json::from_value(v).ok())
-            .unwrap_or_default();
+        let raw = host.data_get(ws_id).await.map_err(|e| e.to_string())?;
+        let mut data = parse_stored_data(raw).map_err(|e| e.to_string())?;
         let same_target = data.config.as_ref().is_some_and(|old| {
             old.url == config.url && old.branch == config.branch && old.folder == config.folder
         });
@@ -911,8 +915,8 @@ impl<B: Hooks> GitSyncSettingsView<B> {
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let res = async {
-                let mut data: Data =
-                    serde_json::from_value(host.data_get(&ws_id).await?).unwrap_or_default();
+                let raw = host.data_get(&ws_id).await?;
+                let mut data = parse_stored_data(raw)?;
                 let count = data.state.excluded.len();
                 data.state.excluded.clear();
                 host.data_set(&ws_id, &serde_json::to_value(&data).expect("JSON"))
@@ -952,5 +956,107 @@ impl<B: Hooks> GitSyncSettingsView<B> {
                 .update(cx, |wb, cx| wb.open_document(res_id, window, cx))
                 .ok();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use refmd_git::GitError;
+    use refmd_git::config::Config;
+    use refmd_git::host::{
+        HostFuture, HttpRequest, HttpResponse, SshExecRequest, SshExecResponse, SshKeygenResult,
+    };
+    use serde_json::{Value, json};
+
+    use super::GitSyncSettingsView;
+    use crate::shared::panels::git_sync::{AppGitHost, GitSyncTransport};
+    use crate::testing::TestBackend;
+
+    struct FakeGitTransport {
+        data_get_result: Result<Value, String>,
+        data_set_calls: usize,
+    }
+
+    impl GitSyncTransport for FakeGitTransport {
+        fn engine_call<'a>(
+            &'a mut self,
+            method: &'static str,
+            _params: Value,
+        ) -> HostFuture<'a, Value> {
+            match method {
+                "data.get" => {
+                    let res = self.data_get_result.clone().map_err(GitError::Host);
+                    Box::pin(async move { res })
+                }
+                "data.set" => {
+                    self.data_set_calls += 1;
+                    Box::pin(async { Ok(Value::Null) })
+                }
+                _ => Box::pin(async { Ok(Value::Null) }),
+            }
+        }
+
+        fn fetch<'a>(&'a mut self, _: &'a HttpRequest) -> HostFuture<'a, HttpResponse> {
+            Box::pin(async { Err(GitError::Unsupported("fetch".into())) })
+        }
+
+        fn ssh_exec<'a>(&'a mut self, _: &'a SshExecRequest) -> HostFuture<'a, SshExecResponse> {
+            Box::pin(async { Err(GitError::Unsupported("ssh".into())) })
+        }
+
+        fn ssh_keygen<'a>(&'a mut self, _: &'a str, _: &'a str) -> HostFuture<'a, SshKeygenResult> {
+            Box::pin(async { Err(GitError::Unsupported("keygen".into())) })
+        }
+    }
+
+    #[test]
+    fn persist_config_refuses_to_overwrite_baseline_when_data_get_fails_or_is_corrupt() {
+        let cfg = Config {
+            url: "https://example.com/repo.git".into(),
+            branch: "main".into(),
+            ..Config::default()
+        };
+
+        // 1. data_get returns Err -> must return Err and NOT call data_set.
+        let mut host = AppGitHost(FakeGitTransport {
+            data_get_result: Err("storage unavailable".into()),
+            data_set_calls: 0,
+        });
+        let res = futures::executor::block_on(GitSyncSettingsView::<TestBackend>::persist_config(
+            &mut host, "ws1", &cfg, "",
+        ));
+        assert!(res.is_err(), "persist_config must propagate data_get error");
+        assert_eq!(
+            host.0.data_set_calls, 0,
+            "persist_config must not overwrite baseline state when data_get fails"
+        );
+
+        // 2. data_get returns corrupt/non-object JSON -> must return Err and NOT call data_set.
+        let mut host = AppGitHost(FakeGitTransport {
+            data_get_result: Ok(json!({"state": "not-an-object"})),
+            data_set_calls: 0,
+        });
+        let res = futures::executor::block_on(GitSyncSettingsView::<TestBackend>::persist_config(
+            &mut host, "ws1", &cfg, "",
+        ));
+        assert!(res.is_err(), "persist_config must reject corrupt data");
+        assert_eq!(
+            host.0.data_set_calls, 0,
+            "persist_config must not overwrite baseline state when stored data is corrupt"
+        );
+
+        // 3. data_get returns Value::Null (uninitialized) -> succeeds and writes config.
+        let mut host = AppGitHost(FakeGitTransport {
+            data_get_result: Ok(Value::Null),
+            data_set_calls: 0,
+        });
+        let res = futures::executor::block_on(GitSyncSettingsView::<TestBackend>::persist_config(
+            &mut host, "ws1", &cfg, "",
+        ));
+        assert!(
+            res.is_ok(),
+            "persist_config should initialize from Null: {res:?}"
+        );
+        assert_eq!(host.0.data_set_calls, 1);
     }
 }

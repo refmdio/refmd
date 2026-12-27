@@ -971,3 +971,88 @@ fn share_tabs_and_link_rows_stay_readable_and_switch_pages(cx: &mut TestAppConte
         crate::shared::panels::sharing::SharePage::Links
     );
 }
+
+#[gpui_kit::test]
+fn extract_to_new_note_preserves_source_text_when_set_text_fails(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+        crate::bind_keys(cx);
+    });
+    let (backend, _events) = Fake::new();
+    let workspace = ItemId([1; 16]);
+    let source_doc = ItemId([2; 16]);
+    let original = "Keep this intro.\nImportant paragraph to extract.\nKeep this outro.";
+    let extract_start = original.find("Important").unwrap();
+    let extract_end = extract_start + "Important paragraph to extract.".len();
+    backend
+        .inner
+        .add_workspace(crate::testing::workspace_item(workspace, "WS"));
+    backend.inner.add_document(
+        workspace,
+        crate::testing::document_item(source_doc, "Source"),
+        original,
+    );
+    let backend_for_hook = backend.inner.clone();
+    backend.inner.on_set_text(move |ws, res, text| {
+        if res != source_doc {
+            return later(Err("write failed".to_owned()));
+        }
+        backend_for_hook.texts.borrow_mut().insert((ws, res), text);
+        later(Ok(()))
+    });
+
+    let (handle, workbench) = {
+        let backend = backend.clone();
+        crate::shared::open_test_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend, window, cx))
+        })
+        .expect("open test window")
+    };
+    cx.run_until_parked();
+
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |wb, cx| {
+            wb.open_document(source_doc, window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |wb, cx| {
+            wb.extract_to_new_note(
+                workspace,
+                source_doc,
+                "Extracted".to_owned(),
+                original[extract_start..extract_end].to_owned(),
+                extract_start..extract_end,
+                window,
+                cx,
+            );
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    let editor_text = cx.read(|cx| {
+        workbench
+            .read(cx)
+            .editor()
+            .unwrap()
+            .read(cx)
+            .body()
+            .read(cx)
+            .value()
+            .to_string()
+    });
+    assert_eq!(
+        editor_text, original,
+        "source editor text must remain intact when writing the extracted note fails"
+    );
+    assert_eq!(
+        backend.inner.document_text_sync(workspace, source_doc),
+        original,
+        "source document in backend must not be overwritten on failed extraction"
+    );
+}
