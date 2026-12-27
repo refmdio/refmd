@@ -58,6 +58,7 @@ impl<T: Transport> GitSyncTransport for WebGitTransport<T> {
                 workspaces: vec![workspace],
                 reads: true,
                 writes: true,
+                writes_comments: false,
                 personal: false,
                 context: Vec::new(),
                 method: method.to_owned(),

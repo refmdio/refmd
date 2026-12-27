@@ -52,6 +52,49 @@ impl GuestEngine {
         Ok(encode(&msg))
     }
 
+    pub fn seal_view_presence(
+        &self,
+        resource: Id,
+        plugin: &str,
+        view_id: &str,
+        state_json: Option<&str>,
+        sent: u64,
+        generations: &mut crate::presence::Generations,
+    ) -> Result<Vec<u8>, Error> {
+        let view = self.view.as_ref().ok_or(Error::NoWorkspace)?;
+        if !view.is_v2() {
+            return Err(Error::Refused("workspace migration required"));
+        }
+        let _ = generations;
+        let name = crate::presence::presence_name(self.display_name()?);
+        let (rk_id, key) = self.current_key(resource)?;
+        let connection = self.store.connection();
+        let anchor = crate::presence::encode_view_presence_anchor(plugin, view_id, state_json)?;
+        let state = crate::presence::PresenceState {
+            sent,
+            anchor,
+            head: Vec::new(),
+            name,
+        };
+        let mut base = b"presence-v2:".to_vec();
+        base.extend_from_slice(&self.workspace.0);
+        base.extend_from_slice(&resource.0);
+        base.extend_from_slice(&rk_id.0);
+        let generation = counters::reserve(connection, &base, aead::PRESENCE_V2.as_str(), 1)?;
+        let msg = seal_presence_v2(
+            PresenceContextV2 {
+                workspace: self.workspace,
+                resource,
+                resource_key_id: rk_id,
+            },
+            &encode(&state),
+            &key,
+            &self.certificate_hash,
+            generation,
+        )?;
+        Ok(encode(&msg))
+    }
+
     /// Opens an encoded `PresenceMessage` or `PresenceMessageV2` from another
     /// device or guest. A guest knows other guests by their display names;
     /// members' names are not shown to guests.
@@ -61,7 +104,7 @@ impl GuestEngine {
         bytes: &[u8],
     ) -> Result<crate::presence::Peer, Error> {
         let view = self.view.as_ref().ok_or(Error::NoWorkspace)?;
-        let (device, state, anchor, head) = if view.is_v2() {
+        let (device, state, anchor, head, raw_vp) = if view.is_v2() {
             let msg = decode::<PresenceMessageV2>(bytes).map_err(|_| Error::Refused("presence"))?;
             if msg.context.workspace != self.workspace
                 || msg.context.resource != resource
@@ -84,29 +127,35 @@ impl GuestEngine {
                 return Err(Error::Refused("own presence"));
             }
             let state: crate::presence::PresenceState = decode(&plaintext)?;
-            let text = document::load(
-                self.store.connection(),
-                self.workspace,
-                resource,
-                &self.certificate_hash,
-            )?;
-            let length = text.body().len_unicode();
-            let anchor = text.cursor_offset(&state.anchor).unwrap_or(0).min(length);
-            let head = text
-                .cursor_offset(&state.head)
-                .unwrap_or(anchor)
-                .min(length);
-            (device, state, anchor, head)
+            if let Some(vp) = crate::presence::decode_view_presence_anchor(&state.anchor)? {
+                (device, state, 0, 0, Some(vp))
+            } else {
+                let text = document::load(
+                    self.store.connection(),
+                    self.workspace,
+                    resource,
+                    &self.certificate_hash,
+                )?;
+                let length = text.body().len_unicode();
+                let anchor = text.cursor_offset(&state.anchor).unwrap_or(0).min(length);
+                let head = text
+                    .cursor_offset(&state.head)
+                    .unwrap_or(anchor)
+                    .min(length);
+                (device, state, anchor, head, None)
+            }
         } else {
             let legacy = view.frozen_legacy_v1().ok_or(Error::Refused("presence"))?;
-            crate::presence::open_presence_message(
+            let (d, s, a, h) = crate::presence::open_presence_message(
                 self.store.connection(),
                 legacy,
                 self.workspace,
                 resource,
                 self.certificate_hash,
                 bytes,
-            )?
+            )?;
+            let vp = crate::presence::decode_view_presence_anchor(&s.anchor)?;
+            (d, s, a, h, vp)
         };
         let account = view.directory().accounts.iter().find_map(|(account, log)| {
             log.devices()
@@ -114,6 +163,12 @@ impl GuestEngine {
                 .then_some(*account)
         });
         // A guest knows members by the names they state in presence.
+        let guest_display = if account.is_none() {
+            self.guest_names()?.remove(&device)
+        } else {
+            None
+        };
+        let safe_peer_name = crate::presence::stated_name(&state).or_else(|| guest_display.clone());
         let sender = match account {
             Some(account) => match crate::presence::stated_name(&state) {
                 Some(name) => crate::presence::Sender::StatedMember { account, name },
@@ -123,9 +178,15 @@ impl GuestEngine {
                 },
             },
             None => crate::presence::Sender::Guest {
-                name: self.guest_names()?.remove(&device),
+                name: guest_display,
             },
         };
+        let view_presence = raw_vp.map(|(plugin, view, vp_state)| crate::presence::ViewPresence {
+            plugin,
+            view,
+            peer_name: safe_peer_name,
+            state: vp_state,
+        });
         Ok(crate::presence::Peer {
             device,
             account,
@@ -133,6 +194,7 @@ impl GuestEngine {
             anchor,
             head,
             sent: state.sent,
+            view_presence,
         })
     }
 }

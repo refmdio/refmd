@@ -234,6 +234,7 @@ fn ui_desktop_engine_mutex_contention() {
         workspaces: BTreeSet::from([ws]),
         reads: true,
         writes: false,
+        writes_comments: false,
         personal: false,
         context: BTreeSet::new(),
     };

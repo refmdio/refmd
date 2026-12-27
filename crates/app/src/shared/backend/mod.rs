@@ -180,6 +180,17 @@ pub trait Backend: 'static {
     /// offsets of its text.
     fn send_presence(&self, _workspace: ItemId, _resource: ItemId, _anchor: usize, _head: usize) {}
 
+    /// Ephemeral plugin `view.presence` scoped to `(workspace, resource, plugin, view)`.
+    fn send_view_presence(
+        &self,
+        _workspace: ItemId,
+        _resource: ItemId,
+        _plugin: String,
+        _view: String,
+        _state: Option<String>,
+    ) {
+    }
+
     /// This device closed a document.
     fn close_presence(&self, _workspace: ItemId, _resource: ItemId) {}
 

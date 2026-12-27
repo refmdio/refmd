@@ -377,6 +377,15 @@ pub enum Call {
         anchor: u64,
         head: u64,
     },
+    /// Ephemeral plugin view presence scoped to `(workspace, resource, plugin, view)`.
+    SendViewPresence {
+        workspace: String,
+        resource: String,
+        plugin: String,
+        view: String,
+        /// Serialized JSON state (`<= 4 KiB`), or `None` on departure.
+        state: Option<String>,
+    },
     ClosePresence {
         workspace: String,
         resource: String,
@@ -697,11 +706,13 @@ pub enum Call {
         types: Vec<String>,
         /// The workspaces whose documents the user lets the plugin use.
         workspaces: Vec<String>,
-        /// Whether `documents:read` and `documents:write` are granted.
+        /// Whether `documents:read`, `documents:write`, and `comments:write` are granted.
         #[serde(default)]
         reads: bool,
         #[serde(default)]
         writes: bool,
+        #[serde(default)]
+        writes_comments: bool,
         /// Whether the request comes from a plugin running in personal scope
         /// (enforces `Permission::PersonalPlugins` per workspace).
         #[serde(default)]
@@ -1026,7 +1037,7 @@ pub enum WorkerMessage {
     /// Every scope has caught up since the connection started.
     CaughtUp,
     /// Another person's caret and selection in an open document, as
-    /// character offsets of its text.
+    /// character offsets of its text (or ephemeral plugin `view.presence`).
     Presence {
         workspace: String,
         resource: String,
@@ -1034,7 +1045,20 @@ pub enum WorkerMessage {
         sender: PresenceSender,
         anchor: u64,
         head: u64,
+        #[serde(default)]
+        view_presence: Option<ViewPresenceWire>,
     },
+}
+
+/// Ephemeral plugin `view.presence` payload relayed over `PresenceV2`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ViewPresenceWire {
+    pub plugin: String,
+    pub view: String,
+    /// Voluntary display name only (never raw email addresses).
+    pub peer_name: Option<String>,
+    /// Serialized JSON state (`None` on departure).
+    pub state: Option<String>,
 }
 
 /// Who sent a presence message; the page names the person in the

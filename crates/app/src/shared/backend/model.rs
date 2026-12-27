@@ -74,7 +74,20 @@ pub struct SearchItem {
     pub line: Option<usize>,
 }
 
-/// Another person's caret and selection in an open document.
+/// Ephemeral plugin `view.presence` state update from another peer viewing the
+/// same `(workspace, resource, plugin, view)`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ViewPresenceUpdate {
+    pub plugin: String,
+    pub view: String,
+    /// Voluntary display name only (never raw email addresses).
+    pub peer_name: Option<String>,
+    /// Serialized JSON state, or `None` on departure.
+    pub state: Option<String>,
+}
+
+/// Another person's caret and selection in an open document (or ephemeral
+/// plugin `view.presence`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PresenceUpdate {
     pub workspace: ItemId,
@@ -86,6 +99,8 @@ pub struct PresenceUpdate {
     /// Character offsets in the document's text.
     pub anchor: usize,
     pub head: usize,
+    /// Present when this frame carries ephemeral plugin `view.presence`.
+    pub view_presence: Option<ViewPresenceUpdate>,
 }
 
 /// Whose caret another one is.

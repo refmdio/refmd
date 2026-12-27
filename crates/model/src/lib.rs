@@ -230,6 +230,7 @@ mod tests {
                 },
                 anchor: 1,
                 head: 2,
+                view_presence: None,
             },
         ];
         for message in messages {

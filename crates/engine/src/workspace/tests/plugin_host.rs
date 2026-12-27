@@ -31,6 +31,7 @@ fn plugins_read_and_change_only_what_the_user_lets_them() {
         workspaces: BTreeSet::from([granted]),
         reads: true,
         writes: true,
+        writes_comments: false,
         personal: false,
         context: BTreeSet::new(),
     };
@@ -450,6 +451,7 @@ fn granted(workspace: crate::Id) -> PluginScope {
         workspaces: BTreeSet::from([workspace]),
         reads: true,
         writes: true,
+        writes_comments: false,
         personal: false,
         context: BTreeSet::new(),
     }
@@ -984,6 +986,7 @@ fn personal_plugins_and_export_permissions_are_enforced_by_role() {
         workspaces: BTreeSet::new(),
         reads: false,
         writes: false,
+        writes_comments: false,
         personal: false,
         context: BTreeSet::from([
             workspace_id(workspace),
@@ -1067,6 +1070,7 @@ fn data_patch_merges_concurrent_e2ee_edits_across_devices_and_enforces_scope_lim
         workspaces: BTreeSet::from([workspace]),
         reads: false,
         writes: false,
+        writes_comments: false,
         personal: false,
         context: BTreeSet::from([ws_id.clone()]),
     };
@@ -1165,4 +1169,299 @@ fn data_patch_merges_concurrent_e2ee_edits_across_devices_and_enforces_scope_lim
             )
             .is_ok()
     );
+}
+
+#[test]
+fn links_history_and_comments_enforce_grants_utf8_boundaries_and_email_privacy() {
+    use crate::store::{DatabaseKey, Store};
+
+    let mut server = LocalServer::default();
+    let mut alice =
+        Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap()).unwrap();
+    alice.create_account(1).unwrap();
+    server.sync(&mut alice).unwrap();
+    let mut bob =
+        Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap()).unwrap();
+    let b_acc = bob.create_account(1).unwrap().account;
+    server.sync(&mut bob).unwrap();
+    for rec in bob.account_records(b_acc).unwrap() {
+        alice.add_account_record(b_acc, &rec).unwrap();
+    }
+    let workspace = alice.create_workspace("Engineering", 2).unwrap();
+    server.sync(&mut alice).unwrap();
+
+    let editor_role = alice
+        .roles(workspace)
+        .unwrap()
+        .into_iter()
+        .find(|(_, name, _)| name == "Editor")
+        .unwrap()
+        .0;
+    let viewer_role = alice
+        .roles(workspace)
+        .unwrap()
+        .into_iter()
+        .find(|(_, name, _)| name == "Viewer")
+        .unwrap()
+        .0;
+    // Bob is added by private email WITHOUT setting a published display name.
+    alice
+        .add_member_by_address(workspace, b_acc, "bob.secret@example.com", editor_role, 3)
+        .unwrap();
+    let mut carol =
+        Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap()).unwrap();
+    let c_acc = carol.create_account(1).unwrap().account;
+    server.sync(&mut carol).unwrap();
+    for rec in carol.account_records(c_acc).unwrap() {
+        alice.add_account_record(c_acc, &rec).unwrap();
+    }
+    alice
+        .add_member_by_address(workspace, c_acc, "carol@example.com", viewer_role, 4)
+        .unwrap();
+    alice.set_display_name("Alice Author", 5).unwrap();
+    server.sync(&mut alice).unwrap();
+    for _ in 0..3 {
+        server.sync(&mut bob).unwrap();
+        server.sync(&mut carol).unwrap();
+    }
+
+    let arch = alice
+        .create_document(workspace, "Architecture", KIND_MARKDOWN, None, 6)
+        .unwrap();
+    let spec = alice
+        .create_document(workspace, "Plugin Spec", KIND_MARKDOWN, None, 7)
+        .unwrap();
+    let arch_id = document_id(workspace, arch);
+    let spec_id = document_id(workspace, spec);
+
+    // Multi-byte UTF-8 body with both `refmd://items/...` link and `[[Title]]` wikilink.
+    let item_url = crate::transfer::item_link(workspace, arch);
+    let v1_text = "初期ドラフト";
+    alice
+        .set_document_text(workspace, spec, v1_text, 8)
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+    server.sync(&mut bob).unwrap();
+    let v2_text = format!(
+        "日本語レビュー: [設計書]({item_url}) と [[Architecture#overview|Arch]] と [[Missing]]"
+    );
+    bob.set_document_text(workspace, spec, &v2_text, 9).unwrap();
+    let wiki_only = alice
+        .create_document(workspace, "Notes", KIND_MARKDOWN, None, 10)
+        .unwrap();
+    alice
+        .set_document_text(workspace, wiki_only, "参照: [[Plugin Spec]]", 11)
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+    server.sync(&mut bob).unwrap();
+    server.sync(&mut alice).unwrap();
+    server.sync(&mut carol).unwrap();
+
+    let read_only_scope = PluginScope {
+        plugin: "com.example.graph".into(),
+        types: Vec::new(),
+        workspaces: BTreeSet::from([workspace]),
+        reads: true,
+        writes: false,
+        writes_comments: false,
+        personal: false,
+        context: BTreeSet::new(),
+    };
+
+    // 1. `links.outgoing` & `links.backlinks` resolve both `refmd://items/...` and `[[Title]]`.
+    let outgoing = alice
+        .plugin_host_call(
+            &read_only_scope,
+            "links.outgoing",
+            &json!({ "document": spec_id }),
+            12,
+        )
+        .unwrap()
+        .value;
+    let out_arr = outgoing.as_array().unwrap();
+    assert_eq!(out_arr.len(), 3, "{outgoing}");
+    assert_eq!(out_arr[0]["document"], arch_id);
+    assert_eq!(out_arr[1]["document"], arch_id);
+    assert_eq!(out_arr[1]["text"], "Arch");
+    assert!(out_arr[2]["document"].is_null());
+
+    let backlinks_arch = alice
+        .plugin_host_call(
+            &read_only_scope,
+            "links.backlinks",
+            &json!({ "document": arch_id }),
+            12,
+        )
+        .unwrap()
+        .value;
+    assert_eq!(backlinks_arch.as_array().unwrap().len(), 1);
+    assert_eq!(backlinks_arch[0]["document"], spec_id);
+
+    let backlinks_spec = alice
+        .plugin_host_call(
+            &read_only_scope,
+            "links.backlinks",
+            &json!({ "document": spec_id }),
+            12,
+        )
+        .unwrap()
+        .value;
+    assert_eq!(backlinks_spec.as_array().unwrap().len(), 1);
+    assert_eq!(
+        backlinks_spec[0]["document"],
+        document_id(workspace, wiki_only)
+    );
+
+    // 2. `history.list` & `history.get` reconstruct versions and NEVER leak Bob's private email!
+    let history = alice
+        .plugin_host_call(
+            &read_only_scope,
+            "history.list",
+            &json!({ "document": spec_id }),
+            13,
+        )
+        .unwrap()
+        .value;
+    let hist_str = history.to_string();
+    assert!(
+        !hist_str.contains("bob.secret@example.com"),
+        "history.list must never leak member email addresses: {hist_str}"
+    );
+    let hist_arr = history.as_array().unwrap();
+    assert!(hist_arr.len() >= 2);
+    let mut texts = Vec::new();
+    for entry in hist_arr {
+        let ver_tok = entry["version"].as_str().unwrap();
+        let snap = alice
+            .plugin_host_call(
+                &read_only_scope,
+                "history.get",
+                &json!({ "document": spec_id, "version": ver_tok }),
+                13,
+            )
+            .unwrap()
+            .value;
+        texts.push(snap["text"].as_str().unwrap().to_owned());
+    }
+    assert!(texts.iter().any(|t| t == v1_text));
+    assert!(texts.iter().any(|t| t == &v2_text));
+
+    // 3. `comments.create` / `comments.resolve` require `comments:write` AND `Permission::Comment`,
+    //    convert UTF-8 byte offsets <-> Unicode char offsets accurately, and never leak emails.
+    assert_eq!(
+        alice
+            .plugin_host_call(
+                &read_only_scope,
+                "comments.create",
+                &json!({ "document": spec_id, "text": "Needs grant" }),
+                14,
+            )
+            .unwrap_err()
+            .code,
+        "denied"
+    );
+    let comment_scope = PluginScope {
+        writes_comments: true,
+        ..read_only_scope.clone()
+    };
+    // Viewer Carol lacks `Permission::Comment` even when plugin holds `comments:write`!
+    assert_eq!(
+        carol
+            .plugin_host_call(
+                &comment_scope,
+                "comments.create",
+                &json!({ "document": spec_id, "text": "Viewer blocked" }),
+                14,
+            )
+            .unwrap_err()
+            .code,
+        "denied"
+    );
+
+    // Mid-character UTF-8 byte offset (`"日"` is bytes 0..3; offset 1 is invalid).
+    assert_eq!(
+        bob.plugin_host_call(
+            &comment_scope,
+            "comments.create",
+            &json!({
+                "document": spec_id,
+                "text": "Bad UTF-8 offset",
+                "range": { "start": 1, "end": 6 },
+            }),
+            15,
+        )
+        .unwrap_err()
+        .code,
+        "invalid"
+    );
+
+    // Valid UTF-8 byte range covering `"レビュー"` after `"日本語"` (bytes 9..21).
+    let target_word = "レビュー";
+    let byte_start = v2_text.find(target_word).unwrap();
+    let byte_end = byte_start + target_word.len();
+    let created_comment = bob
+        .plugin_host_call(
+            &comment_scope,
+            "comments.create",
+            &json!({
+                "document": spec_id,
+                "text": "表現を統一しましょう",
+                "range": { "start": byte_start, "end": byte_end },
+            }),
+            16,
+        )
+        .unwrap();
+    assert!(created_comment.wrote);
+    let thread_tok = created_comment.value["thread"].as_str().unwrap().to_owned();
+
+    server.sync(&mut bob).unwrap();
+    server.sync(&mut alice).unwrap();
+
+    // Reply + resolve from Alice, then verify `comments.list` byte offsets & email privacy!
+    alice
+        .plugin_host_call(
+            &comment_scope,
+            "comments.create",
+            &json!({
+                "document": spec_id,
+                "thread": thread_tok,
+                "text": "対応しました",
+            }),
+            17,
+        )
+        .unwrap();
+    alice
+        .plugin_host_call(
+            &comment_scope,
+            "comments.resolve",
+            &json!({
+                "document": spec_id,
+                "thread": thread_tok,
+                "resolved": true,
+            }),
+            18,
+        )
+        .unwrap();
+
+    let listed_comments = alice
+        .plugin_host_call(
+            &comment_scope,
+            "comments.list",
+            &json!({ "document": spec_id }),
+            19,
+        )
+        .unwrap()
+        .value;
+    let comments_raw = listed_comments.to_string();
+    assert!(
+        !comments_raw.contains("bob.secret@example.com"),
+        "comments.list must never leak member email addresses: {comments_raw}"
+    );
+    let t0 = &listed_comments[0];
+    assert_eq!(t0["resolved"], true);
+    assert_eq!(t0["range"]["start"], byte_start);
+    assert_eq!(t0["range"]["end"], byte_end);
+    assert_eq!(t0["comments"].as_array().unwrap().len(), 2);
+    assert_eq!(t0["comments"][0]["author"], serde_json::Value::Null);
+    assert_eq!(t0["comments"][1]["author"], "Alice Author");
 }

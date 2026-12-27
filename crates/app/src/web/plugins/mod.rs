@@ -528,6 +528,7 @@ impl WebPlugins {
             method.as_str(),
             "view.update"
                 | "view.timer"
+                | "view.presence"
                 | "workspace.tabs"
                 | "commands.list"
                 | "commands.run"
@@ -535,6 +536,14 @@ impl WebPlugins {
                 | "settings.set"
                 | "progress.set"
         ) {
+            if method == "view.presence"
+                && access.personal
+                && !self.active_workspace_allows_personal.get()
+            {
+                return failed(PluginError::denied(
+                    "personal plugins with presence access are not permitted in this workspace",
+                ));
+            }
             let types = entry.document_types();
             let context: std::collections::BTreeSet<String> = context.into_iter().collect();
             let caller = crate::shared::plugins::client::Caller {
@@ -562,6 +571,7 @@ impl WebPlugins {
             workspaces: access.workspaces.iter().cloned().collect(),
             reads: grants.allows(&refmd_plugins::capability::Capability::ReadDocuments),
             writes: grants.allows(&refmd_plugins::capability::Capability::WriteDocuments),
+            writes_comments: grants.allows(&refmd_plugins::capability::Capability::WriteComments),
             personal: access.personal,
             context,
             method,

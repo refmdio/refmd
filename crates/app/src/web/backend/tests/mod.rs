@@ -155,6 +155,7 @@ impl Worker {
             Call::TrashDocument { .. }
             | Call::OpenPresence { .. }
             | Call::SendPresence { .. }
+            | Call::SendViewPresence { .. }
             | Call::ClosePresence { .. } => Answer::Done,
             Call::Members { .. } => Answer::Members {
                 members: vec![
@@ -695,6 +696,7 @@ fn settings_and_presence_go_through_the_worker() {
         sender,
         anchor: 1,
         head: 4,
+        view_presence: None,
     };
     let member = ItemId([5; 16]);
     backend.report(report(refmd_model::PresenceSender::Member {

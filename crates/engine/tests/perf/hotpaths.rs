@@ -873,6 +873,7 @@ fn engine_hotpaths_baseline() {
         workspaces: BTreeSet::from([workspace]),
         reads: true,
         writes: true,
+        writes_comments: false,
         personal: false,
         context: BTreeSet::new(),
     };

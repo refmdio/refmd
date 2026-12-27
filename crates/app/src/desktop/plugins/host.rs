@@ -56,10 +56,11 @@ pub struct HostServices {
     insertions: Arc<Mutex<Vec<crate::shared::plugins::Insertion>>>,
     /// What it opened in answer to the user.
     openings: Arc<Mutex<Vec<crate::shared::plugins::Opened>>>,
-    /// Whether `documents:read` and `documents:write` are granted, which
-    /// the engine checks again.
+    /// Whether `documents:read`, `documents:write`, and `comments:write` are
+    /// granted, which the engine checks again.
     reads: bool,
     writes: bool,
+    writes_comments: bool,
     /// Whether this plugin instance runs in personal scope (so document access
     /// and network calls are gated by `Permission::PersonalPlugins`).
     personal: bool,
@@ -101,6 +102,7 @@ impl HostServices {
             openings: Arc::default(),
             reads: false,
             writes: false,
+            writes_comments: false,
             personal: false,
             active_workspace: None,
             forbidden_origin: None,
@@ -228,6 +230,7 @@ impl HostServices {
         self.types = types;
         self.reads = grants.allows(&Capability::ReadDocuments);
         self.writes = grants.allows(&Capability::WriteDocuments);
+        self.writes_comments = grants.allows(&Capability::WriteComments);
         self.insertions = insertions;
         self.openings = openings;
         self.client_calls = client_calls;
@@ -246,6 +249,7 @@ impl HostServices {
             workspaces: self.workspaces.clone(),
             reads: self.reads,
             writes: self.writes,
+            writes_comments: self.writes_comments,
             personal: self.personal,
             context: self.context.clone(),
         };
@@ -289,6 +293,9 @@ impl Services for HostServices {
     }
 
     fn client(&mut self, method: &str, params: &Value, reads: bool) -> Result<Value, PluginError> {
+        if method == "view.presence" {
+            self.check_personal_network_allowed()?;
+        }
         let workspaces: BTreeSet<String> = self
             .workspaces
             .iter()

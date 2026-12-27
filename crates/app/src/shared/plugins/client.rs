@@ -59,6 +59,11 @@ pub enum Asked {
         id: String,
         spec: Option<(u64, bool)>,
     },
+    /// Ephemeral `view.presence` state (`None` clears / departs).
+    ViewPresence {
+        instance: String,
+        state: Option<String>,
+    },
     /// A command of the client's, in answer to the user.
     Run { command: Command },
     /// Its settings on the device, to keep.
@@ -465,6 +470,47 @@ impl ClientCalls {
                     instance: instance.to_owned(),
                     id: id.to_owned(),
                     spec,
+                });
+                drop(state);
+                let _ = self.wake.unbounded_send(());
+                Ok(json!({}))
+            }
+            "view.presence" => {
+                let instance = params["instance"].as_str().unwrap_or_default();
+                let Some(raw_state) = params.get("state") else {
+                    return Err(PluginError::invalid(
+                        "state is required (JSON value or null)",
+                    ));
+                };
+                let serialized = if raw_state.is_null() {
+                    None
+                } else {
+                    let text = serde_json::to_string(raw_state)
+                        .map_err(|err| PluginError::invalid(err.to_string()))?;
+                    if text.len() > refmd_plugins::dispatch::MAX_VIEW_PRESENCE_BYTES {
+                        return Err(PluginError::limit("view.presence state exceeds 4096 bytes"));
+                    }
+                    Some(text)
+                };
+                let mut state = self.state();
+                if state.views.get(instance).map(String::as_str) != Some(caller.plugin) {
+                    return Err(PluginError::new(
+                        "not_found",
+                        "the instance is not a view of the plugin's that is shown",
+                    ));
+                }
+                state.asked.retain(|item| {
+                    !matches!(
+                        item,
+                        Asked::ViewPresence {
+                            instance: ex_inst,
+                            ..
+                        } if ex_inst == instance
+                    )
+                });
+                state.asked.push(Asked::ViewPresence {
+                    instance: instance.to_owned(),
+                    state: serialized,
                 });
                 drop(state);
                 let _ = self.wake.unbounded_send(());
@@ -878,5 +924,53 @@ mod tests {
         calls.cancel_plugin_streams("org.example.board");
         assert_eq!(cancelled_count.load(Ordering::SeqCst), 4);
         calls.finish_stream(&s4);
+
+        // `view.presence` enforces view ownership, 4 KiB state cap, and coalescing.
+        calls.set_view("30", Some("org.example.board"));
+        assert_eq!(
+            calls
+                .call(
+                    &caller,
+                    "view.presence",
+                    &json!({ "instance": "99", "state": { "x": 1 } }),
+                )
+                .unwrap_err()
+                .code,
+            "not_found"
+        );
+        assert_eq!(
+            calls
+                .call(
+                    &caller,
+                    "view.presence",
+                    &json!({ "instance": "30", "state": { "pad": "z".repeat(4096) } }),
+                )
+                .unwrap_err()
+                .code,
+            "limit"
+        );
+        let _ = calls.take_asked();
+        calls
+            .call(
+                &caller,
+                "view.presence",
+                &json!({ "instance": "30", "state": { "x": 1 } }),
+            )
+            .unwrap();
+        calls
+            .call(
+                &caller,
+                "view.presence",
+                &json!({ "instance": "30", "state": { "x": 2 } }),
+            )
+            .unwrap();
+        let asked = calls.take_asked();
+        assert_eq!(
+            asked,
+            vec![Asked::ViewPresence {
+                instance: "30".into(),
+                state: Some(r#"{"x":2}"#.into()),
+            }]
+        );
     }
 }

@@ -32,6 +32,7 @@ fn others_carets_show_and_this_device_s_are_sent(cx: &mut TestAppContext) {
             },
             anchor: 0,
             head: 4,
+            view_presence: None,
         })
         .unwrap();
     cx.run_until_parked();

@@ -20,6 +20,12 @@ type Document = (Id, Id);
 enum Command {
     Open(Document),
     Update(Document, usize, usize),
+    ViewPresence {
+        document: Document,
+        plugin: String,
+        view: String,
+        state: Option<String>,
+    },
     Close(Document),
 }
 
@@ -81,6 +87,27 @@ impl PresenceHub {
             .send(Command::Update((workspace, resource), anchor, head));
     }
 
+    /// Sends ephemeral plugin `view.presence` (`state == None` on departure)
+    /// over the document's `PresenceV2` channel.
+    pub fn send_view_presence(
+        &self,
+        workspace: Id,
+        resource: Id,
+        plugin: String,
+        view: String,
+        state: Option<String>,
+    ) {
+        if let Ok(mut open) = self.open.lock() {
+            open.entry((workspace, resource)).or_insert(None);
+        }
+        let _ = self.commands.send(Command::ViewPresence {
+            document: (workspace, resource),
+            plugin,
+            view,
+            state,
+        });
+    }
+
     /// Leaves the presence of a document that this device closed.
     pub fn close(&self, workspace: Id, resource: Id) {
         if let Ok(mut open) = self.open.lock() {
@@ -136,6 +163,26 @@ impl PresenceHub {
                     }
                     self.send(&engine, &joined, &mut generations, document, anchor, head)
                         .await;
+                }
+                Command::ViewPresence {
+                    document,
+                    plugin,
+                    view,
+                    state,
+                } => {
+                    if !joined.contains_key(&document) {
+                        self.join(&engine, client, &mut joined, document).await;
+                    }
+                    self.send_view(
+                        &engine,
+                        &joined,
+                        &mut generations,
+                        document,
+                        &plugin,
+                        &view,
+                        state.as_deref(),
+                    )
+                    .await;
                 }
                 Command::Close(document) => {
                     if let Some(channel) = joined.remove(&document) {
@@ -215,6 +262,42 @@ impl PresenceHub {
                     (anchor, head),
                     sent,
                     override_name.as_deref(),
+                    generations,
+                )
+                .ok()
+        });
+        if let Some(bytes) = sealed {
+            let _ = channel.cast("presence", Payload::Binary(bytes)).await;
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn send_view(
+        &self,
+        engine: &Arc<Mutex<Engine>>,
+        joined: &BTreeMap<Document, NativeChannel>,
+        generations: &mut Generations,
+        document: Document,
+        plugin: &str,
+        view: &str,
+        state: Option<&str>,
+    ) {
+        let Some(channel) = joined.get(&document) else {
+            return;
+        };
+        let sent = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_millis() as u64)
+            .unwrap_or(0);
+        let sealed = engine.lock().ok().and_then(|engine| {
+            engine
+                .seal_view_presence(
+                    document.0,
+                    document.1,
+                    plugin,
+                    view,
+                    state,
+                    sent,
                     generations,
                 )
                 .ok()

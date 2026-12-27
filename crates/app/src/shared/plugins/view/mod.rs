@@ -22,7 +22,7 @@ mod helpers;
 mod tests;
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::hash::Hasher as _;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
@@ -85,6 +85,8 @@ const MAX_VIEW_ACTION_LABEL_CHARS: usize = 64;
 const MAX_TRIGGER_BOUNDS: usize = 256;
 
 static NEXT_INSTANCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+pub(super) type PresenceDepartHook = Rc<RefCell<Option<Box<dyn FnMut()>>>>;
 
 pub struct PluginView {
     host: Host,
@@ -203,6 +205,17 @@ pub struct PluginView {
     /// Identifier of a `"timer"` event currently in flight to the plugin, used
     /// to coalesce overlapping periodic ticks.
     in_flight_timer: Option<String>,
+    /// Departure callback invoked on view close or document switch after this
+    /// view has broadcast non-null `view.presence`.
+    presence_depart: PresenceDepartHook,
+    last_presence_sent_ms: Option<i64>,
+    pending_outbound_presence: Option<Option<String>>,
+    presence_throttle_task: Option<Task<()>>,
+    /// Active peers currently viewing this exact `(document, plugin, view)`:
+    /// `peer_device_id -> (peer_display_name, state_json, received_at_ms)`.
+    peer_presence: BTreeMap<String, (Option<String>, Value, i64)>,
+    pending_presence_notify: bool,
+    presence_ttl_task: Option<Task<()>>,
     /// Text views of `refmd-markdown` elements, by element, with the
     /// source their marks were highlighted on.
     markdowns: RefCell<HashMap<String, MarkdownEntry>>,

@@ -1,7 +1,7 @@
 //! Constructors, context management, capability checks, and session lifecycle for [`super::PluginView`].
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -61,10 +61,16 @@ impl PluginView {
         if let Some(calls) = host.client_calls() {
             calls.set_view(&instance, Some(&plugin));
         }
-        // The plugin forgets the instance once it is gone.
+        let presence_depart: super::PresenceDepartHook = Rc::default();
+        // The plugin forgets the instance once it is gone, and any active
+        // `view.presence` session broadcasts an immediate departure.
         cx.on_release({
             let (host, plugin, instance) = (host.clone(), plugin.clone(), instance.clone());
+            let presence_depart = presence_depart.clone();
             move |_, cx| {
+                if let Some(mut depart) = presence_depart.borrow_mut().take() {
+                    depart();
+                }
                 if let Some(calls) = host.client_calls() {
                     calls.set_view(&instance, None);
                 }
@@ -143,6 +149,13 @@ impl PluginView {
             ticking: None,
             user_timers: HashMap::new(),
             in_flight_timer: None,
+            presence_depart,
+            last_presence_sent_ms: None,
+            pending_outbound_presence: None,
+            presence_throttle_task: None,
+            peer_presence: BTreeMap::new(),
+            pending_presence_notify: false,
+            presence_ttl_task: None,
             markdowns: RefCell::default(),
             attachment_images: Arc::default(),
             attachment_generation: 0,
@@ -548,6 +561,10 @@ impl PluginView {
         &self.plugin
     }
 
+    pub fn view_id(&self) -> &str {
+        &self.view
+    }
+
     pub fn document(&self) -> Option<&str> {
         self.document.as_deref()
     }
@@ -675,6 +692,15 @@ impl PluginView {
     }
 
     fn reset_transient_session(&mut self) {
+        if let Some(mut depart) = self.presence_depart.borrow_mut().take() {
+            depart();
+        }
+        self.presence_throttle_task = None;
+        self.pending_outbound_presence = None;
+        self.last_presence_sent_ms = None;
+        self.peer_presence.clear();
+        self.pending_presence_notify = false;
+        self.presence_ttl_task = None;
         self.session_generation = self.session_generation.wrapping_add(1);
         self.queue.clear();
         self.input_debounce.clear();

@@ -119,6 +119,7 @@ impl PluginView {
                     Event(u64, PluginReply),
                     Open(u64, PluginReply),
                     Theme(u64, u64, PluginReply),
+                    Presence(u64, PluginReply),
                 }
                 let next = this
                     .update(cx, |this, cx| {
@@ -184,6 +185,37 @@ impl PluginView {
                                 cx,
                             );
                             return Some(NextOp::Theme(session_gen, generation, reply));
+                        }
+                        if this.pending_presence_notify {
+                            this.pending_presence_notify = false;
+                            let now = now_millis();
+                            this.peer_presence
+                                .retain(|_, (_, _, ts)| now - *ts < VIEW_PRESENCE_TTL_MS);
+                            let peers: Vec<Value> = this
+                                .peer_presence
+                                .iter()
+                                .map(|(peer_id, (name, state, _))| {
+                                    json!({
+                                        "peer": peer_id,
+                                        "name": name,
+                                        "state": state,
+                                    })
+                                })
+                                .collect();
+                            let mut params = json!({
+                                "instance": this.instance,
+                                "view": this.view,
+                                "peers": peers,
+                            });
+                            this.give(&mut params);
+                            let reply = this.host.request(
+                                &this.plugin,
+                                "view.presence",
+                                params,
+                                this.context(),
+                                cx,
+                            );
+                            return Some(NextOp::Presence(session_gen, reply));
                         }
                         this.sending = false;
                         this.busy = false;
@@ -265,6 +297,29 @@ impl PluginView {
                                 if this.session_generation == session_gen
                                     && this.theme_generation == generation
                                     && let Ok(answer) = result
+                                {
+                                    this.answer(answer, cx);
+                                    cx.emit(PluginViewEvent::Answered);
+                                }
+                            })
+                            .is_ok();
+                        if !ok {
+                            return;
+                        }
+                    }
+                    NextOp::Presence(session_gen, reply) => {
+                        let result = reply.await;
+                        let wrote = host.take_wrote();
+                        let ok = this
+                            .update(cx, |this, cx| {
+                                if wrote {
+                                    cx.emit(PluginViewEvent::Wrote);
+                                }
+                                if this.session_generation == session_gen
+                                    && let Ok(answer) = result
+                                    && answer.is_object()
+                                    && (answer.get("template").is_some()
+                                        || answer.get("updates").is_some())
                                 {
                                     this.answer(answer, cx);
                                     cx.emit(PluginViewEvent::Answered);
@@ -412,4 +467,118 @@ impl PluginView {
         });
         self.user_timers.insert(id, task);
     }
+
+    /// Throttles outbound `view.presence` broadcasts to at most 10 Hz (100 ms)
+    /// per view instance while delivering `None` departure frames immediately.
+    pub fn schedule_outbound_presence(
+        &mut self,
+        state: Option<String>,
+        send_fn: std::rc::Rc<dyn Fn(Option<String>)>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(state_json) = state else {
+            self.presence_throttle_task = None;
+            self.pending_outbound_presence = None;
+            *self.presence_depart.borrow_mut() = None;
+            self.last_presence_sent_ms = Some(now_millis());
+            send_fn(None);
+            return;
+        };
+        *self.presence_depart.borrow_mut() = Some({
+            let send_fn = send_fn.clone();
+            Box::new(move || send_fn(None))
+        });
+        let now = now_millis();
+        let elapsed = self
+            .last_presence_sent_ms
+            .map(|last| now - last)
+            .unwrap_or(VIEW_PRESENCE_THROTTLE_MS);
+        if elapsed >= VIEW_PRESENCE_THROTTLE_MS {
+            self.last_presence_sent_ms = Some(now);
+            self.pending_outbound_presence = None;
+            self.presence_throttle_task = None;
+            send_fn(Some(state_json));
+            return;
+        }
+        self.pending_outbound_presence = Some(Some(state_json));
+        if self.presence_throttle_task.is_none() {
+            let wait_ms = (VIEW_PRESENCE_THROTTLE_MS - elapsed).max(1) as u64;
+            self.presence_throttle_task = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(wait_ms))
+                    .await;
+                let _ = this.update(cx, |this, _| {
+                    this.presence_throttle_task = None;
+                    if let Some(pending) = this.pending_outbound_presence.take() {
+                        this.last_presence_sent_ms = Some(now_millis());
+                        send_fn(pending);
+                    }
+                });
+            }));
+        }
+    }
+
+    /// Updates this view's active peer presence table and schedules a coalesced
+    /// `"view.presence"` delivery to the plugin, expiring silent peers after 30 s.
+    pub fn receive_peer_presence(
+        &mut self,
+        peer_id: String,
+        peer_name: Option<String>,
+        state_json: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let now = now_millis();
+        let before_len = self.peer_presence.len();
+        self.peer_presence
+            .retain(|_, (_, _, ts)| now - *ts < VIEW_PRESENCE_TTL_MS);
+        let expired_any = self.peer_presence.len() != before_len;
+
+        let parsed = state_json
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .filter(|v| !v.is_null());
+        let changed = match parsed {
+            Some(val) => {
+                self.peer_presence.insert(peer_id, (peer_name, val, now));
+                true
+            }
+            None => self.peer_presence.remove(&peer_id).is_some() || expired_any,
+        };
+        if self.peer_presence.is_empty() {
+            self.presence_ttl_task = None;
+        } else if self.presence_ttl_task.is_none() {
+            self.presence_ttl_task = Some(cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(Duration::from_secs(5)).await;
+                    let keep_going = this
+                        .update(cx, |this, cx| {
+                            let now = now_millis();
+                            let before = this.peer_presence.len();
+                            this.peer_presence
+                                .retain(|_, (_, _, ts)| now - *ts < VIEW_PRESENCE_TTL_MS);
+                            if this.peer_presence.len() != before {
+                                this.pending_presence_notify = true;
+                                this.pump_session(cx);
+                            }
+                            if this.peer_presence.is_empty() {
+                                this.presence_ttl_task = None;
+                                false
+                            } else {
+                                true
+                            }
+                        })
+                        .unwrap_or(false);
+                    if !keep_going {
+                        break;
+                    }
+                }
+            }));
+        }
+        if changed {
+            self.pending_presence_notify = true;
+            self.pump_session(cx);
+        }
+    }
 }
+
+const VIEW_PRESENCE_THROTTLE_MS: i64 = 100;
+const VIEW_PRESENCE_TTL_MS: i64 = 30_000;

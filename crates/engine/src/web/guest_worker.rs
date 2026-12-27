@@ -289,6 +289,7 @@ pub fn handles(call: &Call) -> bool {
         | Call::SetSetting { .. }
         | Call::OpenPresence { .. }
         | Call::SendPresence { .. }
+        | Call::SendViewPresence { .. }
         | Call::ClosePresence { .. } => active(),
         _ => false,
     }
@@ -512,6 +513,18 @@ pub async fn answer(call: Call) -> Result<Reply, String> {
             let resource = id(&resource)?;
             with_presence(|presence, workspace| {
                 presence.update(workspace, resource, anchor as usize, head as usize)
+            })
+        }
+        Call::SendViewPresence {
+            resource,
+            plugin,
+            view,
+            state,
+            ..
+        } => {
+            let resource = id(&resource)?;
+            with_presence(|presence, workspace| {
+                presence.send_view_presence(workspace, resource, plugin, view, state)
             })
         }
         Call::ClosePresence { resource, .. } => {

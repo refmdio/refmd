@@ -1326,3 +1326,124 @@ fn textarea_wikilink_picker_requests_and_inserts_without_documents_read(
     let value = cx.read(|cx| view.read(cx).fields.get("draft").unwrap().state.value(cx));
     assert_eq!(value, "See [[Roadmap]]");
 }
+
+#[gpui_kit::test]
+fn view_presence_throttles_outbound_delivers_peers_and_departs_on_close(cx: &mut TestAppContext) {
+    use std::collections::HashMap;
+    use std::time::Duration;
+
+    cx.update(gpui_kit::init);
+    let mut manifest = Manifest::from_json(
+        br#"{
+            "id": "org.example.collab",
+            "name": "Collab",
+            "version": "1.0.0",
+            "publisher": "Test",
+            "format": 1
+        }"#,
+    )
+    .unwrap();
+    let templates: HashMap<String, String> = [(
+        "board".into(),
+        r#"<div><span id="peers">{{peer_count}}</span></div>"#.into(),
+    )]
+    .into_iter()
+    .collect();
+    manifest
+        .set_views(
+            Some(serde_json::to_vec(&templates).unwrap().as_slice()),
+            None,
+        )
+        .unwrap();
+    let host_impl = TestPluginHost::with_manifest(manifest);
+    host_impl.on_request(|_, method, params, _| {
+        if method == "view.presence" {
+            let count = params["peers"].as_array().map_or(0, Vec::len);
+            return Box::pin(async move {
+                Ok(json!({
+                    "template": "board",
+                    "data": { "peer_count": count }
+                }))
+            });
+        }
+        Box::pin(async {
+            Ok(json!({
+                "template": "board",
+                "data": { "peer_count": 0 }
+            }))
+        })
+    });
+    let host: crate::shared::plugins::Host = host_impl.clone();
+    let (handle, view) = crate::shared::open_test_window(Default::default(), cx, |_, cx| {
+        cx.new(|cx| {
+            PluginView::open(
+                host,
+                "org.example.collab",
+                "board",
+                "document",
+                Some("ws1.doc1".into()),
+                "collab-view",
+                cx,
+            )
+        })
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    let sent_states: Rc<RefCell<Vec<Option<String>>>> = Rc::default();
+    let send_fn = {
+        let sent_states = sent_states.clone();
+        Rc::new(move |s: Option<String>| {
+            sent_states.borrow_mut().push(s);
+        })
+    };
+
+    // Immediate first send, followed by 2 rapid updates within 100 ms -> coalesced!
+    cx.update(|cx| {
+        view.update(cx, |v, cx| {
+            v.schedule_outbound_presence(Some(r#"{"x":1}"#.into()), send_fn.clone(), cx);
+            v.schedule_outbound_presence(Some(r#"{"x":2}"#.into()), send_fn.clone(), cx);
+            v.schedule_outbound_presence(Some(r#"{"x":3}"#.into()), send_fn.clone(), cx);
+        });
+    });
+    assert_eq!(*sent_states.borrow(), vec![Some(r#"{"x":1}"#.into())]);
+    cx.executor().advance_clock(Duration::from_millis(120));
+    cx.run_until_parked();
+    assert_eq!(
+        *sent_states.borrow(),
+        vec![Some(r#"{"x":1}"#.into()), Some(r#"{"x":3}"#.into())]
+    );
+
+    // Inbound peer presence triggers `"view.presence"` callback and re-renders template.
+    cx.update(|cx| {
+        view.update(cx, |v, cx| {
+            v.receive_peer_presence(
+                "peer-a".into(),
+                Some("Ada".into()),
+                Some(r#"{"cursor":[10,20]}"#.into()),
+                cx,
+            );
+        });
+    });
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+        .unwrap();
+    assert_eq!(cx.read(|cx| view.read(cx).text()), "1");
+
+    // Peer departure (`None`) updates peer list to 0.
+    cx.update(|cx| {
+        view.update(cx, |v, cx| {
+            v.receive_peer_presence("peer-a".into(), None, None, cx);
+        });
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.read(|cx| view.read(cx).text()), "0");
+
+    // Switching document triggers automatic `None` departure on the previous document.
+    cx.update(|cx| {
+        view.update(cx, |v, cx| {
+            v.set_document(Some("ws1.doc2".into()), cx);
+        });
+    });
+    assert_eq!(sent_states.borrow().last(), Some(&None));
+}

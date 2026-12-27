@@ -730,6 +730,18 @@ async fn answer_for_tab(source_tab: Option<&str>, call: Call) -> Result<Reply, S
                 presence.update(workspace, resource, anchor as usize, head as usize)
             })
         }
+        Call::SendViewPresence {
+            workspace,
+            resource,
+            plugin,
+            view,
+            state,
+        } => {
+            let (workspace, resource) = (id(&workspace)?, id(&resource)?);
+            with_presence(|presence| {
+                presence.send_view_presence(workspace, resource, plugin, view, state)
+            })
+        }
         Call::ClosePresence {
             workspace,
             resource,

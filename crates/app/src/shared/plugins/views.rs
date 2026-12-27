@@ -968,6 +968,40 @@ impl<B: Hooks> Workbench<B> {
                         view.update(cx, |view, cx| view.set_user_timer(id, spec, cx));
                     }
                 }
+                super::client::Asked::ViewPresence { instance, state } => {
+                    let view = self
+                        .all_plugin_views()
+                        .into_iter()
+                        .find(|view| view.read(cx).instance() == instance);
+                    if let Some(view) = view {
+                        let target = {
+                            let read = view.read(cx);
+                            read.document()
+                                .and_then(super::parse_document_id)
+                                .map(|(ws, res)| {
+                                    (ws, res, read.plugin().to_owned(), read.view_id().to_owned())
+                                })
+                        };
+                        if let Some((ws, res, plugin_id, view_id)) = target
+                            && !crate::shared::scratch::is_scratch_workspace(ws)
+                        {
+                            self.backend.open_presence(ws, res);
+                            let backend = self.backend.clone();
+                            let send_fn = std::rc::Rc::new(move |next_state: Option<String>| {
+                                backend.send_view_presence(
+                                    ws,
+                                    res,
+                                    plugin_id.clone(),
+                                    view_id.clone(),
+                                    next_state,
+                                );
+                            });
+                            view.update(cx, |view, cx| {
+                                view.schedule_outbound_presence(state, send_fn, cx);
+                            });
+                        }
+                    }
+                }
                 super::client::Asked::Run { command, .. } => {
                     self.run_command(command, window, cx);
                 }

@@ -85,6 +85,7 @@ pub(super) async fn handle(call: Call, tab_changes: &mut TabChanges) -> Result<R
             workspaces,
             reads,
             writes,
+            writes_comments,
             personal,
             context,
             method,
@@ -99,6 +100,7 @@ pub(super) async fn handle(call: Call, tab_changes: &mut TabChanges) -> Result<R
                     .collect::<Result<_, _>>()?,
                 reads,
                 writes,
+                writes_comments,
                 personal,
                 context: context.into_iter().collect(),
             };

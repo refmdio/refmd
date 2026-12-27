@@ -100,6 +100,8 @@ type SearchHook = Rc<dyn Fn(String) -> Reply<Vec<SearchItem>>>;
 type SettingHook = Rc<dyn Fn(&str) -> Reply<Option<String>>>;
 type SetSettingHook = Rc<dyn Fn(&str, String) -> Reply<()>>;
 type SetTextHook = Rc<dyn Fn(ItemId, ItemId, String) -> Reply<()>>;
+pub type SentViewPresenceRecord = (ItemId, String, String, Option<String>);
+
 type RenameHook = Rc<dyn Fn(ItemId, ItemId, String) -> Reply<()>>;
 
 /// Configurable in-memory [`Backend`] test adapter.
@@ -123,6 +125,7 @@ pub struct TestBackend {
     pub save_count: Cell<usize>,
     pub opened_presence: RefCell<Vec<ItemId>>,
     pub sent_presence: RefCell<Vec<(ItemId, usize, usize)>>,
+    pub sent_view_presence: RefCell<Vec<SentViewPresenceRecord>>,
     pub plugin_host: RefCell<Option<Host>>,
     events: RefCell<Option<UnboundedReceiver<BackendEvent>>>,
     presence: RefCell<Option<UnboundedReceiver<PresenceUpdate>>>,
@@ -154,6 +157,7 @@ impl TestBackend {
             save_count: Cell::new(0),
             opened_presence: RefCell::new(Vec::new()),
             sent_presence: RefCell::new(Vec::new()),
+            sent_view_presence: RefCell::new(Vec::new()),
             plugin_host: RefCell::new(None),
             events: RefCell::new(None),
             presence: RefCell::new(None),
@@ -470,6 +474,19 @@ impl Backend for TestBackend {
             .push((resource, anchor, head));
     }
 
+    fn send_view_presence(
+        &self,
+        _: ItemId,
+        resource: ItemId,
+        plugin: String,
+        view: String,
+        state: Option<String>,
+    ) {
+        self.sent_view_presence
+            .borrow_mut()
+            .push((resource, plugin, view, state));
+    }
+
     fn take_presence(&self) -> Option<LocalBoxStream<'static, PresenceUpdate>> {
         self.presence.borrow_mut().take().map(|rx| rx.boxed_local())
     }
@@ -598,6 +615,17 @@ macro_rules! delegate_backend {
                 head: usize,
             ) {
                 self.$field.send_presence(workspace, resource, anchor, head);
+            }
+            fn send_view_presence(
+                &self,
+                workspace: crate::shared::ItemId,
+                resource: crate::shared::ItemId,
+                plugin: String,
+                view: String,
+                state: Option<String>,
+            ) {
+                self.$field
+                    .send_view_presence(workspace, resource, plugin, view, state);
             }
             fn take_presence(
                 &self,

@@ -149,6 +149,7 @@ pub fn describe_capability(capability: &Capability) -> String {
     match capability {
         Capability::ReadDocuments => tr("plugins.cap_read").to_string(),
         Capability::WriteDocuments => tr("plugins.cap_write").to_string(),
+        Capability::WriteComments => tr("plugins.cap_write_comments").to_string(),
         Capability::Credentials => tr("plugins.cap_credentials").to_string(),
         Capability::Notifications => tr("plugins.cap_notifications").to_string(),
         Capability::Network(origin) => {

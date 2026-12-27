@@ -428,6 +428,30 @@ impl<B: Hooks> Workbench<B> {
     }
 
     pub(super) fn presence_arrived(&mut self, update: PresenceUpdate, cx: &mut Context<Self>) {
+        if let Some(vp) = update.view_presence {
+            let doc_id = crate::shared::plugins::document_id(update.workspace, update.resource);
+            let matching: Vec<_> = self
+                .all_plugin_views()
+                .into_iter()
+                .filter(|view| {
+                    let read = view.read(cx);
+                    read.document() == Some(doc_id.as_str())
+                        && read.plugin() == vp.plugin
+                        && read.view_id() == vp.view
+                })
+                .collect();
+            for view in matching {
+                view.update(cx, |view, cx| {
+                    view.receive_peer_presence(
+                        update.device.clone(),
+                        vp.peer_name.clone(),
+                        vp.state.clone(),
+                        cx,
+                    );
+                });
+            }
+            return;
+        }
         let document = (update.workspace, update.resource);
         let device = update.device.clone();
         let joined = self.editing.peers.update(update);

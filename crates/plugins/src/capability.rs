@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 pub enum Capability {
     ReadDocuments,
     WriteDocuments,
+    WriteComments,
     /// Network requests to one origin: `https://<host>[:<port>]` or an
     /// explicit-port loopback origin `http://(127.0.0.1|[::1]|localhost):<port>`.
     Network(String),
@@ -170,6 +171,7 @@ impl From<Capability> for String {
         match capability {
             Capability::ReadDocuments => "documents:read".into(),
             Capability::WriteDocuments => "documents:write".into(),
+            Capability::WriteComments => "comments:write".into(),
             Capability::Network(origin) => format!("network:{origin}"),
             Capability::UserNetwork => "network:user".into(),
             Capability::Credentials => "credentials".into(),
@@ -185,6 +187,7 @@ impl TryFrom<String> for Capability {
         match text.as_str() {
             "documents:read" => Ok(Self::ReadDocuments),
             "documents:write" => Ok(Self::WriteDocuments),
+            "comments:write" => Ok(Self::WriteComments),
             "credentials" => Ok(Self::Credentials),
             "notifications" => Ok(Self::Notifications),
             "network:user" => Ok(Self::UserNetwork),
@@ -367,5 +370,10 @@ mod tests {
             "http://127.0.0.1:11434/api/chat",
             ""
         ));
+        assert_eq!(
+            Capability::try_from("comments:write".to_owned()),
+            Ok(Capability::WriteComments)
+        );
+        assert_eq!(String::from(Capability::WriteComments), "comments:write");
     }
 }

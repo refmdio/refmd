@@ -264,6 +264,7 @@ pub fn presence(message: &WorkerMessage) -> Option<PresenceUpdate> {
         sender,
         anchor,
         head,
+        view_presence,
     } = message
     else {
         return None;
@@ -293,6 +294,14 @@ pub fn presence(message: &WorkerMessage) -> Option<PresenceUpdate> {
         person,
         anchor: *anchor as usize,
         head: *head as usize,
+        view_presence: view_presence
+            .as_ref()
+            .map(|vp| crate::shared::model::ViewPresenceUpdate {
+                plugin: vp.plugin.clone(),
+                view: vp.view.clone(),
+                peer_name: vp.peer_name.clone(),
+                state: vp.state.clone(),
+            }),
     })
 }
 

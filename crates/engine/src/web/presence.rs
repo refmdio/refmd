@@ -33,6 +33,16 @@ pub trait PresenceEngine: Clone + 'static {
         sent: u64,
         generations: &mut Generations,
     ) -> Result<Vec<u8>, Error>;
+    #[allow(clippy::too_many_arguments)]
+    fn seal_view(
+        &self,
+        document: Document,
+        plugin: &str,
+        view: &str,
+        state: Option<&str>,
+        sent: u64,
+        generations: &mut Generations,
+    ) -> Result<Vec<u8>, Error>;
     fn open(&self, document: Document, bytes: &[u8]) -> Result<Peer, Error>;
 }
 
@@ -47,6 +57,27 @@ impl PresenceEngine for super::channel::SharedEngine {
     ) -> Result<Vec<u8>, Error> {
         self.borrow()
             .seal_presence(workspace, resource, anchor, head, sent, generations)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn seal_view(
+        &self,
+        (workspace, resource): Document,
+        plugin: &str,
+        view: &str,
+        state: Option<&str>,
+        sent: u64,
+        generations: &mut Generations,
+    ) -> Result<Vec<u8>, Error> {
+        self.borrow().seal_view_presence(
+            workspace,
+            resource,
+            plugin,
+            view,
+            state,
+            sent,
+            generations,
+        )
     }
 
     fn open(&self, (workspace, resource): Document, bytes: &[u8]) -> Result<Peer, Error> {
@@ -67,6 +98,20 @@ impl PresenceEngine for super::guest::SharedGuest {
             .seal_presence(resource, anchor, head, sent, generations)
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn seal_view(
+        &self,
+        (_, resource): Document,
+        plugin: &str,
+        view: &str,
+        state: Option<&str>,
+        sent: u64,
+        generations: &mut Generations,
+    ) -> Result<Vec<u8>, Error> {
+        self.borrow()
+            .seal_view_presence(resource, plugin, view, state, sent, generations)
+    }
+
     fn open(&self, (_, resource): Document, bytes: &[u8]) -> Result<Peer, Error> {
         self.borrow().open_presence(resource, bytes)
     }
@@ -75,6 +120,12 @@ impl PresenceEngine for super::guest::SharedGuest {
 enum Command {
     Open(Document),
     Update(Document, usize, usize),
+    ViewPresence {
+        document: Document,
+        plugin: String,
+        view: String,
+        state: Option<String>,
+    },
     Close(Document),
 }
 
@@ -116,6 +167,26 @@ impl WebPresence {
         let _ = self
             .commands
             .unbounded_send(Command::Update((workspace, resource), anchor, head));
+    }
+
+    pub fn send_view_presence(
+        &self,
+        workspace: Id,
+        resource: Id,
+        plugin: String,
+        view: String,
+        state: Option<String>,
+    ) {
+        self.open
+            .borrow_mut()
+            .entry((workspace, resource))
+            .or_insert(None);
+        let _ = self.commands.unbounded_send(Command::ViewPresence {
+            document: (workspace, resource),
+            plugin,
+            view,
+            state,
+        });
     }
 
     pub fn close(&self, workspace: Id, resource: Id) {
@@ -160,6 +231,24 @@ impl WebPresence {
                     join(&engine, socket, &mut joined, document, &report).await;
                     send(&engine, &joined, &mut generations, document, anchor, head).await;
                 }
+                Command::ViewPresence {
+                    document,
+                    plugin,
+                    view,
+                    state,
+                } => {
+                    join(&engine, socket, &mut joined, document, &report).await;
+                    send_view(
+                        &engine,
+                        &joined,
+                        &mut generations,
+                        document,
+                        &plugin,
+                        &view,
+                        state.as_deref(),
+                    )
+                    .await;
+                }
                 Command::Close(document) => {
                     if let Some(channel) = joined.remove(&document) {
                         let _ = channel.leave().await;
@@ -202,6 +291,15 @@ pub fn message(event: PresenceEvent) -> super::messages::WorkerMessage {
         },
         anchor: event.peer.anchor as u64,
         head: event.peer.head as u64,
+        view_presence: event
+            .peer
+            .view_presence
+            .map(|vp| refmd_model::ViewPresenceWire {
+                plugin: vp.plugin,
+                view: vp.view,
+                peer_name: vp.peer_name,
+                state: vp.state,
+            }),
     }
 }
 
@@ -257,6 +355,24 @@ async fn send<E: PresenceEngine>(
     };
     let sent = super::session::now();
     if let Ok(bytes) = engine.seal(document, anchor, head, sent, generations) {
+        let _ = channel.cast("presence", Payload::Binary(bytes)).await;
+    }
+}
+
+async fn send_view<E: PresenceEngine>(
+    engine: &E,
+    joined: &BTreeMap<Document, Channel>,
+    generations: &mut Generations,
+    document: Document,
+    plugin: &str,
+    view: &str,
+    state: Option<&str>,
+) {
+    let Some(channel) = joined.get(&document) else {
+        return;
+    };
+    let sent = super::session::now();
+    if let Ok(bytes) = engine.seal_view(document, plugin, view, state, sent, generations) {
         let _ = channel.cast("presence", Payload::Binary(bytes)).await;
     }
 }

@@ -72,7 +72,93 @@ impl Decode for PresenceState {
     }
 }
 
-/// Another device's cursor and selection in a document.
+/// Magic sentinel prefix inside `PresenceState::anchor` distinguishing an
+/// ephemeral plugin `view.presence` frame from an editor Loro cursor.
+pub const VIEW_PRESENCE_MAGIC: &[u8] = b"\x00refmd-vp1\x00";
+
+/// Maximum serialized JSON byte size for a plugin's `view.presence` state (4 KiB).
+pub const MAX_VIEW_PRESENCE_STATE_BYTES: usize = 4 * 1024;
+
+/// Decoded ephemeral plugin `view.presence` carried inside `PresenceState`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ViewPresence {
+    pub plugin: String,
+    pub view: String,
+    /// Voluntary display name only (never raw email addresses).
+    pub peer_name: Option<String>,
+    /// Serialized JSON state (`None` on departure).
+    pub state: Option<String>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct EncodedViewPresence<'a> {
+    plugin: &'a str,
+    view: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    state: Option<&'a str>,
+}
+
+#[derive(serde::Deserialize)]
+struct DecodedViewPresence {
+    plugin: String,
+    view: String,
+    #[serde(default)]
+    state: Option<String>,
+}
+
+pub(crate) fn encode_view_presence_anchor(
+    plugin: &str,
+    view: &str,
+    state: Option<&str>,
+) -> Result<Vec<u8>, Error> {
+    if plugin.is_empty() || plugin.len() > 128 || view.is_empty() || view.len() > 128 {
+        return Err(Error::Refused("invalid view presence target"));
+    }
+    if let Some(raw) = state {
+        if raw.len() > MAX_VIEW_PRESENCE_STATE_BYTES {
+            return Err(Error::Refused("too_large"));
+        }
+        serde_json::from_str::<serde_json::Value>(raw)
+            .map_err(|_| Error::Refused("invalid view presence state"))?;
+    }
+    let json_bytes = serde_json::to_vec(&EncodedViewPresence {
+        plugin,
+        view,
+        state,
+    })
+    .map_err(|_| Error::Refused("invalid view presence state"))?;
+    let mut out = Vec::with_capacity(VIEW_PRESENCE_MAGIC.len() + json_bytes.len());
+    out.extend_from_slice(VIEW_PRESENCE_MAGIC);
+    out.extend_from_slice(&json_bytes);
+    Ok(out)
+}
+
+pub(crate) fn decode_view_presence_anchor(
+    anchor: &[u8],
+) -> Result<Option<(String, String, Option<String>)>, Error> {
+    let Some(rest) = anchor.strip_prefix(VIEW_PRESENCE_MAGIC) else {
+        return Ok(None);
+    };
+    let parsed: DecodedViewPresence =
+        serde_json::from_slice(rest).map_err(|_| Error::Refused("presence"))?;
+    if parsed.plugin.is_empty()
+        || parsed.plugin.len() > 128
+        || parsed.view.is_empty()
+        || parsed.view.len() > 128
+    {
+        return Err(Error::Refused("presence"));
+    }
+    if let Some(raw) = &parsed.state {
+        if raw.len() > MAX_VIEW_PRESENCE_STATE_BYTES {
+            return Err(Error::Refused("presence"));
+        }
+        serde_json::from_str::<serde_json::Value>(raw).map_err(|_| Error::Refused("presence"))?;
+    }
+    Ok(Some((parsed.plugin, parsed.view, parsed.state)))
+}
+
+/// Another device's cursor and selection in a document (or ephemeral plugin
+/// `view.presence`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Peer {
     /// The device certificate hash the message names.
@@ -85,6 +171,9 @@ pub struct Peer {
     pub anchor: usize,
     pub head: usize,
     pub sent: u64,
+    /// Present when this frame carries ephemeral plugin `view.presence` rather
+    /// than an editor text cursor.
+    pub view_presence: Option<ViewPresence>,
 }
 
 /// Who sent a presence message. The clients name the person in the
@@ -214,11 +303,91 @@ impl Engine {
         Ok(encode(&msg))
     }
 
+    /// Seals an ephemeral plugin `view.presence` state (`<= 4 KiB` JSON, or
+    /// `None` on departure) using the document's `PresenceV2` AEAD key so the
+    /// server relays it without storing or inspecting plaintext.
+    #[allow(clippy::too_many_arguments)]
+    pub fn seal_view_presence(
+        &self,
+        workspace: Id,
+        resource: Id,
+        plugin: &str,
+        view_id: &str,
+        state_json: Option<&str>,
+        sent: u64,
+        generations: &mut Generations,
+    ) -> Result<Vec<u8>, Error> {
+        let view = self.workspace(&workspace).ok_or(Error::NoWorkspace)?;
+        if !view.is_v2() {
+            return Err(Error::Refused("workspace migration required"));
+        }
+        let _ = generations;
+        let (_, certificate, _, _) = self.identity()?;
+        let name = presence_name(self.own_display_name()?);
+        let connection = self.store().connection();
+        let rk_id = view
+            .active_resource_key_ids(&resource)
+            .into_iter()
+            .next()
+            .ok_or(Error::Refused("no key for the document"))?;
+        let rk = self
+            .load_resource_key(workspace, resource, rk_id)?
+            .ok_or(Error::Refused("no key for the document"))?;
+        let anchor = encode_view_presence_anchor(plugin, view_id, state_json)?;
+        let state = PresenceState {
+            sent,
+            anchor,
+            head: Vec::new(),
+            name,
+        };
+        const PRESENCE_COUNTER_BATCH: u32 = 64;
+        const PRESENCE_LEASE_CAP: usize = 256;
+        let mut base = b"presence-v2:".to_vec();
+        base.extend_from_slice(&workspace.0);
+        base.extend_from_slice(&resource.0);
+        base.extend_from_slice(&rk_id.0);
+        let generation = if connection.is_autocommit() {
+            let mut leases = self.presence_leases.borrow_mut();
+            if let Some((generation, remaining)) = leases.get_mut(&base)
+                && *remaining > 0
+            {
+                *remaining -= 1;
+                *generation
+            } else {
+                let generation = counters::reserve(
+                    connection,
+                    &base,
+                    aead::PRESENCE_V2.as_str(),
+                    PRESENCE_COUNTER_BATCH,
+                )?;
+                if leases.len() >= PRESENCE_LEASE_CAP && !leases.contains_key(&base) {
+                    leases.clear();
+                }
+                leases.insert(base.clone(), (generation, PRESENCE_COUNTER_BATCH - 1));
+                generation
+            }
+        } else {
+            counters::reserve(connection, &base, aead::PRESENCE_V2.as_str(), 1)?
+        };
+        let msg = seal_presence_v2(
+            PresenceContextV2 {
+                workspace,
+                resource,
+                resource_key_id: rk_id,
+            },
+            &encode(&state),
+            &rk,
+            &certificate,
+            generation,
+        )?;
+        Ok(encode(&msg))
+    }
+
     /// Opens an encoded presence message from another device about a document.
     pub fn open_presence(&self, workspace: Id, resource: Id, bytes: &[u8]) -> Result<Peer, Error> {
         let view = self.workspace(&workspace).ok_or(Error::NoWorkspace)?;
         let (_, own, _, _) = self.identity()?;
-        let (device, state, anchor, head) = if view.is_v2() {
+        let (device, state, anchor, head, raw_vp) = if view.is_v2() {
             let msg: PresenceMessageV2 = decode(bytes).map_err(|_| Error::Refused("presence"))?;
             if msg.context.workspace != workspace
                 || msg.context.resource != resource
@@ -237,26 +406,32 @@ impl Engine {
                 return Err(Error::Refused("own presence"));
             }
             let state: PresenceState = decode(&plaintext)?;
-            let (anchor, head) = self.with_hot_document(workspace, resource, &own, |text| {
-                let length = text.body().len_unicode();
-                let anchor = text.cursor_offset(&state.anchor).unwrap_or(0).min(length);
-                let head = text
-                    .cursor_offset(&state.head)
-                    .unwrap_or(anchor)
-                    .min(length);
-                Ok((anchor, head))
-            })?;
-            (device, state, anchor, head)
+            if let Some(vp) = decode_view_presence_anchor(&state.anchor)? {
+                (device, state, 0, 0, Some(vp))
+            } else {
+                let (anchor, head) = self.with_hot_document(workspace, resource, &own, |text| {
+                    let length = text.body().len_unicode();
+                    let anchor = text.cursor_offset(&state.anchor).unwrap_or(0).min(length);
+                    let head = text
+                        .cursor_offset(&state.head)
+                        .unwrap_or(anchor)
+                        .min(length);
+                    Ok((anchor, head))
+                })?;
+                (device, state, anchor, head, None)
+            }
         } else {
             let legacy = view.frozen_legacy_v1().ok_or(Error::Refused("presence"))?;
-            open_presence_message(
+            let (d, s, a, h) = open_presence_message(
                 self.store().connection(),
                 legacy,
                 workspace,
                 resource,
                 own,
                 bytes,
-            )?
+            )?;
+            let vp = decode_view_presence_anchor(&s.anchor)?;
+            (d, s, a, h, vp)
         };
         let account = self.members(workspace)?.into_iter().find_map(|member| {
             self.account_log(&member.account)?
@@ -275,6 +450,21 @@ impl Engine {
                 name: self.guest_name(workspace, &device),
             },
         };
+        let safe_peer_name = match account {
+            Some(acc) => self
+                .member_display_name(acc)
+                .filter(|n| !n.trim().is_empty())
+                .or_else(|| stated_name(&state)),
+            None => self
+                .guest_name(workspace, &device)
+                .or_else(|| stated_name(&state)),
+        };
+        let view_presence = raw_vp.map(|(plugin, view, vp_state)| ViewPresence {
+            plugin,
+            view,
+            peer_name: safe_peer_name,
+            state: vp_state,
+        });
         Ok(Peer {
             device,
             account,
@@ -282,6 +472,7 @@ impl Engine {
             anchor,
             head,
             sent: state.sent,
+            view_presence,
         })
     }
 }
@@ -632,5 +823,41 @@ mod tests {
         hub.close(workspace, doc);
         assert!(hub.take_events().is_some());
         assert!(hub.take_events().is_none());
+
+        // `view.presence` round-trips over `PresenceV2`, enforces 4 KiB cap,
+        // and never leaks private member email addresses in `peer_name`.
+        let vp_frame = bob
+            .seal_view_presence(
+                workspace,
+                doc,
+                "org.refmd.canvas",
+                "canvas",
+                Some(r#"{"cursor":[120,240]}"#),
+                123,
+                &mut gens,
+            )
+            .unwrap();
+        assert!(
+            vp_frame.len() < 16 * 1024,
+            "PresenceV2 frame must stay within ResourceChannel 16 KiB limit"
+        );
+        let opened_vp = alice.open_presence(workspace, doc, &vp_frame).unwrap();
+        let vp = opened_vp.view_presence.expect("expected view_presence");
+        assert_eq!(vp.plugin, "org.refmd.canvas");
+        assert_eq!(vp.view, "canvas");
+        assert_eq!(vp.state.as_deref(), Some(r#"{"cursor":[120,240]}"#));
+        assert_eq!(vp.peer_name, None);
+        assert!(
+            bob.seal_view_presence(
+                workspace,
+                doc,
+                "org.refmd.canvas",
+                "canvas",
+                Some(&format!(r#"{{"pad":"{}"}}"#, "x".repeat(4096))),
+                124,
+                &mut gens,
+            )
+            .is_err()
+        );
     }
 }

@@ -11,6 +11,7 @@
 //! with the document that refers to them. Requests and results are the JSON
 //! of section 2.4.
 
+mod collab;
 mod query;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -58,9 +59,10 @@ pub struct PluginScope {
     /// The workspaces the user chose for the plugin, whose documents it reads
     /// with `reads` and changes with `writes`, and in which it keeps data.
     pub workspaces: BTreeSet<Id>,
-    /// Whether `documents:read` and `documents:write` are granted.
+    /// Whether `documents:read`, `documents:write`, and `comments:write` are granted.
     pub reads: bool,
     pub writes: bool,
+    pub writes_comments: bool,
     /// Whether this plugin is executing in personal scope rather than as a
     /// workspace-enabled plugin. When `true`, `workspaces` is filtered to
     /// workspaces where the account holds `Permission::PersonalPlugins`.
@@ -448,6 +450,13 @@ impl Engine {
             }
             "documents.query" => self.plugin_query(scope, params),
             "search" => self.plugin_search(scope, params),
+            "links.outgoing" => self.plugin_links_outgoing(scope, params),
+            "links.backlinks" => self.plugin_links_backlinks(scope, params),
+            "history.list" => self.plugin_history_list(scope, params),
+            "history.get" => self.plugin_history_get(scope, params),
+            "comments.list" => self.plugin_comments_list(scope, params),
+            "comments.create" => self.plugin_comments_create(scope, params, created),
+            "comments.resolve" => self.plugin_comments_resolve(scope, params, created),
             "document.get" => self.plugin_document_get(scope, text(params, "document")?),
             "document.create" => self.plugin_create(scope, params, false, created),
             "folder.create" => self.plugin_create(scope, params, true, created),

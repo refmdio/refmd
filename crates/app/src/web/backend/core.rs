@@ -386,6 +386,23 @@ impl<T: Transport> Backend for WebBackend<T> {
         });
     }
 
+    fn send_view_presence(
+        &self,
+        workspace: ItemId,
+        resource: ItemId,
+        plugin: String,
+        view: String,
+        state: Option<String>,
+    ) {
+        self.notify(Call::SendViewPresence {
+            workspace: workspace.encode(),
+            resource: resource.encode(),
+            plugin,
+            view,
+            state,
+        });
+    }
+
     fn close_presence(&self, workspace: ItemId, resource: ItemId) {
         self.notify(Call::ClosePresence {
             workspace: workspace.encode(),

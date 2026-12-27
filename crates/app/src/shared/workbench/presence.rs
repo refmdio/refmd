@@ -368,6 +368,7 @@ mod tests {
             },
             anchor: head,
             head,
+            view_presence: None,
         }
     }
 

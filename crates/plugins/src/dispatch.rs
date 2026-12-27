@@ -30,6 +30,12 @@ pub const MAX_BULK_MESSAGE_BYTES: usize = 96 * 1024 * 1024;
 /// single plugin request (128 MiB), preventing CPU/RAM amplification loops.
 pub const MAX_HOST_CALL_BYTES_PER_REQUEST: usize = 128 * 1024 * 1024;
 
+/// Maximum UTF-8 byte length of a comment body created by `comments.create` (16 KiB).
+pub const MAX_COMMENT_TEXT_BYTES: usize = 16 * 1024;
+
+/// Maximum serialized JSON byte size of a `view.presence` state payload (4 KiB).
+pub const MAX_VIEW_PRESENCE_BYTES: usize = 4 * 1024;
+
 /// Maximum serialized response bytes the host will read from `refmd_handle`
 /// for `method`.
 pub fn max_response_bytes(method: &str) -> usize {
@@ -289,6 +295,75 @@ impl Dispatcher {
                 }
                 services.engine(method, &params)
             }
+            "links.outgoing" | "links.backlinks" | "history.list" | "comments.list" => {
+                self.require(&Capability::ReadDocuments)?;
+                text("document")?;
+                services.engine(method, &params)
+            }
+            "history.get" => {
+                self.require(&Capability::ReadDocuments)?;
+                text("document")?;
+                text("version")?;
+                services.engine(method, &params)
+            }
+            "comments.create" => {
+                self.require(&Capability::WriteComments)?;
+                text("document")?;
+                let comment_text = text("text")?;
+                if comment_text.trim().is_empty() {
+                    return Err(PluginError::invalid("comment text must not be empty"));
+                }
+                if comment_text.len() > MAX_COMMENT_TEXT_BYTES {
+                    return Err(PluginError::limit("comment text exceeds 16 KiB"));
+                }
+                let has_thread = match params.get("thread") {
+                    None | Some(Value::Null) => false,
+                    Some(Value::String(s)) if !s.trim().is_empty() => true,
+                    _ => {
+                        return Err(PluginError::invalid(
+                            "thread must be a non-empty string when provided",
+                        ));
+                    }
+                };
+                match params.get("range") {
+                    None | Some(Value::Null) => {}
+                    Some(Value::Object(obj)) => {
+                        if has_thread {
+                            return Err(PluginError::invalid(
+                                "replies to an existing thread cannot specify a text range",
+                            ));
+                        }
+                        let (Some(start), Some(end)) = (
+                            obj.get("start").and_then(Value::as_u64),
+                            obj.get("end").and_then(Value::as_u64),
+                        ) else {
+                            return Err(PluginError::invalid(
+                                "range requires non-negative integer \"start\" and \"end\" byte offsets",
+                            ));
+                        };
+                        if start >= end {
+                            return Err(PluginError::invalid(
+                                "range \"start\" must be strictly less than \"end\"",
+                            ));
+                        }
+                    }
+                    _ => {
+                        return Err(PluginError::invalid(
+                            "range must be an object {\"start\", \"end\"} or null",
+                        ));
+                    }
+                }
+                services.engine(method, &params)
+            }
+            "comments.resolve" => {
+                self.require(&Capability::WriteComments)?;
+                text("document")?;
+                text("thread")?;
+                if params.get("resolved").and_then(Value::as_bool).is_none() {
+                    return Err(PluginError::invalid("resolved boolean is required"));
+                }
+                services.engine(method, &params)
+            }
             // Given, read with `documents:read`, or of the plugin's own
             // types in the workspace given, which the engine checks.
             "document.get" | "attachments.list" => {
@@ -471,6 +546,21 @@ impl Dispatcher {
                     }
                     _ => {
                         return Err(PluginError::invalid("delay_ms must be an integer or null"));
+                    }
+                }
+                services.client(method, &params, reads)
+            }
+            "view.presence" => {
+                text("instance")?;
+                let Some(state) = params.get("state") else {
+                    return Err(PluginError::invalid(
+                        "state is required (JSON value or null)",
+                    ));
+                };
+                if !state.is_null() {
+                    let encoded_len = serde_json::to_vec(state).map_or(usize::MAX, |b| b.len());
+                    if encoded_len > MAX_VIEW_PRESENCE_BYTES {
+                        return Err(PluginError::limit("view.presence state exceeds 4096 bytes"));
                     }
                 }
                 services.client(method, &params, reads)
@@ -920,6 +1010,87 @@ mod tests {
                 &mut services,
                 "view.timer",
                 json!({ "instance": "1", "id": "t2", "delay_ms": null })
+            )
+            .get("result")
+            .is_some()
+        );
+
+        // Collab/index methods enforce `documents:read` vs `comments:write`,
+        // comment size/range limits, and 4 KiB `view.presence` state ceiling.
+        for read_method in [
+            "links.outgoing",
+            "links.backlinks",
+            "history.list",
+            "comments.list",
+        ] {
+            assert_eq!(
+                call(
+                    &mut dispatcher,
+                    &mut services,
+                    read_method,
+                    json!({ "document": "ws.doc" })
+                )["error"]["code"],
+                "denied",
+                "{read_method} must require documents:read"
+            );
+        }
+        assert_eq!(
+            call(
+                &mut dispatcher,
+                &mut services,
+                "comments.create",
+                json!({ "document": "ws.doc", "text": "LGTM" })
+            )["error"]["code"],
+            "denied"
+        );
+        let mut collab_grants = Grants::default();
+        collab_grants.0.insert(Capability::ReadDocuments);
+        collab_grants.0.insert(Capability::WriteComments);
+        let mut collab_disp = Dispatcher::new("com.example.collab", collab_grants);
+        collab_disp.begin("view.event", &json!({}), Vec::new());
+
+        assert_eq!(
+            call(
+                &mut collab_disp,
+                &mut services,
+                "comments.create",
+                json!({ "document": "ws.doc", "text": "   " })
+            )["error"]["code"],
+            "invalid"
+        );
+        assert_eq!(
+            call(
+                &mut collab_disp,
+                &mut services,
+                "comments.create",
+                json!({ "document": "ws.doc", "text": "x".repeat(super::MAX_COMMENT_TEXT_BYTES + 1) })
+            )["error"]["code"],
+            "limit"
+        );
+        assert_eq!(
+            call(
+                &mut collab_disp,
+                &mut services,
+                "comments.create",
+                json!({ "document": "ws.doc", "text": "ok", "range": { "start": 5, "end": 5 } })
+            )["error"]["code"],
+            "invalid"
+        );
+        assert_eq!(
+            call(
+                &mut collab_disp,
+                &mut services,
+                "view.presence",
+                json!({ "instance": "1", "state": { "pad": "x".repeat(4096) } })
+            )["error"]["code"],
+            "limit"
+        );
+        assert!(
+            call(
+                &mut collab_disp,
+                &mut services,
+                "view.presence",
+                json!({ "instance": "1", "state": { "cursor": [120, 80] } })
             )
             .get("result")
             .is_some()

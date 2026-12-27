@@ -802,6 +802,25 @@ pub(crate) mod shared_backend {
             }
         }
 
+        fn send_view_presence(
+            &self,
+            workspace: ItemId,
+            resource: ItemId,
+            plugin: String,
+            view: String,
+            state: Option<String>,
+        ) {
+            if let Some(session) = self.session.borrow().as_ref() {
+                session.presence().send_view_presence(
+                    workspace.into(),
+                    resource.into(),
+                    plugin,
+                    view,
+                    state,
+                );
+            }
+        }
+
         fn close_presence(&self, workspace: ItemId, resource: ItemId) {
             if let Some(session) = self.session.borrow().as_ref() {
                 session.presence().close(workspace.into(), resource.into());
@@ -883,6 +902,14 @@ pub(crate) mod shared_backend {
                     person: super::person(event.peer.sender),
                     anchor: event.peer.anchor,
                     head: event.peer.head,
+                    view_presence: event.peer.view_presence.map(|vp| {
+                        crate::shared::model::ViewPresenceUpdate {
+                            plugin: vp.plugin,
+                            view: vp.view,
+                            peer_name: vp.peer_name,
+                            state: vp.state,
+                        }
+                    }),
                 })
                 .boxed_local(),
             )
