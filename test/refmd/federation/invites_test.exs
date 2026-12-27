@@ -616,4 +616,264 @@ defmodule Refmd.Federation.InvitesTest do
                )
     end
   end
+
+  describe "Stage 2 join race resilience (issue #69)" do
+    test "does not drop early or mid-join workspace_key_delivery_v2 transactions and retries them cleanly" do
+      import Ecto.Query
+      alias Refmd.Federation.Outbox
+      alias Refmd.Sync.ObjectType
+      require ObjectType
+
+      peer = setup_remote_peer("beta.test:8448")
+
+      remote_inviter =
+        V2Fixtures.build_account(1, home_server: "beta.test:8448", encryption_key: true)
+
+      [inviter_dev] = remote_inviter.devices
+
+      local_invitee =
+        V2Fixtures.build_account(1, home_server: "alpha.test", encryption_key: true)
+
+      [invitee_dev] = local_invitee.devices
+
+      {:ok, _} =
+        Scopes.submit(
+          :account,
+          local_invitee.id,
+          local_invitee.initial_submission,
+          local_invitee.id
+        )
+
+      invitee_user = AccountsFixtures.bound_user_fixture(local_invitee.id)
+      {:ok, invitee_user} = Refmd.Accounts.confirm_user(invitee_user, false)
+
+      ws = :crypto.strong_rand_bytes(16)
+      ws64 = ScenarioFixtures.id64(ws)
+
+      {create_sub, create_hash, wk_id} =
+        V2Fixtures.build_create_workspace(ws, remote_inviter, inviter_dev)
+
+      {:ok, [{create_type, create_bytes}]} = Refmd.Sync.Codec.decode_submission(create_sub)
+
+      {invite_bytes, _} =
+        V2Fixtures.build_federated_invite(
+          ws,
+          remote_inviter,
+          inviter_dev,
+          local_invitee,
+          [create_hash],
+          invitee_home_server: "alpha.test"
+        )
+
+      # Stage 1: remote invite arrives and sits as `pending` in federated_invites
+      inv_path = "/_refmd/federation/v1/invites/#{ws64}"
+
+      inv_payload =
+        JSON.encode!(%{
+          "invite" => Base.encode64(invite_bytes),
+          "inviter_account" => ScenarioFixtures.id64(remote_inviter.id),
+          "inviter_records" => remote_inviter.records_b64
+        })
+
+      assert build_conn()
+             |> sign_s2s_conn(peer, :post, inv_path, inv_payload)
+             |> post(inv_path, inv_payload)
+             |> json_response(200)
+
+      [pending] = Invites.list_pending(local_invitee.id)
+
+      {accept_entry, accept_hash} =
+        V2Fixtures.build_accept_invite(
+          ws,
+          [create_hash],
+          invite_bytes,
+          local_invitee,
+          invitee_dev
+        )
+
+      # Inviter's client wraps workspace_key_delivery_v2 anchored to `accept_hash`
+      wk_delivery =
+        V2Fixtures.build_workspace_key_delivery_v2(
+          ws,
+          wk_id,
+          local_invitee.id,
+          remote_inviter,
+          inviter_dev,
+          [accept_hash]
+        )
+
+      txn_path = "/_refmd/federation/v1/transactions/txn-early-wk"
+
+      txn_body =
+        JSON.encode!(%{
+          "workspace" => ws64,
+          "objects" => [
+            %{
+              "type" => ObjectType.workspace_key_delivery_v2(),
+              "bytes" => Base.encode64(wk_delivery)
+            }
+          ],
+          "account_records" => []
+        })
+
+      # Race Window 1 (pre-import): S2S transaction arrives BEFORE import_join_state creates workspace scope.
+      # Must return 409 (retryable in Outbox), NOT 403 (which Outbox permanently deletes!), while
+      # an unrelated server with no pending invite still gets 403.
+      outsider = setup_remote_peer("outsider.test:8448")
+
+      assert build_conn()
+             |> sign_s2s_conn(outsider, :put, txn_path, txn_body)
+             |> put(txn_path, txn_body)
+             |> json_response(403) == %{"error" => "forbidden"}
+
+      assert build_conn()
+             |> sign_s2s_conn(peer, :put, txn_path, txn_body)
+             |> put(txn_path, txn_body)
+             |> json_response(409) == %{"error" => "retry_later"}
+
+      # Verify Outbox retains the row and increments attempts on 409 instead of deleting it!
+      Outbox.enqueue_txn("alpha.test", 10, ws, txn_body)
+      [outbox_id] = Repo.all(from(o in "federation_outbox", select: o.id))
+
+      Application.put_env(:refmd, :federation_transport, fn :put, "alpha.test", _, _, _ ->
+        {:ok, %{status: 409, headers: [], body: ~s({"error":"retry_later"})}}
+      end)
+
+      assert {:error, _} = Outbox.deliver_by_id(outbox_id)
+
+      assert Repo.one(
+               from(o in "federation_outbox", where: o.id == ^outbox_id, select: o.attempts)
+             ) ==
+               1
+
+      Repo.delete_all("federation_outbox")
+
+      # Race Window 2 (mid-import / out-of-order): workspace has CreateWorkspace committed,
+      # peer is authorized, but AcceptInvite has not been applied yet!
+      # Must return 409 (retry_later), NOT 200 OK (which caused Outbox to delete the key delivery!).
+      {:ok, _} =
+        Scopes.submit_federated(
+          :workspace,
+          ws,
+          Refmd.Sync.Codec.encode_submission([{create_type, create_bytes}]),
+          nil,
+          peer.server,
+          importing: true
+        )
+
+      # importing: true must NOT prematurely register peers or enqueue echo outbox rows
+      assert Sync.list_peers(ws) == []
+      assert Repo.all(from(o in "federation_outbox", select: o.id)) == []
+
+      txn_path2 = "/_refmd/federation/v1/transactions/txn-mid-wk"
+
+      Application.put_env(:refmd, :federation_transport, fn
+        :post, "beta.test:8448", "/_refmd/federation/v1/workspaces/" <> _, _, _ ->
+          {:ok, %{status: 200, headers: [], body: ~s({"objects":[],"accounts":[]})}}
+      end)
+
+      assert build_conn()
+             |> sign_s2s_conn(peer, :put, txn_path2, txn_body)
+             |> put(txn_path2, txn_body)
+             |> json_response(409) == %{"error" => "retry_later"}
+
+      # Also exercise mixed chunk fallback (already-stored object + mid-join forbidden/pending key delivery)
+      # and import_join_state per-object error fallback when a corrupted object is appended.
+      owner_wk_delivery =
+        V2Fixtures.build_workspace_key_delivery_v2(
+          ws,
+          wk_id,
+          remote_inviter.id,
+          remote_inviter,
+          inviter_dev,
+          [create_hash]
+        )
+
+      mixed_txn_body =
+        JSON.encode!(%{
+          "workspace" => ws64,
+          "objects" => [
+            %{
+              "type" => ObjectType.workspace_key_delivery_v2(),
+              "bytes" => Base.encode64(owner_wk_delivery)
+            },
+            %{
+              "type" => ObjectType.workspace_key_delivery_v2(),
+              "bytes" => Base.encode64(wk_delivery)
+            }
+          ],
+          "account_records" => []
+        })
+
+      assert {:error, :retry_later} =
+               Replication.receive_transaction(
+                 peer.server,
+                 "txn-mixed-wk",
+                 JSON.decode!(mixed_txn_body)
+               )
+
+      assert {:error, _} =
+               Replication.import_join_state(ws, peer.server, %{
+                 "accounts" => [],
+                 "objects" => [
+                   %{"type" => create_type, "bytes" => Base.encode64(create_bytes)},
+                   %{"type" => 25, "bytes" => Base.encode64(<<1, 2, 3>>)}
+                 ],
+                 "peers" => [peer.server]
+               })
+
+      # Now Stage 2 accept completes `import_join_state` (including duplicate CreateWorkspace + new AcceptInvite)
+      join_response =
+        JSON.encode!(%{
+          "accounts" => [
+            %{
+              "account" => ScenarioFixtures.id64(remote_inviter.id),
+              "home_server" => "beta.test:8448",
+              "records" => remote_inviter.records_b64
+            }
+          ],
+          "objects" => [
+            %{"type" => create_type, "bytes" => Base.encode64(create_bytes)},
+            %{
+              "type" => ObjectType.authorization_entry_v2(),
+              "bytes" => Base.encode64(accept_entry)
+            }
+          ],
+          "peers" => ["beta.test:8448"],
+          "truncated" => false
+        })
+
+      Application.put_env(:refmd, :federation_transport, fn :post, "beta.test:8448", _, _, _ ->
+        {:ok, %{status: 200, headers: [], body: join_response}}
+      end)
+
+      assert build_conn()
+             |> authed_conn(invitee_user)
+             |> post("/api/federated-invites/#{pending.id}/accept", %{
+               "accept_entry" => Base.encode64(accept_entry)
+             })
+             |> json_response(200) == %{"ok" => true, "workspace" => ws64}
+
+      # Retried S2S transaction for workspace_key_delivery_v2 now succeeds (200, accepted: 1)!
+      txn_path3 = "/_refmd/federation/v1/transactions/txn-retry-wk"
+
+      assert build_conn()
+             |> sign_s2s_conn(peer, :put, txn_path3, txn_body)
+             |> put(txn_path3, txn_body)
+             |> json_response(200) == %{"accepted" => 1, "pending" => 0}
+
+      key_count =
+        Repo.one(
+          from(o in "objects",
+            where:
+              o.scope_kind == "workspace" and o.scope_id == ^ws and
+                o.object_type == ^ObjectType.workspace_key_delivery_v2() and
+                o.recipient_account == ^local_invitee.id,
+            select: count()
+          )
+        )
+
+      assert key_count == 1
+    end
+  end
 end

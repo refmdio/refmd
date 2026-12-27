@@ -13,6 +13,7 @@ defmodule Refmd.Federation.Sync.Replication do
 
   @max_txn_objects 200
   @max_join_objects 1_000
+  @import_batch_objects 100
   @max_account_records_items 64
   @max_backfill_limit 200
   @max_backfill_bytes 8 * 1024 * 1024
@@ -124,13 +125,12 @@ defmodule Refmd.Federation.Sync.Replication do
 
       ws_b64 when is_binary(ws_b64) ->
         with {:ok, <<_::128>> = workspace} <- Base.url_decode64(ws_b64, padding: false),
-             true <- Peers.authorized_peer?(workspace, origin_server),
+             {:ok, joining?} <- authorize_transaction_peer(workspace, origin_server),
              :ok <- import_accounts_payload(acct_records, origin_server, {:workspace, workspace}),
              {:ok, objects} <-
                decode_typed_objects(Map.get(payload, "objects", []), @max_txn_objects) do
-          apply_transaction_objects(workspace, objects, origin_server)
+          apply_transaction_objects(workspace, objects, origin_server, joining?)
         else
-          false -> {:error, :forbidden}
           {:error, reason} -> {:error, reason}
           _ -> {:error, :invalid}
         end
@@ -142,37 +142,65 @@ defmodule Refmd.Federation.Sync.Replication do
 
   def receive_transaction(_origin, _txn_id, _payload), do: {:error, :invalid}
 
-  defp apply_transaction_objects(_workspace, [], _origin), do: {:ok, %{accepted: 0, pending: 0}}
+  defp authorize_transaction_peer(workspace, origin_server) do
+    joining? = Peers.pending_join?(workspace, origin_server)
 
-  defp apply_transaction_objects(workspace, objects, origin_server) do
-    {accepted, pending} =
+    cond do
+      Peers.authorized_peer?(workspace, origin_server) -> {:ok, joining?}
+      joining? -> {:error, :retry_later}
+      true -> {:error, :forbidden}
+    end
+  end
+
+  defp apply_transaction_objects(_workspace, [], _origin, _joining?),
+    do: {:ok, %{accepted: 0, pending: 0}}
+
+  defp apply_transaction_objects(workspace, objects, origin_server, joining?) do
+    {accepted, pending_dag, retry_non_dag} =
       objects
       |> Enum.chunk_every(50)
-      |> Enum.reduce({0, 0}, fn chunk, {acc_ok, acc_pending} ->
+      |> Enum.reduce({0, 0, 0}, fn chunk, {acc_ok, acc_dag, acc_retry} ->
         submission = Codec.encode_submission(chunk)
 
         case Scopes.submit_federated(:workspace, workspace, submission, nil, origin_server) do
           {:ok, _positions} ->
-            {acc_ok + length(chunk), acc_pending}
+            {acc_ok + length(chunk), acc_dag, acc_retry}
 
           {:error, _} ->
-            Enum.reduce(chunk, {acc_ok, acc_pending}, fn {type, bytes}, {ok_n, pend_n} ->
+            Enum.reduce(chunk, {acc_ok, acc_dag, acc_retry}, fn {type, bytes},
+                                                                {ok_n, dag_n, retry_n} ->
               sub = Codec.encode_submission([{type, bytes}])
 
               case Scopes.submit_federated(:workspace, workspace, sub, nil, origin_server) do
-                {:ok, _} -> {ok_n + 1, pend_n}
-                {:error, %{reason: :pending}} -> {ok_n, pend_n + 1}
-                {:error, _} -> {ok_n, pend_n}
+                {:ok, _} ->
+                  {ok_n + 1, dag_n, retry_n}
+
+                {:error, %{reason: :pending}} when type == ObjectType.authorization_entry_v2() ->
+                  {ok_n, dag_n + 1, retry_n}
+
+                {:error, %{reason: :pending}} ->
+                  {ok_n, dag_n, retry_n + 1}
+
+                {:error, %{reason: :forbidden}}
+                when joining? and type != ObjectType.authorization_entry_v2() ->
+                  {ok_n, dag_n, retry_n + 1}
+
+                {:error, _} ->
+                  {ok_n, dag_n, retry_n}
               end
             end)
         end
       end)
 
-    if pending > 0 do
+    if pending_dag + retry_non_dag > 0 do
       schedule_backfill(workspace, origin_server)
     end
 
-    {:ok, %{accepted: accepted, pending: pending}}
+    if retry_non_dag > 0 do
+      {:error, :retry_later}
+    else
+      {:ok, %{accepted: accepted, pending: pending_dag}}
+    end
   end
 
   defp schedule_backfill(workspace, origin_server) do
@@ -309,8 +337,17 @@ defmodule Refmd.Federation.Sync.Replication do
            ),
          {:ok, %{"objects" => objs, "accounts" => accts}} <- JSON.decode(body),
          :ok <- import_accounts_payload(accts, peer_server, {:workspace, workspace}),
-         {:ok, decoded} <- decode_typed_objects(objs, @max_backfill_limit) do
-      apply_imported_objects(workspace, decoded, peer_server, importing: true)
+         {:ok, decoded} <- decode_typed_objects(objs, @max_backfill_limit),
+         :ok <- apply_imported_objects(workspace, decoded, peer_server, importing: true) do
+      auth_types = ObjectType.authorization_types()
+
+      if Enum.any?(decoded, fn {type, _} -> type in auth_types end) do
+        with {:ok, updated_view} when updated_view != nil <- Scopes.view(:workspace, workspace) do
+          Peers.reconcile_peers_and_leave(workspace, updated_view, importing: true)
+        end
+      end
+
+      :ok
     else
       _ -> {:error, :backfill_failed}
     end
@@ -379,7 +416,26 @@ defmodule Refmd.Federation.Sync.Replication do
   defp apply_imported_objects(_workspace, [], _origin, _opts), do: :ok
 
   defp apply_imported_objects(workspace, objects, origin_server, opts) do
-    Enum.reduce_while(objects, :ok, fn {type, bytes}, :ok ->
+    objects
+    |> Enum.chunk_every(@import_batch_objects)
+    |> Enum.reduce_while(:ok, fn chunk, :ok ->
+      submission = Codec.encode_submission(chunk)
+
+      case Scopes.submit_federated(:workspace, workspace, submission, nil, origin_server, opts) do
+        {:ok, _} ->
+          {:cont, :ok}
+
+        {:error, _} ->
+          case apply_imported_objects_individually(workspace, chunk, origin_server, opts) do
+            :ok -> {:cont, :ok}
+            {:error, _} = err -> {:halt, err}
+          end
+      end
+    end)
+  end
+
+  defp apply_imported_objects_individually(workspace, chunk, origin_server, opts) do
+    Enum.reduce_while(chunk, :ok, fn {type, bytes}, :ok ->
       submission = Codec.encode_submission([{type, bytes}])
 
       case Scopes.submit_federated(:workspace, workspace, submission, nil, origin_server, opts) do

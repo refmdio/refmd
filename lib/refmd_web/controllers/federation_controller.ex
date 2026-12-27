@@ -99,6 +99,9 @@ defmodule RefmdWeb.FederationController do
       {:ok, stats} ->
         json(conn, stats)
 
+      {:error, :retry_later} ->
+        conn |> put_status(409) |> json(%{error: "retry_later"})
+
       {:error, :forbidden} ->
         conn |> put_status(403) |> json(%{error: "forbidden"})
 
