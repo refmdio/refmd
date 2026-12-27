@@ -21,7 +21,7 @@ defmodule Refmd.Federation.Sync do
   defdelegate handle_join(origin_server, workspace, params), to: Replication
   defdelegate import_join_state(workspace, origin_server, payload), to: Replication
   defdelegate receive_transaction(origin_server, txn_id, payload), to: Replication
-  defdelegate export_state(workspace), to: Replication
+  defdelegate export_state(workspace, opts \\ []), to: Replication
   defdelegate export_missing(workspace, known_heads, limit), to: Replication
   defdelegate backfill_from_peer(workspace, peer_server), to: Replication
 

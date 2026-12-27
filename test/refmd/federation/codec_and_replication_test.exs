@@ -449,7 +449,9 @@ defmodule Refmd.Federation.FederationSuiteTest do
   describe "Refmd.Federation.Sync.Attachments" do
     test "fetches, verifies against manifest, and caches remote chunks; rejects tampered/over-quota/failed chunks",
          %{scenario: scenario} do
-      %{owner: owner, workspace: workspace} = bootstrap_scenario(scenario, [0, 1, 2, 3, 4, 5])
+      %{owner: owner, workspace: workspace, resource: resource} =
+        bootstrap_scenario(scenario, [0, 1, 2, 3, 4, 5])
+
       att_fixture = scenario["attachment"]
       att_id = Base.decode64!(att_fixture["id"])
       [chunk_b64] = att_fixture["chunks"]
@@ -465,6 +467,25 @@ defmodule Refmd.Federation.FederationSuiteTest do
 
       Refmd.Storage.delete(Refmd.Storage.chunk_key(workspace, att_id, 0))
       from(c in "attachment_chunks", where: c.workspace == ^workspace) |> Repo.delete_all()
+
+      # Even before chunks are cached locally, a guest covering the manifest's resource
+      # must be authorized by guest_may_read? so AttachmentController.guest_get_chunk
+      # can fetch the uncached federated chunk on demand.
+      guest_cert = :crypto.strong_rand_bytes(48)
+
+      assert Refmd.Sync.Attachments.guest_may_read?(
+               workspace,
+               MapSet.new([resource]),
+               guest_cert,
+               att_id
+             )
+
+      refute Refmd.Sync.Attachments.guest_may_read?(
+               workspace,
+               MapSet.new([:crypto.strong_rand_bytes(16)]),
+               guest_cert,
+               att_id
+             )
 
       # No peers registered -> :not_found
       assert {:error, :not_found} = Attachments.fetch_remote_chunk(workspace, att_id, 0)
@@ -509,11 +530,39 @@ defmodule Refmd.Federation.FederationSuiteTest do
       peer = setup_remote_peer("beta.test:8448")
       ws64 = ScenarioFixtures.id64(workspace)
 
+      # Submit a non-DAG Snapshot object too so paginated join-state export/import
+      # proves BOTH DAG and non-DAG objects converge across truncated pages!
+      snapshot_sub = Base.decode64!(scenario["snapshot"])
+      {:ok, _} = Refmd.Sync.Scopes.submit(:workspace, workspace, snapshot_sub, member)
+      {:ok, [{snapshot_type, snapshot_bytes}]} = Refmd.Sync.Codec.decode_submission(snapshot_sub)
+
       # export_state for existing & missing workspace
       assert {:ok, exported} = Replication.export_state(workspace)
       assert exported["workspace"] == ws64
-      assert is_list(exported["objects"]) and length(exported["objects"]) >= 2
+      assert is_list(exported["objects"]) and length(exported["objects"]) >= 3
+      assert exported["truncated"] == false
       assert {:error, :not_found} = Replication.export_state(:crypto.strong_rand_bytes(16))
+
+      # Paginate export_state with a small limit (2 objects per page) so truncated == true
+      assert {:ok, page1} = Replication.export_state(workspace, limit: 2)
+      assert page1["truncated"] == true
+      assert is_integer(page1["next_after"]) and page1["next_after"] > 0
+      assert length(page1["objects"]) == 2
+
+      # Pre-build remaining pages before resetting local workspace state
+      remaining_pages =
+        Stream.unfold(page1["next_after"], fn
+          nil ->
+            nil
+
+          cursor ->
+            {:ok, page} = Replication.export_state(workspace, after: cursor, limit: 2)
+            next = if page["truncated"], do: page["next_after"], else: nil
+            {{cursor, page}, next}
+        end)
+        |> Map.new()
+
+      assert map_size(remaining_pages) >= 1
 
       # export_missing for existing & missing workspace
       assert {:ok, %{"objects" => missing_objs, "accounts" => _}} =
@@ -528,8 +577,31 @@ defmodule Refmd.Federation.FederationSuiteTest do
       assert {:error, :invalid_join_state} =
                Replication.import_join_state(workspace, peer.server, %{})
 
-      # import_join_state with valid exported payload registers peers and schedules backfill when truncated
+      # Wipe local workspace objects + scope so import_join_state must reconstruct
+      # 100% of DAG and non-DAG objects via cursor-paginated GET /state?after=<cursor>!
+      ScenarioFixtures.reset_scope_servers()
+
+      from(o in "objects", where: o.scope_kind == "workspace" and o.scope_id == ^workspace)
+      |> Repo.delete_all()
+
+      from(s in "scopes", where: s.kind == "workspace" and s.scope_id == ^workspace)
+      |> Repo.delete_all()
+
+      from(c in "scope_checkpoints",
+        where: c.scope_kind == "workspace" and c.scope_id == ^workspace
+      )
+      |> Repo.delete_all()
+
+      state_prefix = "/_refmd/federation/v1/workspaces/#{ws64}/state?after="
+      test_pid = self()
+
       Application.put_env(:refmd, :federation_transport, fn
+        :get, "beta.test:8448", ^state_prefix <> cursor_str, _, _ ->
+          cursor = String.to_integer(cursor_str)
+          page = Map.fetch!(remaining_pages, cursor)
+          send(test_pid, {:state_page_fetched, cursor})
+          {:ok, %{status: 200, headers: [], body: JSON.encode!(page)}}
+
         :post, "beta.test:8448", "/_refmd/federation/v1/workspaces/" <> _, _, _ ->
           {:ok,
            %{status: 200, headers: [], body: JSON.encode!(%{"objects" => [], "accounts" => []})}}
@@ -539,15 +611,28 @@ defmodule Refmd.Federation.FederationSuiteTest do
       end)
 
       assert :ok =
-               Replication.import_join_state(workspace, peer.server, %{
-                 "accounts" => exported["accounts"],
-                 "objects" => [],
-                 "peers" => ["gamma.test:8448", "alpha.test"],
-                 "truncated" => true
-               })
+               Replication.import_join_state(
+                 workspace,
+                 peer.server,
+                 Map.put(page1, "peers", ["gamma.test:8448", "alpha.test"])
+               )
 
+      assert_received {:state_page_fetched, _}
       assert peer.server in Sync.list_peers(workspace)
       assert "gamma.test:8448" in Sync.list_peers(workspace)
+
+      # Verify full convergence: Scopes.view is valid AND the non-DAG snapshot object was imported!
+      {:ok, converged_view} = Refmd.Sync.Scopes.view(:workspace, workspace)
+      assert converged_view != nil
+
+      assert Repo.exists?(
+               from(o in "objects",
+                 where:
+                   o.scope_kind == "workspace" and o.scope_id == ^workspace and
+                     o.object_type == ^snapshot_type and o.bytes == ^snapshot_bytes,
+                 select: 1
+               )
+             )
 
       # Authorize peer via remote_accounts routing for member
       assert :ok = Accounts.upsert_remote_account(member, peer.server)
@@ -581,12 +666,26 @@ defmodule Refmd.Federation.FederationSuiteTest do
                  "objects" => []
                })
 
-      # Non-empty transaction with invalid object exercises chunk-fallback individual retry loop
-      assert {:ok, %{accepted: 0, pending: 0}} =
+      # Non-empty transaction with invalid object must NOT be swallowed into 200 OK
+      assert {:error, :invalid} =
                Replication.receive_transaction(peer.server, "t1b", %{
                  "workspace" => ws64,
                  "objects" => [%{"type" => 25, "bytes" => Base.encode64(<<1, 2, 3>>)}]
                })
+
+      invalid_txn_path = "/_refmd/federation/v1/transactions/tx-invalid-obj"
+
+      invalid_txn_body =
+        JSON.encode!(%{
+          "workspace" => ws64,
+          "objects" => [%{"type" => 25, "bytes" => Base.encode64(<<1, 2, 3>>)}]
+        })
+
+      assert build_conn()
+             |> sign_s2s_conn(peer, :put, invalid_txn_path, invalid_txn_body)
+             |> put_req_header("content-type", "application/json")
+             |> put(invalid_txn_path, invalid_txn_body)
+             |> json_response(400) == %{"error" => "invalid"}
 
       # Account-records-only transaction (priority_only): forbidden for unknown origin, ok for peer
       member_recs = Accounts.export_account_records_b64(member)
@@ -629,14 +728,26 @@ defmodule Refmd.Federation.FederationSuiteTest do
                })
 
       # FederationController HTTP endpoints
-      # 1. GET /_refmd/federation/v1/workspaces/:ws/state -> 200 for authorized peer, 400 bad id, 403 unauthorized
+      # 1. GET /_refmd/federation/v1/workspaces/:ws/state -> 200 for authorized peer, supports ?after=, 400 bad id, 403 unauthorized
       state_path = "/_refmd/federation/v1/workspaces/#{ws64}/state"
 
-      assert conn
-             |> sign_s2s_conn(peer, :get, state_path)
-             |> get(state_path)
-             |> json_response(200)
-             |> Map.fetch!("workspace") == ws64
+      full_state_resp =
+        conn
+        |> sign_s2s_conn(peer, :get, state_path)
+        |> get(state_path)
+        |> json_response(200)
+
+      assert full_state_resp["workspace"] == ws64
+
+      after_state_path = "/_refmd/federation/v1/workspaces/#{ws64}/state?after=1"
+
+      after_state_resp =
+        build_conn()
+        |> sign_s2s_conn(peer, :get, after_state_path)
+        |> get(after_state_path)
+        |> json_response(200)
+
+      assert length(after_state_resp["objects"]) == length(full_state_resp["objects"]) - 1
 
       bad_state_path = "/_refmd/federation/v1/workspaces/not-an-id/state"
 

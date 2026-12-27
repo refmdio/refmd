@@ -41,6 +41,7 @@ defmodule RefmdWeb.LinkAndResourceChannelTest do
 
     # Valid join succeeds; unknown event returns invalid; account_records replies; unknown info is safe
     {:ok, _, channel} = subscribe_and_join(socket, "link:#{ws64}:#{link64}", %{"after" => 0})
+    assert_push "objects", {:binary, _catchup}
     ref = push(channel, "unknown_event", %{})
     assert_reply ref, :error, %{reason: "invalid"}
 
@@ -53,8 +54,15 @@ defmodule RefmdWeb.LinkAndResourceChannelTest do
 
     # Live {:stored, entries} delivery on link channel
     snapshot_sub = Base.decode64!(scenario["snapshot"])
+    {:ok, [{expected_type, expected_bytes}]} = Refmd.Sync.Codec.decode_submission(snapshot_sub)
     assert {:ok, _} = Refmd.Sync.Scopes.submit(:workspace, workspace, snapshot_sub, member)
-    assert_push "objects", {:binary, _}
+    assert_push "objects", {:binary, payload}
+
+    assert <<body_len::32, body::binary-size(body_len), _caught_up::8>> = payload
+
+    assert <<_pos::64, _stored::64, ^expected_type::16, bytes_len::32,
+             ^expected_bytes::binary-size(bytes_len)>> = body
+
     assert Process.alive?(channel.channel_pid)
   end
 

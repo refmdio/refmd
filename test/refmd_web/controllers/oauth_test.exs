@@ -421,7 +421,7 @@ defmodule RefmdWeb.OAuthTest do
     dpop_key = generate_dpop_key()
 
     {unknown_conn, _} = push_par(dpop_key, challenge, client: "unknown")
-    assert unknown_conn.status in [400, 401]
+    assert unknown_conn.status == 400
 
     {bad_redirect_conn, _} =
       push_par(dpop_key, challenge, redirect: "https://attacker.example/cb")

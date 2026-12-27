@@ -302,10 +302,13 @@ defmodule Refmd.Sync.QuotasAttachmentsObjectsTest do
       loaded = Objects.load_bytes(meta)
       assert Enum.all?(loaded, &is_binary(&1.bytes))
 
-      # workspace_export_rows truncation detection (limit=1 returns 2 rows)
-      {auth_rows, content_rows} = Objects.workspace_export_rows(workspace, 1)
-      assert length(auth_rows) == 2
-      assert length(content_rows) >= 1
+      # workspace_export_page truncation detection (limit=1 returns limit+1=2 rows) and cursor pagination
+      page1 = Objects.workspace_export_page(workspace, 0, 1)
+      assert length(page1) == 2
+      [{first_pos, _, _}, {second_pos, _, _}] = page1
+      assert second_pos > first_pos
+      page2 = Objects.workspace_export_page(workspace, first_pos, 1)
+      assert hd(page2) |> elem(0) == second_pos
 
       # workspace_auth_entries + workspace_entries_by_hashes (exercises v1 fallback)
       auth_entries = Objects.workspace_auth_entries(workspace)

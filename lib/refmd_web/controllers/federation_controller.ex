@@ -133,13 +133,14 @@ defmodule RefmdWeb.FederationController do
     end
   end
 
-  @doc "GET /_refmd/federation/v1/workspaces/:workspace/state"
-  def workspace_state(conn, %{"workspace" => encoded}) do
+  @doc "GET /_refmd/federation/v1/workspaces/:workspace/state?after=0"
+  def workspace_state(conn, %{"workspace" => encoded} = params) do
     origin = conn.assigns.s2s_origin
+    after_pos = parse_non_neg_int(Map.get(params, "after"), 0)
 
     with {:ok, <<_::128>> = workspace} <- Base.url_decode64(encoded, padding: false),
          true <- Sync.authorized_peer?(workspace, origin),
-         {:ok, payload} <- Sync.export_state(workspace) do
+         {:ok, payload} <- Sync.export_state(workspace, after: after_pos) do
       json(conn, payload)
     else
       false ->

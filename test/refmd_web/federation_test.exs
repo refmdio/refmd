@@ -336,7 +336,7 @@ defmodule RefmdWeb.FederationTest do
         |> put_req_header("content-type", "application/json")
         |> post(override_path, "{}")
 
-      assert conn3.status in [401, 404]
+      assert conn3.status == 404
     end
 
     test "GET /accounts/:account/records hides unrelated remote accounts from non-sharing peers" do

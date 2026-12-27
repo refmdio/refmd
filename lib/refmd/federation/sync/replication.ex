@@ -13,9 +13,11 @@ defmodule Refmd.Federation.Sync.Replication do
 
   @max_txn_objects 200
   @max_join_objects 1_000
+  @max_state_pages 64
   @import_batch_objects 100
   @max_account_records_items 64
   @max_backfill_limit 200
+  @max_backfill_pages 32
   @max_backfill_bytes 8 * 1024 * 1024
   @backfill_cooldown_ms 10_000
   @cooldown_table :refmd_federation_cooldowns
@@ -102,14 +104,52 @@ defmodule Refmd.Federation.Sync.Replication do
       end)
 
       if Map.get(payload, "truncated") == true do
-        schedule_backfill(workspace, origin_server)
-      end
+        case Map.get(payload, "next_after") do
+          next_after when is_integer(next_after) and next_after > 0 ->
+            fetch_remaining_join_state(workspace, origin_server, next_after, 0)
 
-      :ok
+          _ ->
+            schedule_backfill(workspace, origin_server)
+            :ok
+        end
+      else
+        :ok
+      end
     end
   end
 
   def import_join_state(_workspace, _origin, _payload), do: {:error, :invalid_join_state}
+
+  defp fetch_remaining_join_state(_workspace, _origin_server, _cursor, page)
+       when page >= @max_state_pages,
+       do: :ok
+
+  defp fetch_remaining_join_state(workspace, origin_server, cursor, page) do
+    ws_b64 = Base.url_encode64(workspace, padding: false)
+    path = "/_refmd/federation/v1/workspaces/#{ws_b64}/state?after=#{cursor}"
+
+    with {:ok, %{status: 200, body: body}} <-
+           HttpClient.signed_request(:get, origin_server, path, nil,
+             deadline_ms: 10_000,
+             body_limit: @max_backfill_bytes
+           ),
+         {:ok, %{"objects" => objects_list} = page_payload} when is_list(objects_list) <-
+           JSON.decode(body),
+         accounts_list = Map.get(page_payload, "accounts", []),
+         :ok <- import_accounts_payload(accounts_list, origin_server, :join),
+         {:ok, decoded_objects} <- decode_typed_objects(objects_list, @max_join_objects * 2),
+         :ok <- apply_imported_objects(workspace, decoded_objects, origin_server, importing: true) do
+      case {Map.get(page_payload, "truncated"), Map.get(page_payload, "next_after")} do
+        {true, next_after} when is_integer(next_after) and next_after > cursor ->
+          fetch_remaining_join_state(workspace, origin_server, next_after, page + 1)
+
+        _ ->
+          :ok
+      end
+    else
+      _ -> {:error, :state_fetch_failed}
+    end
+  end
 
   ## Full-mesh Transaction Receive & Backfill
 
@@ -156,52 +196,72 @@ defmodule Refmd.Federation.Sync.Replication do
     do: {:ok, %{accepted: 0, pending: 0}}
 
   defp apply_transaction_objects(workspace, objects, origin_server, joining?) do
-    {accepted, pending_dag, retry_non_dag} =
+    {accepted, pending_dag, retry_n, perm_error} =
       objects
       |> Enum.chunk_every(50)
-      |> Enum.reduce({0, 0, 0}, fn chunk, {acc_ok, acc_dag, acc_retry} ->
+      |> Enum.reduce({0, 0, 0, nil}, fn chunk, {acc_ok, acc_dag, acc_retry, acc_err} ->
         submission = Codec.encode_submission(chunk)
 
         case Scopes.submit_federated(:workspace, workspace, submission, nil, origin_server) do
           {:ok, _positions} ->
-            {acc_ok + length(chunk), acc_dag, acc_retry}
+            {acc_ok + length(chunk), acc_dag, acc_retry, acc_err}
 
           {:error, _} ->
-            Enum.reduce(chunk, {acc_ok, acc_dag, acc_retry}, fn {type, bytes},
-                                                                {ok_n, dag_n, retry_n} ->
-              sub = Codec.encode_submission([{type, bytes}])
+            Enum.reduce(
+              chunk,
+              {acc_ok, acc_dag, acc_retry, acc_err},
+              fn {type, bytes}, {ok_n, dag_n, retry_count, err_acc} ->
+                sub = Codec.encode_submission([{type, bytes}])
 
-              case Scopes.submit_federated(:workspace, workspace, sub, nil, origin_server) do
-                {:ok, _} ->
-                  {ok_n + 1, dag_n, retry_n}
+                case Scopes.submit_federated(:workspace, workspace, sub, nil, origin_server) do
+                  {:ok, _} ->
+                    {ok_n + 1, dag_n, retry_count, err_acc}
 
-                {:error, %{reason: :pending}} when type == ObjectType.authorization_entry_v2() ->
-                  {ok_n, dag_n + 1, retry_n}
+                  {:error, %{reason: :duplicate}} ->
+                    {ok_n + 1, dag_n, retry_count, err_acc}
 
-                {:error, %{reason: :pending}} ->
-                  {ok_n, dag_n, retry_n + 1}
+                  {:error, %{reason: :pending}}
+                  when type == ObjectType.authorization_entry_v2() ->
+                    {ok_n, dag_n + 1, retry_count, err_acc}
 
-                {:error, %{reason: :forbidden}}
-                when joining? and type != ObjectType.authorization_entry_v2() ->
-                  {ok_n, dag_n, retry_n + 1}
+                  {:error, %{reason: :pending}} ->
+                    {ok_n, dag_n, retry_count + 1, err_acc}
 
-                {:error, _} ->
-                  {ok_n, dag_n, retry_n}
+                  {:error, %{reason: :quota}} ->
+                    {ok_n, dag_n, retry_count + 1, err_acc}
+
+                  {:error, %{reason: :forbidden}} when joining? or dag_n > 0 ->
+                    {ok_n, dag_n, retry_count + 1, err_acc}
+
+                  {:error, %{reason: reason}} ->
+                    {ok_n, dag_n, retry_count, err_acc || normalize_txn_error(reason)}
+
+                  {:error, _} ->
+                    {ok_n, dag_n, retry_count + 1, err_acc}
+                end
               end
-            end)
+            )
         end
       end)
 
-    if pending_dag + retry_non_dag > 0 do
+    if pending_dag + retry_n > 0 do
       schedule_backfill(workspace, origin_server)
     end
 
-    if retry_non_dag > 0 do
-      {:error, :retry_later}
-    else
-      {:ok, %{accepted: accepted, pending: pending_dag}}
+    cond do
+      pending_dag > 0 or retry_n > 0 ->
+        {:error, :retry_later}
+
+      perm_error != nil ->
+        {:error, perm_error}
+
+      true ->
+        {:ok, %{accepted: accepted, pending: 0}}
     end
   end
+
+  defp normalize_txn_error(:forbidden), do: :forbidden
+  defp normalize_txn_error(_), do: :invalid
 
   defp schedule_backfill(workspace, origin_server) do
     now_ms = Refmd.Clock.now_ms()
@@ -222,8 +282,11 @@ defmodule Refmd.Federation.Sync.Replication do
     end
   end
 
-  @spec export_state(binary()) :: {:ok, map()} | {:error, :not_found}
-  def export_state(<<_::128>> = workspace) do
+  @spec export_state(binary(), keyword()) :: {:ok, map()} | {:error, :not_found}
+  def export_state(<<_::128>> = workspace, opts \\ []) do
+    after_pos = max(Keyword.get(opts, :after, 0), 0)
+    limit = min(max(Keyword.get(opts, :limit, @max_join_objects), 1), @max_join_objects)
+
     case Scopes.view(:workspace, workspace) do
       {:ok, view} when view != nil ->
         state = Protocol.federated_workspace_view_state(view)
@@ -233,15 +296,19 @@ defmodule Refmd.Federation.Sync.Replication do
 
         accounts = export_accounts(principal_ids)
 
-        {auth_rows, content_rows} = Objects.workspace_export_rows(workspace, @max_join_objects)
+        rows = Objects.workspace_export_page(workspace, after_pos, limit)
+        page_rows = Enum.take(rows, limit)
+        truncated? = length(rows) > limit
 
-        truncated? =
-          length(auth_rows) > @max_join_objects or length(content_rows) > @max_join_objects
+        next_after =
+          if truncated? and page_rows != [] do
+            page_rows |> List.last() |> elem(0)
+          else
+            nil
+          end
 
         objects =
-          (Enum.take(auth_rows, @max_join_objects) ++ Enum.take(content_rows, @max_join_objects))
-          |> Enum.sort_by(&elem(&1, 0))
-          |> Enum.map(fn {_pos, type, bytes} ->
+          Enum.map(page_rows, fn {_pos, type, bytes} ->
             %{"type" => type, "bytes" => Base.encode64(bytes)}
           end)
 
@@ -250,6 +317,7 @@ defmodule Refmd.Federation.Sync.Replication do
            "workspace" => Base.url_encode64(workspace, padding: false),
            "is_v2" => state.is_v2,
            "truncated" => truncated?,
+           "next_after" => next_after,
            "heads" => heads,
            "peers" => peers,
            "accounts" => accounts,
@@ -321,13 +389,23 @@ defmodule Refmd.Federation.Sync.Replication do
 
   @spec backfill_from_peer(binary(), String.t()) :: :ok | {:error, term()}
   def backfill_from_peer(<<_::128>> = workspace, peer_server) when is_binary(peer_server) do
+    do_backfill_pages(workspace, peer_server, 0, false)
+  end
+
+  defp do_backfill_pages(workspace, _peer_server, page, any_auth?)
+       when page >= @max_backfill_pages do
+    reconcile_after_backfill(workspace, any_auth?)
+    :ok
+  end
+
+  defp do_backfill_pages(workspace, peer_server, page, any_auth?) do
     with {:ok, view} when view != nil <- Scopes.view(:workspace, workspace),
-         state = Protocol.federated_workspace_view_state(view),
+         heads = Protocol.federated_workspace_view_state(view).heads,
          ws_b64 = Base.url_encode64(workspace, padding: false),
          path = "/_refmd/federation/v1/workspaces/#{ws_b64}/missing",
          payload =
            JSON.encode!(%{
-             "known_heads" => Enum.map(state.heads, &Base.encode64/1),
+             "known_heads" => Enum.map(heads, &Base.encode64/1),
              "limit" => @max_backfill_limit
            }),
          {:ok, %{status: 200, body: body}} <-
@@ -340,17 +418,43 @@ defmodule Refmd.Federation.Sync.Replication do
          {:ok, decoded} <- decode_typed_objects(objs, @max_backfill_limit),
          :ok <- apply_imported_objects(workspace, decoded, peer_server, importing: true) do
       auth_types = ObjectType.authorization_types()
+      next_any_auth? = any_auth? or Enum.any?(decoded, fn {type, _} -> type in auth_types end)
 
-      if Enum.any?(decoded, fn {type, _} -> type in auth_types end) do
-        with {:ok, updated_view} when updated_view != nil <- Scopes.view(:workspace, workspace) do
-          Peers.reconcile_peers_and_leave(workspace, updated_view, importing: true)
+      if decoded == [] do
+        reconcile_after_backfill(workspace, next_any_auth?)
+        :ok
+      else
+        case Scopes.view(:workspace, workspace) do
+          {:ok, updated_view} when updated_view != nil ->
+            new_heads = Protocol.federated_workspace_view_state(updated_view).heads
+
+            if MapSet.new(new_heads) == MapSet.new(heads) do
+              reconcile_after_backfill(workspace, next_any_auth?)
+              :ok
+            else
+              do_backfill_pages(workspace, peer_server, page + 1, next_any_auth?)
+            end
+
+          _ ->
+            reconcile_after_backfill(workspace, next_any_auth?)
+            :ok
         end
       end
-
-      :ok
     else
-      _ -> {:error, :backfill_failed}
+      _ ->
+        reconcile_after_backfill(workspace, any_auth?)
+        {:error, :backfill_failed}
     end
+  end
+
+  defp reconcile_after_backfill(_workspace, false), do: :ok
+
+  defp reconcile_after_backfill(workspace, true) do
+    with {:ok, updated_view} when updated_view != nil <- Scopes.view(:workspace, workspace) do
+      Peers.reconcile_peers_and_leave(workspace, updated_view, importing: true)
+    end
+
+    :ok
   end
 
   ## Account records import (strictly verified — NEVER trusts untrusted JSON home_server)

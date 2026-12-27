@@ -176,17 +176,18 @@ defmodule Refmd.Federation.Invites do
     end
   end
 
-  defp verify_invitee_fingerprint(invitee_account, expected_fp) do
+  defp verify_invitee_fingerprint(_invitee_account, nil), do: :ok
+
+  defp verify_invitee_fingerprint(invitee_account, expected_fp) when is_binary(expected_fp) do
     case Scopes.view(:account, invitee_account) do
       {:ok, view} when view != nil ->
         case Protocol.account_view_fingerprint(view) do
           ^expected_fp -> :ok
-          nil -> :ok
           _ -> {:error, :fingerprint_mismatch}
         end
 
       _ ->
-        :ok
+        {:error, :fingerprint_mismatch}
     end
   end
 

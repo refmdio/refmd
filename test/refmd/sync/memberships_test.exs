@@ -149,7 +149,7 @@ defmodule Refmd.Sync.MembershipsTest do
 
     Repo.insert_all(
       "scopes",
-      [%{kind: "workspace", scope_id: ws, last_position: 1_565}],
+      [%{kind: "workspace", scope_id: ws, last_position: 1_755}],
       on_conflict: :nothing
     )
 
@@ -253,7 +253,7 @@ defmodule Refmd.Sync.MembershipsTest do
     ]
 
     other_link_rows =
-      for idx <- 1..60 do
+      for idx <- 1..250 do
         other_link = :crypto.strong_rand_bytes(16)
         other_res = :crypto.strong_rand_bytes(16)
         pos = 1_505 + idx

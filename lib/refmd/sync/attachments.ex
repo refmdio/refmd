@@ -7,6 +7,9 @@ defmodule Refmd.Sync.Attachments do
   import Ecto.Query
 
   alias Refmd.{Protocol, Repo, Storage}
+  alias Refmd.Sync.ObjectType
+
+  require ObjectType
 
   # The encoding of a chunk's AeadCiphertext: 1 MiB of plaintext and the
   # fields around it.
@@ -132,17 +135,17 @@ defmodule Refmd.Sync.Attachments do
 
     referenced? =
       resources != [] and
-        from(c in "attachment_chunks",
-          join: o in "objects",
-          on:
-            o.scope_kind == "workspace" and o.scope_id == c.workspace and
-              o.position == c.manifest_position,
-          where:
-            c.workspace == ^workspace and c.attachment == ^attachment and
-              not is_nil(c.manifest_position) and
-              o.resource_id in ^resources
-        )
-        |> Repo.exists?()
+        (from(c in "attachment_chunks",
+           join: o in "objects",
+           on:
+             o.scope_kind == "workspace" and o.scope_id == c.workspace and
+               o.position == c.manifest_position,
+           where:
+             c.workspace == ^workspace and c.attachment == ^attachment and
+               not is_nil(c.manifest_position) and
+               o.resource_id in ^resources
+         )
+         |> Repo.exists?() or manifest_referenced?(workspace, resources, attachment))
 
     referenced? or
       from(c in "attachment_chunks",
@@ -151,6 +154,27 @@ defmodule Refmd.Sync.Attachments do
             c.uploader == ^certificate
       )
       |> Repo.exists?()
+  end
+
+  defp manifest_referenced?(workspace, resources, attachment) do
+    manifest_types = [ObjectType.attachment_manifest(), ObjectType.attachment_manifest_v2()]
+
+    from(o in "objects",
+      where:
+        o.scope_kind == "workspace" and o.scope_id == ^workspace and
+          o.object_type in ^manifest_types and is_nil(o.deleted_at) and
+          o.resource_id in ^resources,
+      select: {o.object_type, o.bytes}
+    )
+    |> Repo.all()
+    |> Enum.any?(fn {type, bytes} ->
+      check =
+        if type == ObjectType.attachment_manifest_v2(),
+          do: Protocol.attachment_manifest_v2_check(bytes, []),
+          else: Protocol.attachment_manifest_check(bytes, [])
+
+      match?({:ok, ^attachment, _resource, _count, _}, check)
+    end)
   end
 
   @doc "Metadata-only chunk-count bound check for S2S-originated v1 manifests."

@@ -147,6 +147,20 @@ defmodule Refmd.Federation.InvitesTest do
       assert {:error, :not_found} =
                Invites.send_invite(owner.id, ws, "alpha.test", bad_fp_invite)
 
+      # Unverified invitee (no account scope submitted yet) must NOT bypass a non-nil expected fingerprint
+      unsubmitted_invitee = V2Fixtures.build_account(1, home_server: "alpha.test")
+      unsubmitted_user = AccountsFixtures.bound_user_fixture(unsubmitted_invitee.id)
+      {:ok, _} = Refmd.Accounts.confirm_user(unsubmitted_user, false)
+
+      {unverified_fp_invite, _} =
+        V2Fixtures.build_federated_invite(ws, owner, owner_dev, unsubmitted_invitee, [head_hash],
+          invitee_home_server: "alpha.test",
+          invitee_fingerprint: :crypto.strong_rand_bytes(48)
+        )
+
+      assert {:error, :not_found} =
+               Invites.send_invite(owner.id, ws, "alpha.test", unverified_fp_invite)
+
       # Stage 2: POST /api/federated-invites/:id/accept with valid AcceptInvite joins workspace locally
       {accept_entry, _} =
         V2Fixtures.build_accept_invite(ws, [head_hash], invite_bytes, invitee, invitee_dev)
@@ -430,6 +444,18 @@ defmodule Refmd.Federation.InvitesTest do
 
       assert "beta.test:8448" in Sync.list_peers(ws)
       assert "gamma.test:8448" in Sync.list_peers(ws)
+
+      {:ok, ws_view} = Scopes.view(:workspace, ws)
+      assert ws_view != nil
+
+      member_ids =
+        ws_view
+        |> Protocol.federated_workspace_view_state()
+        |> Map.fetch!(:members)
+        |> Enum.map(&elem(&1, 0))
+
+      assert remote_inviter.id in member_ids
+      assert local_invitee.id in member_ids
     end
 
     test "FederationController handle_join accepts remote AcceptInvite, exports state, and rejects replay/mismatched origin" do
@@ -525,45 +551,206 @@ defmodule Refmd.Federation.InvitesTest do
                  "objects" => [%{"type" => 32, "bytes" => Base.encode64(accept2)}]
                })
 
-      # Unknown parent triggers :pending -> schedules backfill + hits cooldown on repeat
-      fake_parent = :crypto.strong_rand_bytes(48)
+      # Out-of-order DAG convergence: child AuthorizationEntryV2 arrives before parent
+      # -> returns {:error, :retry_later} (HTTP 409), triggers /missing backfill that
+      # actually supplies the missing parent entry, and retrying child converges both members!
+      {:ok, ws_view2} = Scopes.view(:workspace, ws)
+      heads_before = Protocol.federated_workspace_view_state(ws_view2).heads
+
       remote_invitee3 = V2Fixtures.build_account(1, home_server: "beta.test:8448")
       [invitee3_dev] = remote_invitee3.devices
 
       {invite3, _} =
-        V2Fixtures.build_federated_invite(ws, owner, owner_dev, remote_invitee3, [fake_parent],
+        V2Fixtures.build_federated_invite(ws, owner, owner_dev, remote_invitee3, heads_before,
           invitee_home_server: "beta.test:8448"
         )
 
-      {accept3, _} =
+      {accept_parent, parent_hash} =
         V2Fixtures.build_accept_invite(
           ws,
-          [fake_parent],
+          heads_before,
           invite3,
           remote_invitee3,
           invitee3_dev
         )
 
-      Application.put_env(:refmd, :federation_transport, fn _, _, _, _, _ ->
-        {:ok, %{status: 200, headers: [], body: ~s({"objects":[],"accounts":[]})}}
+      remote_invitee4 = V2Fixtures.build_account(1, home_server: "beta.test:8448")
+      [invitee4_dev] = remote_invitee4.devices
+
+      {invite4, _} =
+        V2Fixtures.build_federated_invite(ws, owner, owner_dev, remote_invitee4, [parent_hash],
+          invitee_home_server: "beta.test:8448"
+        )
+
+      {accept_child, _child_hash} =
+        V2Fixtures.build_accept_invite(
+          ws,
+          [parent_hash],
+          invite4,
+          remote_invitee4,
+          invitee4_dev
+        )
+
+      test_pid = self()
+
+      backfill_body =
+        JSON.encode!(%{
+          "objects" => [
+            %{"type" => 32, "bytes" => Base.encode64(accept_parent)}
+          ],
+          "accounts" => [
+            %{
+              "account" => ScenarioFixtures.id64(remote_invitee3.id),
+              "records" => remote_invitee3.records_b64
+            }
+          ]
+        })
+
+      Application.put_env(:refmd, :federation_transport, fn
+        :post, "beta.test:8448", "/_refmd/federation/v1/workspaces/" <> _, _, _ ->
+          send(test_pid, :backfill_served)
+          {:ok, %{status: 200, headers: [], body: backfill_body}}
       end)
 
-      pending_txn = %{
+      child_txn_payload = %{
         "workspace" => ws64,
         "account_records" => [
           %{
-            "account" => ScenarioFixtures.id64(remote_invitee3.id),
-            "records" => remote_invitee3.records_b64
+            "account" => ScenarioFixtures.id64(remote_invitee4.id),
+            "records" => remote_invitee4.records_b64
           }
         ],
-        "objects" => [%{"type" => 32, "bytes" => Base.encode64(accept3)}]
+        "objects" => [%{"type" => 32, "bytes" => Base.encode64(accept_child)}]
       }
 
-      assert {:ok, %{accepted: 0, pending: 1}} =
-               Replication.receive_transaction("beta.test:8448", "tx-pend-1", pending_txn)
+      child_txn_path = "/_refmd/federation/v1/transactions/tx-pend-1"
+      child_txn_body = JSON.encode!(child_txn_payload)
 
-      assert {:ok, %{accepted: 0, pending: 1}} =
-               Replication.receive_transaction("beta.test:8448", "tx-pend-2", pending_txn)
+      assert build_conn()
+             |> sign_s2s_conn(peer, :put, child_txn_path, child_txn_body)
+             |> put(child_txn_path, child_txn_body)
+             |> json_response(409) == %{"error" => "retry_later"}
+
+      assert_receive :backfill_served, 2_000
+
+      # Wait briefly for async backfill task to commit accept_parent into Scopes
+      Enum.reduce_while(1..50, nil, fn _, _ ->
+        {:ok, v} = Scopes.view(:workspace, ws)
+
+        ids =
+          v
+          |> Protocol.federated_workspace_view_state()
+          |> Map.fetch!(:members)
+          |> Enum.map(&elem(&1, 0))
+
+        if remote_invitee3.id in ids do
+          {:halt, :ok}
+        else
+          Process.sleep(20)
+          {:cont, nil}
+        end
+      end)
+
+      # Retrying the child transaction now succeeds (200, accepted: 1, pending: 0)
+      assert {:ok, %{accepted: 1, pending: 0}} =
+               Replication.receive_transaction("beta.test:8448", "tx-pend-2", child_txn_payload)
+
+      # Re-delivering the exact same transaction is idempotent (duplicate -> accepted: 1)
+      assert {:ok, %{accepted: 1, pending: 0}} =
+               Replication.receive_transaction("beta.test:8448", "tx-pend-3", child_txn_payload)
+
+      {:ok, converged_view} = Scopes.view(:workspace, ws)
+
+      converged_members =
+        converged_view
+        |> Protocol.federated_workspace_view_state()
+        |> Map.fetch!(:members)
+        |> Enum.map(&elem(&1, 0))
+
+      assert remote_invitee3.id in converged_members
+      assert remote_invitee4.id in converged_members
+    end
+
+    test "backfill_from_peer paginates across multiple /missing batches until heads stop advancing" do
+      %{ws: ws, owner: owner, owner_dev: owner_dev, head_hash: head_hash} =
+        bootstrap_v2_workspace(home_server: "alpha.test")
+
+      _owner_user = AccountsFixtures.bound_user_fixture(owner.id)
+      _peer = setup_remote_peer("beta.test:8448")
+      Sync.register_peer(ws, "beta.test:8448")
+
+      member_a = V2Fixtures.build_account(1, home_server: "beta.test:8448")
+      [dev_a] = member_a.devices
+
+      {inv_a, _} =
+        V2Fixtures.build_federated_invite(ws, owner, owner_dev, member_a, [head_hash],
+          invitee_home_server: "beta.test:8448"
+        )
+
+      {accept_a, hash_a} =
+        V2Fixtures.build_accept_invite(ws, [head_hash], inv_a, member_a, dev_a)
+
+      member_b = V2Fixtures.build_account(1, home_server: "beta.test:8448")
+      [dev_b] = member_b.devices
+
+      {inv_b, _} =
+        V2Fixtures.build_federated_invite(ws, owner, owner_dev, member_b, [hash_a],
+          invitee_home_server: "beta.test:8448"
+        )
+
+      {accept_b, _hash_b} =
+        V2Fixtures.build_accept_invite(ws, [hash_a], inv_b, member_b, dev_b)
+
+      page_counter = :counters.new(1, [:atomics])
+
+      Application.put_env(:refmd, :federation_transport, fn
+        :post, "beta.test:8448", "/_refmd/federation/v1/workspaces/" <> _, _, _ ->
+          :counters.add(page_counter, 1, 1)
+
+          body =
+            case :counters.get(page_counter, 1) do
+              1 ->
+                JSON.encode!(%{
+                  "objects" => [%{"type" => 32, "bytes" => Base.encode64(accept_a)}],
+                  "accounts" => [
+                    %{
+                      "account" => ScenarioFixtures.id64(member_a.id),
+                      "records" => member_a.records_b64
+                    }
+                  ]
+                })
+
+              2 ->
+                JSON.encode!(%{
+                  "objects" => [%{"type" => 32, "bytes" => Base.encode64(accept_b)}],
+                  "accounts" => [
+                    %{
+                      "account" => ScenarioFixtures.id64(member_b.id),
+                      "records" => member_b.records_b64
+                    }
+                  ]
+                })
+
+              _ ->
+                JSON.encode!(%{"objects" => [], "accounts" => []})
+            end
+
+          {:ok, %{status: 200, headers: [], body: body}}
+      end)
+
+      assert :ok = Replication.backfill_from_peer(ws, "beta.test:8448")
+      assert :counters.get(page_counter, 1) == 3
+
+      {:ok, view} = Scopes.view(:workspace, ws)
+
+      members =
+        view
+        |> Protocol.federated_workspace_view_state()
+        |> Map.fetch!(:members)
+        |> Enum.map(&elem(&1, 0))
+
+      assert member_a.id in members
+      assert member_b.id in members
     end
   end
 
@@ -718,12 +905,20 @@ defmodule Refmd.Federation.InvitesTest do
 
       # Race Window 1 (pre-import): S2S transaction arrives BEFORE import_join_state creates workspace scope.
       # Must return 409 (retryable in Outbox), NOT 403 (which Outbox permanently deletes!), while
-      # an unrelated server with no pending invite still gets 403.
+      # an unrelated workspace with no pending invite still gets 403.
       outsider = setup_remote_peer("outsider.test:8448")
+      unrelated_ws64 = ScenarioFixtures.id64(:crypto.strong_rand_bytes(16))
+
+      unrelated_txn_body =
+        JSON.encode!(%{
+          "workspace" => unrelated_ws64,
+          "objects" => [],
+          "account_records" => []
+        })
 
       assert build_conn()
-             |> sign_s2s_conn(outsider, :put, txn_path, txn_body)
-             |> put(txn_path, txn_body)
+             |> sign_s2s_conn(outsider, :put, txn_path, unrelated_txn_body)
+             |> put(txn_path, unrelated_txn_body)
              |> json_response(403) == %{"error" => "forbidden"}
 
       assert build_conn()
@@ -874,6 +1069,208 @@ defmodule Refmd.Federation.InvitesTest do
         )
 
       assert key_count == 1
+    end
+
+    test "3-server Stage-2 join race: third-party peer pushing WorkspaceKeyDeliveryV2 during pending invite gets 409 (not 403) and converges on retry" do
+      import Ecto.Query
+      alias Refmd.Sync.ObjectType
+      require ObjectType
+
+      inviter_peer = setup_remote_peer("beta.test:8448")
+      third_peer = setup_remote_peer("gamma.test:8448")
+      outsider = setup_remote_peer("outsider.test:8448")
+
+      remote_inviter =
+        V2Fixtures.build_account(1, home_server: "beta.test:8448", encryption_key: true)
+
+      [inviter_dev] = remote_inviter.devices
+
+      gamma_member =
+        V2Fixtures.build_account(1, home_server: "gamma.test:8448", encryption_key: true)
+
+      [gamma_dev] = gamma_member.devices
+
+      local_invitee =
+        V2Fixtures.build_account(1, home_server: "alpha.test", encryption_key: true)
+
+      [invitee_dev] = local_invitee.devices
+
+      {:ok, _} =
+        Scopes.submit(
+          :account,
+          local_invitee.id,
+          local_invitee.initial_submission,
+          local_invitee.id
+        )
+
+      invitee_user = AccountsFixtures.bound_user_fixture(local_invitee.id)
+      {:ok, invitee_user} = Refmd.Accounts.confirm_user(invitee_user, false)
+
+      ws = :crypto.strong_rand_bytes(16)
+      ws64 = ScenarioFixtures.id64(ws)
+
+      # Workspace created by remote_inviter (beta) and already has gamma_member (gamma) as a peer
+      {create_sub, create_hash, wk_id} =
+        V2Fixtures.build_create_workspace(ws, remote_inviter, inviter_dev)
+
+      {:ok, [{create_type, create_bytes}]} = Refmd.Sync.Codec.decode_submission(create_sub)
+
+      {gamma_invite, _} =
+        V2Fixtures.build_federated_invite(
+          ws,
+          remote_inviter,
+          inviter_dev,
+          gamma_member,
+          [create_hash],
+          invitee_home_server: "gamma.test:8448"
+        )
+
+      {gamma_accept, gamma_accept_hash} =
+        V2Fixtures.build_accept_invite(
+          ws,
+          [create_hash],
+          gamma_invite,
+          gamma_member,
+          gamma_dev
+        )
+
+      # Server B (beta.test:8448) invites local_invitee (alpha.test)
+      {invite_bytes, _} =
+        V2Fixtures.build_federated_invite(
+          ws,
+          remote_inviter,
+          inviter_dev,
+          local_invitee,
+          [gamma_accept_hash],
+          invitee_home_server: "alpha.test"
+        )
+
+      inv_path = "/_refmd/federation/v1/invites/#{ws64}"
+
+      inv_payload =
+        JSON.encode!(%{
+          "invite" => Base.encode64(invite_bytes),
+          "inviter_account" => ScenarioFixtures.id64(remote_inviter.id),
+          "inviter_records" => remote_inviter.records_b64
+        })
+
+      assert build_conn()
+             |> sign_s2s_conn(inviter_peer, :post, inv_path, inv_payload)
+             |> post(inv_path, inv_payload)
+             |> json_response(200)
+
+      [pending] = Invites.list_pending(local_invitee.id)
+
+      {accept_entry, accept_hash} =
+        V2Fixtures.build_accept_invite(
+          ws,
+          [gamma_accept_hash],
+          invite_bytes,
+          local_invitee,
+          invitee_dev
+        )
+
+      # Server C (gamma.test:8448 — NOT the inviter beta.test:8448!) learns about accept_entry
+      # and immediately pushes WorkspaceKeyDeliveryV2 to alpha.test BEFORE alpha.test finishes import_join_state!
+      gamma_wk_delivery =
+        V2Fixtures.build_workspace_key_delivery_v2(
+          ws,
+          wk_id,
+          local_invitee.id,
+          gamma_member,
+          gamma_dev,
+          [accept_hash]
+        )
+
+      txn_path = "/_refmd/federation/v1/transactions/txn-3server-early"
+
+      txn_body =
+        JSON.encode!(%{
+          "workspace" => ws64,
+          "objects" => [
+            %{
+              "type" => ObjectType.workspace_key_delivery_v2(),
+              "bytes" => Base.encode64(gamma_wk_delivery)
+            }
+          ],
+          "account_records" => []
+        })
+
+      # Must return 409 retry_later (NOT 403 forbidden!) so gamma's Outbox retries instead of deleting!
+      assert build_conn()
+             |> sign_s2s_conn(third_peer, :put, txn_path, txn_body)
+             |> put(txn_path, txn_body)
+             |> json_response(409) == %{"error" => "retry_later"}
+
+      # Stage-2 accept completes with beta.test:8448
+      join_response =
+        JSON.encode!(%{
+          "accounts" => [
+            %{
+              "account" => ScenarioFixtures.id64(remote_inviter.id),
+              "home_server" => "beta.test:8448",
+              "records" => remote_inviter.records_b64
+            },
+            %{
+              "account" => ScenarioFixtures.id64(gamma_member.id),
+              "home_server" => "gamma.test:8448",
+              "records" => gamma_member.records_b64
+            }
+          ],
+          "objects" => [
+            %{"type" => create_type, "bytes" => Base.encode64(create_bytes)},
+            %{
+              "type" => ObjectType.authorization_entry_v2(),
+              "bytes" => Base.encode64(gamma_accept)
+            },
+            %{
+              "type" => ObjectType.authorization_entry_v2(),
+              "bytes" => Base.encode64(accept_entry)
+            }
+          ],
+          "peers" => ["beta.test:8448", "gamma.test:8448"],
+          "truncated" => false
+        })
+
+      Application.put_env(:refmd, :federation_transport, fn :post, "beta.test:8448", _, _, _ ->
+        {:ok, %{status: 200, headers: [], body: join_response}}
+      end)
+
+      assert build_conn()
+             |> authed_conn(invitee_user)
+             |> post("/api/federated-invites/#{pending.id}/accept", %{
+               "accept_entry" => Base.encode64(accept_entry)
+             })
+             |> json_response(200) == %{"ok" => true, "workspace" => ws64}
+
+      # Server C (gamma.test:8448) retries -> 200 OK, accepted: 1, key delivery persisted!
+      txn_path2 = "/_refmd/federation/v1/transactions/txn-3server-retry"
+
+      assert build_conn()
+             |> sign_s2s_conn(third_peer, :put, txn_path2, txn_body)
+             |> put(txn_path2, txn_body)
+             |> json_response(200) == %{"accepted" => 1, "pending" => 0}
+
+      key_count =
+        Repo.one(
+          from(o in "objects",
+            where:
+              o.scope_kind == "workspace" and o.scope_id == ^ws and
+                o.object_type == ^ObjectType.workspace_key_delivery_v2() and
+                o.recipient_account == ^local_invitee.id,
+            select: count()
+          )
+        )
+
+      assert key_count == 1
+
+      # Now that the invite is accepted, an actual non-peer outsider gets 403 Forbidden!
+      txn_path3 = "/_refmd/federation/v1/transactions/txn-outsider-post-join"
+
+      assert build_conn()
+             |> sign_s2s_conn(outsider, :put, txn_path3, txn_body)
+             |> put(txn_path3, txn_body)
+             |> json_response(403) == %{"error" => "forbidden"}
     end
   end
 end

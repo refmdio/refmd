@@ -254,36 +254,21 @@ defmodule Refmd.Sync.Objects do
   end
 
   @doc """
-  Loads non-deleted authorization and content rows for `workspace` state export,
-  returning `{auth_rows, content_rows}` each bounded to `limit + 1` rows so the
-  caller can detect truncation.
+  Loads non-deleted workspace objects in position order strictly after
+  `after_pos`, bounded to `limit + 1` rows so the caller can detect truncation
+  and paginate with a cursor.
   """
-  def workspace_export_rows(<<_::128>> = workspace, limit) do
-    auth_types = ObjectType.authorization_types()
-
-    auth_rows =
-      from(o in "objects",
-        where:
-          o.scope_kind == "workspace" and o.scope_id == ^workspace and
-            o.object_type in ^auth_types and is_nil(o.deleted_at),
-        order_by: o.position,
-        limit: ^(limit + 1),
-        select: {o.position, o.object_type, o.bytes}
-      )
-      |> Repo.all()
-
-    content_rows =
-      from(o in "objects",
-        where:
-          o.scope_kind == "workspace" and o.scope_id == ^workspace and
-            o.object_type not in ^auth_types and is_nil(o.deleted_at),
-        order_by: o.position,
-        limit: ^(limit + 1),
-        select: {o.position, o.object_type, o.bytes}
-      )
-      |> Repo.all()
-
-    {auth_rows, content_rows}
+  def workspace_export_page(<<_::128>> = workspace, after_pos, limit)
+      when is_integer(after_pos) and after_pos >= 0 and is_integer(limit) and limit > 0 do
+    from(o in "objects",
+      where:
+        o.scope_kind == "workspace" and o.scope_id == ^workspace and
+          o.position > ^after_pos and is_nil(o.deleted_at),
+      order_by: o.position,
+      limit: ^(limit + 1),
+      select: {o.position, o.object_type, o.bytes}
+    )
+    |> Repo.all()
   end
 
   @doc """
