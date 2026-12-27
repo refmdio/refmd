@@ -112,13 +112,15 @@ jobs:
     needs: [verify-versions]
     if: ${{ always() && (needs.verify-versions.result == 'success' || needs.verify-versions.result == 'skipped') && (github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'npm') }}
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "24"
-          registry-url: "https://registry.npmjs.org"
 
       - name: Build and test @refmdio/sdk
         working-directory: sdk/ts
@@ -129,7 +131,7 @@ jobs:
       - name: Publish @refmdio/sdk
         working-directory: sdk/ts
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          FALLBACK_NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
         run: |
           if [ "$DRY_RUN" = "true" ]; then
@@ -141,15 +143,14 @@ jobs:
             echo "@refmdio/sdk@${ver} is already published on npm; skipping."
             exit 0
           fi
-          if [ -n "$NODE_AUTH_TOKEN" ]; then
-            npm publish --access public --provenance
+          if [ -n "$FALLBACK_NPM_TOKEN" ]; then
+            printf '//registry.npmjs.org/:_authToken=%s\n' "$FALLBACK_NPM_TOKEN" > "$RUNNER_TEMP/.npmrc"
+            NPM_CONFIG_USERCONFIG="$RUNNER_TEMP/.npmrc" npm publish --access public --provenance
+            rm -f "$RUNNER_TEMP/.npmrc"
           else
-            # npm Trusted Publishing (OIDC) requires npm >= 11.5.1 and no
-            # `_authToken` placeholder in setup-node's temporary `.npmrc`.
-            rm -f "${NPM_CONFIG_USERCONFIG:-}"
-            unset NPM_CONFIG_USERCONFIG NODE_AUTH_TOKEN
             npm install -g npm@latest
-            npm publish --access public --provenance
+            npm --version
+            npm publish --access public --provenance --loglevel=verbose
           fi
 
   tag-go-sdk:
