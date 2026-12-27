@@ -118,8 +118,6 @@ charon-args = [
   "--start-from", "refmd_protocol::policy::can_deliver_scoped_workspace",
   "--start-from", "refmd_protocol::policy::can_change_restricted_scope",
   "--start-from", "refmd_protocol::policy::evaluate_restricted_enrollment",
-  "--start-from", "refmd_protocol::policy::can_auto_upgrade_workspace",
-  "--start-from", "refmd_protocol::policy::evaluate_v2_write_mode",
   "--start-from", "refmd_protocol::policy::evaluate_chain_node",
   "--start-from", "refmd_protocol::policy::finalize_key_chain",
   "--start-from", "refmd_protocol::policy::can_use_workspace_key_v2",

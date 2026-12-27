@@ -305,4 +305,87 @@ defmodule Refmd.Sync.RetentionTest do
 
     assert {:error, :invalid} = Refmd.Sync.ServerRequests.accept(workspace, <<1, 2, 3>>)
   end
+
+  test "covers MaintenanceQueue defaults, Trash transitions, Cluster modes, ApiHelpers, and ChannelLimits boundaries",
+       %{owner: owner, workspace: workspace, resource: resource} do
+    alias Refmd.Sync.{MaintenanceQueue, Trash}
+    alias RefmdWeb.{ApiHelpers, ChannelLimits}
+
+    # MaintenanceQueue arity-1 default schedule_in and last_local_member_left enqueue
+    ws = :crypto.strong_rand_bytes(16)
+    assert :ok = MaintenanceQueue.schedule_deleted_workspace_cleanup(ws)
+    assert :ok = MaintenanceQueue.schedule_last_local_member_left(ws)
+
+    # Trash lifecycle (:not_found on missing resource, :trash -> list -> :restore -> :trash -> :purge)
+    missing = :crypto.strong_rand_bytes(16)
+    assert {:error, :not_found} = Trash.apply_operation(:trash, workspace, missing, owner)
+    assert :ok = Trash.apply_operation(:trash, workspace, resource, owner)
+    assert [%{resource: ^resource, by: ^owner}] = Trash.list(workspace)
+    assert :ok = Trash.apply_operation(:restore, workspace, resource, owner)
+    assert [] = Trash.list(workspace)
+    assert :ok = Trash.apply_operation(:trash, workspace, resource, owner)
+    assert :ok = Trash.apply_operation(:purge, workspace, resource, owner)
+
+    # Cluster.mode/0 equivalence partitions and disabled start/0
+    prev_strategy = Application.get_env(:refmd, :cluster_strategy)
+    prev_query = Application.get_env(:refmd, :dns_cluster_query)
+
+    try do
+      Application.delete_env(:refmd, :cluster_strategy)
+      Application.delete_env(:refmd, :dns_cluster_query)
+      assert Refmd.Cluster.mode() == :disabled
+      assert Refmd.Cluster.start() == :ok
+
+      Application.put_env(:refmd, :cluster_strategy, :postgres)
+      assert Refmd.Cluster.mode() == :postgres
+
+      Application.delete_env(:refmd, :cluster_strategy)
+      Application.put_env(:refmd, :dns_cluster_query, "refmd.headless.local")
+      assert Refmd.Cluster.mode() == {:dns, "refmd.headless.local"}
+    after
+      if prev_strategy,
+        do: Application.put_env(:refmd, :cluster_strategy, prev_strategy),
+        else: Application.delete_env(:refmd, :cluster_strategy)
+
+      if prev_query,
+        do: Application.put_env(:refmd, :dns_cluster_query, prev_query),
+        else: Application.delete_env(:refmd, :dns_cluster_query)
+    end
+
+    # ApiHelpers encoding, ISO formatting, non-binary workspace_manager, and HTTP error helpers
+    assert ApiHelpers.encode_id(nil) == nil
+    assert ApiHelpers.encode_id(<<0::128>>) == "AAAAAAAAAAAAAAAAAAAAAA"
+    assert is_binary(ApiHelpers.to_iso(~U[2026-12-27 00:00:00Z]))
+    assert is_binary(ApiHelpers.to_iso(~N[2026-12-27 00:00:00]))
+    assert ApiHelpers.to_iso(nil) == nil
+    assert {:error, :invalid} = ApiHelpers.workspace_manager(%Plug.Conn{}, nil)
+
+    base_conn = Phoenix.ConnTest.build_conn()
+    assert ApiHelpers.bad_request(base_conn).status == 400
+    assert ApiHelpers.forbidden(base_conn).status == 403
+    assert ApiHelpers.not_found(base_conn).status == 404
+    assert ApiHelpers.too_large(base_conn).status == 413
+    assert ApiHelpers.rate_limited(base_conn).status == 429
+    assert ApiHelpers.unprocessable(base_conn, :conflict).status == 422
+    assert ApiHelpers.unprocessable(base_conn, "custom_reason").status == 422
+
+    # ChannelLimits: child_spec, nil transport fallback, and @max_creating = 4 boundary
+    assert %{id: ChannelLimits} = ChannelLimits.child_spec([])
+    assert :ok = ChannelLimits.admit(%Phoenix.Socket{transport_pid: nil}, :creating)
+
+    transport = spawn(fn -> Process.sleep(5_000) end)
+
+    try do
+      socket = %Phoenix.Socket{transport_pid: transport}
+
+      for _ <- 1..4 do
+        assert :ok = ChannelLimits.admit(socket, :creating)
+      end
+
+      assert {:error, :limit} = ChannelLimits.admit(socket, :creating)
+      assert :ok = ChannelLimits.admit(socket, :joined)
+    after
+      Process.exit(transport, :kill)
+    end
+  end
 end
