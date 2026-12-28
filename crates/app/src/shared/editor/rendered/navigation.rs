@@ -250,15 +250,21 @@ impl<B: Hooks> RenderedEditor<B> {
         }
         let range = unit.range.clone();
         let unit_start = range.start;
-        let initial_caret = self
+        let hit_offset = self
             .hit_test_document_point(point, cx)
-            .filter(|&off| off >= range.start && off <= range.end)
+            .filter(|&off| off >= range.start && off <= range.end);
+        let initial_caret = hit_offset
             .map(|off| off - range.start)
             .unwrap_or(range.len());
         self.last_block = index;
         self.edit_range_at(range, initial_caret, window, cx);
         self.scroll_to_caret.set(false);
-        self.pending_click.set(Some((unit_start, point)));
+        // When `hit_test_document_point` already resolved the exact character
+        // offset on a Live Preview row, skip `pending_click` so unfolding a
+        // clicked inline token does not re-hit-test stale coordinates.
+        if self.display_mode != super::DisplayMode::LivePreview || hit_offset.is_none() {
+            self.pending_click.set(Some((unit_start, point)));
+        }
         let nvim_non_insert =
             self.editor.read(cx).nvim_ready() && !self.editor.read(cx).nvim_is_insert();
         if nvim_non_insert {
@@ -392,8 +398,10 @@ impl<B: Hooks> RenderedEditor<B> {
                     }),
                 };
                 if let Some(offset) = offset {
+                    self.clear_input_tokens(cx);
                     self.input
                         .update(cx, |input, cx| input.set_selected_range(offset..offset, cx));
+                    self.sync_live_tokens(cx);
                 }
             }
             Some(index) => self.edit_unit(index, true, window, cx),
@@ -471,9 +479,11 @@ impl<B: Hooks> RenderedEditor<B> {
             let local_start = bytes.start.saturating_sub(unit.range.start);
             let local_end = bytes.end.saturating_sub(unit.range.start);
             self.edit_range_at(unit.range, local_start, window, cx);
+            self.clear_input_tokens(cx);
             self.input.update(cx, |input, cx| {
                 input.set_selected_range(local_start..local_end, cx);
             });
+            self.sync_live_tokens(cx);
             self.scroll_to_caret.set(true);
             cx.notify();
             return;

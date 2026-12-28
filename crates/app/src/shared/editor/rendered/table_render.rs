@@ -357,13 +357,21 @@ impl<B: Hooks> RenderedEditor<B> {
         )
         .absolute()
         .inset_0();
+        let weak_for_token = cx.weak_entity();
+        let textarea = gpui_kit::base::input::Textarea::new(&self.input)
+            .token(super::live_tokens::render_live_token)
+            .on_token_click(move |event, window, cx| {
+                let _ = weak_for_token.update(cx, |this, cx| {
+                    this.handle_live_token_click(event, window, cx);
+                });
+            });
         div()
             .id("rendered-table-input")
             .test_support()
             .relative()
             .w_full()
             .min_h(lh)
-            .child(gpui_kit::base::input::Textarea::new(&self.input))
+            .child(textarea)
             .child(table_scroller)
     }
 

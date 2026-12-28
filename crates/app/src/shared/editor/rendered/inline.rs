@@ -747,34 +747,10 @@ impl<B: Hooks> RenderedEditor<B> {
                             });
                         if released_url.as_deref() == Some(pressed_url.as_str()) {
                             cx.stop_propagation();
-                            if let Some(tag) = pressed_url.strip_prefix("#tag:") {
-                                crate::shared::links::activate_tag(tag, window, cx);
-                            } else if let Some(fn_id) = pressed_url.strip_prefix("#fn:") {
-                                let fn_id = fn_id.to_owned();
-                                let _ = entity.update(cx, |this, cx| {
-                                    this.jump_to_footnote(&fn_id, window, cx);
-                                });
-                            } else if let Some(block_id) = pressed_url.strip_prefix("#^") {
-                                let block_id = block_id.to_owned();
-                                let _ = entity.update(cx, |this, cx| {
-                                    this.jump_to_block_id(&block_id, window, cx);
-                                });
-                            } else if let Some(heading) = pressed_url.strip_prefix('#') {
-                                let heading = heading.to_owned();
-                                let _ = entity.update(cx, |this, cx| {
-                                    this.jump_to_heading(&heading, window, cx);
-                                });
-                            } else if crate::shared::links::classify(&pressed_url)
-                                == crate::shared::links::LinkTarget::Refused
-                                && !pressed_url.contains(':')
-                            {
-                                let target = pressed_url.clone();
-                                let _ = entity.update(cx, |this, cx| {
-                                    this.open_wikilink(&target, window, cx);
-                                });
-                            } else {
-                                crate::shared::links::activate(&pressed_url, window, cx);
-                            }
+                            let target = pressed_url.clone();
+                            let _ = entity.update(cx, |this, cx| {
+                                this.activate_inline_target(&target, window, cx);
+                            });
                         }
                     },
                 )

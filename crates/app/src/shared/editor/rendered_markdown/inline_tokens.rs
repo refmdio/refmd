@@ -12,7 +12,7 @@ pub fn split_trailing_block_id(source: &str) -> (&str, Option<&str>) {
 ///
 /// Shared by both inactive Live Preview rendering and active-line editor
 /// decorations so both views always agree on inline syntax boundaries.
-pub(super) enum InlineToken {
+pub(crate) enum InlineToken {
     Escaped {
         slash: Range<usize>,
         ch: Range<usize>,
@@ -92,7 +92,7 @@ pub(super) enum InlineToken {
 }
 
 /// Scans the next [`InlineToken`] starting at byte offset `i` within `from..to`.
-pub(super) fn next_inline_token(
+pub(crate) fn next_inline_token(
     source: &str,
     i: usize,
     from: usize,

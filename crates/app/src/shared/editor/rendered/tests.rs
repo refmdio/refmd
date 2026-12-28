@@ -1496,3 +1496,415 @@ fn live_preview_preserves_scroll_position_on_line_breaks_merges_and_tall_block_e
     })
     .unwrap();
 }
+
+#[test]
+fn live_preview_tokens_keep_list_prefixes_and_unfold_only_touched_inline_spans() {
+    use super::live_tokens::build_live_preview_tokens;
+    use crate::shared::rendered_markdown::split_live_units;
+
+    // 1. Unordered list bullet stays rendered while caret is in body, unfolds on prefix.
+    let line = "- Buy **milk** and [bread](https://example.com/bread) with `salt`";
+    let units = split_live_units(line);
+    let kind = &units[0].kind;
+
+    let body_caret = build_live_preview_tokens(line, Some(kind), 2..2, &[], true);
+    let ids: Vec<&str> = body_caret
+        .tokens()
+        .iter()
+        .map(|s| s.token().id().as_ref())
+        .collect();
+    assert_eq!(
+        ids,
+        vec![
+            "lp:bullet:0",
+            "lp:bold",
+            "lp:link:https://example.com/bread",
+            "lp:code"
+        ]
+    );
+
+    // Touching `**milk**` unfolds ONLY `**milk**`; bullet, link, and code stay folded.
+    let bold_pos = line.find("**milk**").unwrap();
+    let on_bold = build_live_preview_tokens(line, Some(kind), bold_pos..bold_pos, &[], true);
+    let bold_ids: Vec<&str> = on_bold
+        .tokens()
+        .iter()
+        .map(|s| s.token().id().as_ref())
+        .collect();
+    assert_eq!(
+        bold_ids,
+        vec![
+            "lp:bullet:0",
+            "lp:link:https://example.com/bread",
+            "lp:code"
+        ]
+    );
+
+    // Moving caret into `- ` prefix (`0..0` or `1..1`) unfolds ONLY the bullet.
+    let on_prefix = build_live_preview_tokens(line, Some(kind), 0..0, &[], true);
+    let prefix_ids: Vec<&str> = on_prefix
+        .tokens()
+        .iter()
+        .map(|s| s.token().id().as_ref())
+        .collect();
+    assert_eq!(
+        prefix_ids,
+        vec!["lp:bold", "lp:link:https://example.com/bread", "lp:code"]
+    );
+
+    // 2. Premature markers without trailing space (`*`, `-`, `1.`, `>`) must NOT
+    //    flash into bullet/number/quote tokens while typing `*italic*`, `---`, `1.5`.
+    for bare in ["*", "-", "+", "1.", ">"] {
+        let bare_kind = &split_live_units(bare)[0].kind;
+        let bare_tokens =
+            build_live_preview_tokens(bare, Some(bare_kind), bare.len()..bare.len(), &[], true);
+        assert!(
+            bare_tokens.tokens().is_empty(),
+            "bare {bare:?} without trailing space must not fold into a prefix token"
+        );
+    }
+
+    // 3. Task list (with checked-task strikethrough propagation), ordered list,
+    //    nested quote, autolink, inline footnote, and Neovim extra_touched unfolding.
+    let task_line = "  - [x] Ship **done** feature";
+    let task_kind = &split_live_units(task_line)[0].kind;
+    let task_tokens = build_live_preview_tokens(task_line, Some(task_kind), 8..8, &[], true);
+    let task_ids: Vec<&str> = task_tokens
+        .tokens()
+        .iter()
+        .map(|s| s.token().id().as_ref())
+        .collect();
+    assert_eq!(task_ids.len(), 2);
+    assert!(task_ids[0].starts_with("lp:task:2:1:"));
+    assert_eq!(task_ids[1], "lp:s:lp:bold");
+
+    // Neovim Normal block cursor inside `0..8` (`6..7`) unfolds the task prefix.
+    let nvim_prefix = build_live_preview_tokens(
+        task_line,
+        Some(task_kind),
+        8..8,
+        std::slice::from_ref(&(6..7)),
+        true,
+    );
+    assert_eq!(
+        nvim_prefix
+            .tokens()
+            .iter()
+            .map(|s| s.token().id().as_ref())
+            .collect::<Vec<_>>(),
+        vec!["lp:s:lp:bold"]
+    );
+
+    let ol_line = "12. Numbered item";
+    let ol_kind = &split_live_units(ol_line)[0].kind;
+    let ol_tokens = build_live_preview_tokens(ol_line, Some(ol_kind), 4..4, &[], true);
+    assert_eq!(ol_tokens.tokens()[0].token().id().as_ref(), "lp:ol:0:12.");
+
+    let quote_line = ">> Nested quote";
+    let quote_kind = &split_live_units(quote_line)[0].kind;
+    let quote_tokens = build_live_preview_tokens(quote_line, Some(quote_kind), 3..3, &[], true);
+    assert_eq!(quote_tokens.tokens()[0].token().id().as_ref(), "lp:quote:2");
+
+    // 4. Long bold span (> 48 chars) collapses only delimiters so inner text soft-wraps,
+    //    and nested spans (`**outer `code` bold**`) recurse to fold inner tokens too.
+    let long_bold = "Start **this is a deliberately long bold sentence that should wrap naturally across lines** end";
+    let long_kind = &split_live_units(long_bold)[0].kind;
+    let long_tokens = build_live_preview_tokens(long_bold, Some(long_kind), 0..0, &[], true);
+    let long_ids: Vec<&str> = long_tokens
+        .tokens()
+        .iter()
+        .map(|s| s.token().id().as_ref())
+        .collect();
+    assert_eq!(long_ids, vec!["lp:hide", "lp:hide"]);
+
+    let nested = "See **bold `code` end** and <https://refmd.io> ^[note]";
+    let nested_kind = &split_live_units(nested)[0].kind;
+    let nested_tokens = build_live_preview_tokens(nested, Some(nested_kind), 0..0, &[], true);
+    let nested_ids: Vec<&str> = nested_tokens
+        .tokens()
+        .iter()
+        .map(|s| s.token().id().as_ref())
+        .collect();
+    assert_eq!(
+        nested_ids,
+        vec![
+            "lp:hide",
+            "lp:code",
+            "lp:hide",
+            "lp:link:https://refmd.io",
+            "lp:ifn"
+        ]
+    );
+
+    // 5. Headings keep `# ` visible while still folding untouched inline spans.
+    let heading = "## **Bold** heading";
+    let heading_kind = &split_live_units(heading)[0].kind;
+    let heading_tokens = build_live_preview_tokens(
+        heading,
+        Some(heading_kind),
+        heading.len()..heading.len(),
+        &[],
+        true,
+    );
+    let heading_ids: Vec<&str> = heading_tokens
+        .tokens()
+        .iter()
+        .map(|s| s.token().id().as_ref())
+        .collect();
+    assert_eq!(heading_ids, vec!["lp:bold"]);
+}
+
+#[cfg(feature = "desktop")]
+#[gpui_kit::test]
+fn live_preview_active_line_keeps_bullet_unfolds_on_caret_and_preserves_embed_preview(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use crate::shared::layout::OpenMode;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AppContext as _, Bounds, WindowBounds, WindowOptions, px, size};
+    use refmd_engine::document::KIND_MARKDOWN;
+    use std::rc::Rc;
+
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+        crate::bind_keys(cx);
+    });
+
+    let doc_text = "- First **bold** and [RefMD](https://refmd.io/very/long/documentation/path)\n\n  - [ ] Task item\n\n![[Embedded Note]]";
+    let (backend, engine) = crate::desktop::tests::local_backend();
+    let ws = engine
+        .lock()
+        .unwrap()
+        .create_workspace("LiveLP", 2)
+        .unwrap();
+    backend.changed();
+    let doc = {
+        let mut eng = engine.lock().unwrap();
+        let d = eng
+            .create_document(ws, "Live Preview Feel", KIND_MARKDOWN, None, 3)
+            .unwrap();
+        eng.set_document_text(ws, d, doc_text, 3).unwrap();
+        d
+    };
+    backend.changed();
+
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+            Default::default(),
+            size(px(900.), px(520.)),
+        ))),
+        ..Default::default()
+    };
+    let (handle, workbench) = {
+        let b = Rc::clone(&backend);
+        crate::shared::open_test_window(options, cx, |window, cx| {
+            cx.new(|cx| crate::desktop::workbench::Workbench::new(b, window, cx))
+        })
+        .expect("open test window")
+    };
+    cx.run_until_parked();
+
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |wb, cx| {
+            wb.set_open_mode(OpenMode::Rendered, cx);
+            wb.open_document(ItemId::from(doc), window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    let rendered = cx.read(|cx| {
+        workbench
+            .read(cx)
+            .active_tab()
+            .unwrap()
+            .rendered
+            .clone()
+            .unwrap()
+    });
+
+    let token_ids = |cx: &gpui_kit::App| -> Vec<String> {
+        rendered
+            .read(cx)
+            .input()
+            .read(cx)
+            .tokens()
+            .iter()
+            .map(|s| s.token().id().to_string())
+            .collect()
+    };
+
+    // 1. Edit the list item with caret at the start of body text (byte 2).
+    cx.update_window(handle, |_, window, cx| {
+        rendered.update(cx, |r, cx| {
+            let range = r.units()[0].range.clone();
+            r.edit_range_at(range, 2, window, cx);
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(
+            token_ids(cx),
+            vec![
+                "lp:bullet:0",
+                "lp:bold",
+                "lp:link:https://refmd.io/very/long/documentation/path"
+            ]
+        );
+    });
+
+    // 2. Move caret into `**bold**`: observer unfolds ONLY `**bold**`; bullet & link stay folded.
+    cx.update_window(handle, |_, _window, cx| {
+        let input = rendered.read(cx).input().clone();
+        let bold_at = input.read(cx).value().find("**bold**").unwrap();
+        input.update(cx, |input, cx| {
+            input.set_selected_range(bold_at..bold_at, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(
+            token_ids(cx),
+            vec![
+                "lp:bullet:0",
+                "lp:link:https://refmd.io/very/long/documentation/path"
+            ]
+        );
+    });
+
+    // 3. Simulate a real mouse click on the folded `[RefMD](https://...)` link token:
+    //    must unfold the link, re-fold `**bold**`, and place the caret inside `"RefMD"`
+    //    (NOT clamped to `range.end` or inside the URL).
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let input = rendered.read(cx).input().clone();
+        let link_range = input
+            .read(cx)
+            .tokens()
+            .iter()
+            .find(|s| s.token().id().starts_with("lp:link:"))
+            .expect("expected folded link token")
+            .range();
+        let bounds = input
+            .read(cx)
+            .range_to_bounds(&link_range)
+            .expect("expected painted bounds for link token");
+        let click_pt = bounds.center();
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(gpui_kit::MouseDownEvent {
+                button: gpui_kit::MouseButton::Left,
+                position: click_pt,
+                modifiers: Default::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
+                button: gpui_kit::MouseButton::Left,
+                position: click_pt,
+                modifiers: Default::default(),
+                click_count: 1,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let input = rendered.read(cx).input().read(cx);
+        let link_start = input.value().find("[RefMD]").unwrap();
+        let caret = input.cursor();
+        assert!(
+            caret > link_start && caret <= link_start + "[RefMD".len(),
+            "clicking folded link must place caret inside visible label `RefMD`, got caret={caret}, link_start={link_start}"
+        );
+        assert_eq!(token_ids(cx), vec!["lp:bullet:0", "lp:bold"]);
+    });
+
+    // 4. On `  - [ ] Task item`, pressing Left at `content_start` (byte 8) steps 1
+    //    char into the prefix (byte 7, unfolding it) instead of jumping to byte 0;
+    //    pressing Backspace at byte 8 clears the prefix token for single-char delete.
+    cx.update_window(handle, |_, window, cx| {
+        let task_idx = rendered
+            .read(cx)
+            .units()
+            .iter()
+            .position(|u| rendered.read(cx).text()[u.range.clone()].contains("[ ] Task item"))
+            .expect("expected task unit");
+        let task_range = rendered.read(cx).units()[task_idx].range.clone();
+        rendered.update(cx, |r, cx| {
+            r.edit_range_at(task_range, 8, window, cx);
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        let handled_left =
+            rendered.update(cx, |r, cx| r.handle_prefix_boundary_key("left", window, cx));
+        assert!(handled_left);
+        assert_eq!(rendered.read(cx).input().read(cx).cursor(), 7);
+        assert!(rendered.read(cx).input().read(cx).tokens().is_empty());
+
+        let input = rendered.read(cx).input().clone();
+        input.update(cx, |st, cx| st.set_selected_range(8..8, cx));
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(rendered.read(cx).input().read(cx).tokens().len(), 1);
+        let handled_bs = rendered.update(cx, |r, cx| {
+            r.handle_prefix_boundary_key("backspace", window, cx)
+        });
+        assert!(
+            !handled_bs,
+            "backspace clears prefix token and lets Textarea delete 1 char"
+        );
+        assert!(rendered.read(cx).input().read(cx).tokens().is_empty());
+    })
+    .unwrap();
+
+    // 5. Edit the `![[Embedded Note]]` unit: embed preview card remains mounted below input.
+    cx.update_window(handle, |_, window, cx| {
+        let embed_idx = rendered
+            .read(cx)
+            .units()
+            .iter()
+            .position(|u| {
+                matches!(
+                    u.kind,
+                    crate::shared::rendered_markdown::LiveUnitKind::Embed(_)
+                )
+            })
+            .expect("expected embed unit");
+        rendered.update(cx, |r, cx| r.edit_unit(embed_idx, true, window, cx));
+        window.render_frame(cx);
+        assert!(
+            window.try_find("rendered-active-embed-preview").is_some(),
+            "active embed line must keep its preview card rendered below the raw Markdown"
+        );
+    })
+    .unwrap();
+
+    // 6. Switching to Source Mode clears all Live Preview tokens.
+    cx.update_window(handle, |_, _window, cx| {
+        rendered.update(cx, |r, cx| {
+            r.set_display_mode(super::DisplayMode::Source, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert!(
+            rendered.read(cx).input().read(cx).tokens().is_empty(),
+            "Source mode must clear Live Preview tokens"
+        );
+    });
+}

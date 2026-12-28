@@ -42,6 +42,7 @@ pub(crate) mod find;
 mod helpers;
 mod history;
 mod inline;
+mod live_tokens;
 mod navigation;
 mod nvim;
 mod props;
@@ -430,6 +431,8 @@ pub struct RenderedEditor<B: Hooks> {
     display_row_focus: Vec<Option<FocusHandle>>,
     active_list_ix: Option<usize>,
     last_display_meta: Option<DisplaySyncMeta>,
+    /// Guard preventing re-entrant `sync_live_tokens` inside `cx.observe(&input)`.
+    syncing_live_tokens: bool,
     /// Deferred fractional scroll target re-snapped after `List::prepaint` measures
     /// newly visible items at the destination.
     pending_scroll_fraction: Rc<Cell<Option<f32>>>,
@@ -541,8 +544,12 @@ impl<B: Hooks> RenderedEditor<B> {
                     _ => {}
                 },
             ),
-            // The caret moves without changing the text.
-            cx.observe(&input, |_, _, cx| cx.notify()),
+            // The caret moves without changing the text: re-sync per-token
+            // Live Preview folding/unfolding on cursor overlap.
+            cx.observe(&input, |this, _, cx| {
+                this.sync_live_tokens(cx);
+                cx.notify();
+            }),
         ];
         let list_state =
             ListState::new(0, ListAlignment::Top, px(160.)).with_uniform_item_height(px(28.));
@@ -634,6 +641,7 @@ impl<B: Hooks> RenderedEditor<B> {
             display_row_focus: Vec::new(),
             active_list_ix: None,
             last_display_meta: None,
+            syncing_live_tokens: false,
             pending_scroll_fraction: pending_frac_for_wheel,
             last_painted_scroll_y: Rc::new(Cell::new(px(0.))),
             focus,
@@ -1114,9 +1122,10 @@ impl<B: Hooks> RenderedEditor<B> {
         self.props_edit = None;
         self.props_menu = None;
         self.doc_selection = None;
-        self.finish_mouse_drag();
+        self.finish_mouse_drag(cx);
         self.last_undo_typing = None;
         self.pending_click.set(None);
+        self.clear_input_tokens(cx);
         cx.notify();
     }
 

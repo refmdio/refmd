@@ -22,13 +22,30 @@ impl<B: Hooks> RenderedEditor<B> {
         ctx: &UnitRenderCtx<'_>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        self.render_embed_card(
+            embed,
+            ctx.workspace,
+            ElementId::NamedInteger("rendered-embed".into(), ctx.index as u64),
+            ctx.index as u64,
+            cx,
+        )
+    }
+
+    pub(in crate::shared::editor::rendered) fn render_embed_card(
+        &mut self,
+        embed: &refmd_markdown::references::Embed,
+        workspace: crate::shared::model::ItemId,
+        card_id: ElementId,
+        line_id_salt: u64,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let cache_key = format!(
             "{}#{}#^{}",
             embed.target,
             embed.heading.as_deref().unwrap_or(""),
             embed.block_id.as_deref().unwrap_or("")
         );
-        self.ensure_embed_loaded(cache_key.clone(), embed, ctx.workspace, cx);
+        self.ensure_embed_loaded(cache_key.clone(), embed, workspace, cx);
         let entry = self
             .embed_cache
             .get(&cache_key)
@@ -52,10 +69,7 @@ impl<B: Hooks> RenderedEditor<B> {
             (None, None, None) => embed.target.clone(),
         };
         let mut card = v_flex()
-            .id(ElementId::NamedInteger(
-                "rendered-embed".into(),
-                ctx.index as u64,
-            ))
+            .id(card_id)
             .test_support()
             .w_full()
             .px_3()
@@ -97,7 +111,7 @@ impl<B: Hooks> RenderedEditor<B> {
                                 this.child(self.render_inline_for_unit(
                                     ElementId::NamedInteger(
                                         "rendered-embed-line".into(),
-                                        ((ctx.index as u64) << 16) | (line_idx as u64),
+                                        (line_id_salt << 16) | (line_idx as u64),
                                     ),
                                     &line,
                                     false,
@@ -115,6 +129,21 @@ impl<B: Hooks> RenderedEditor<B> {
         &self,
         image: &refmd_markdown::references::ImageRef,
         ctx: &UnitRenderCtx<'_>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.render_image_preview(
+            image,
+            ElementId::NamedInteger("rendered-image".into(), ctx.index as u64),
+            ElementId::NamedInteger("rendered-image-open".into(), ctx.index as u64),
+            cx,
+        )
+    }
+
+    pub(in crate::shared::editor::rendered) fn render_image_preview(
+        &self,
+        image: &refmd_markdown::references::ImageRef,
+        container_id: ElementId,
+        open_id: ElementId,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let allowed = crate::shared::links::content_image(&image.url);
@@ -138,20 +167,14 @@ impl<B: Hooks> RenderedEditor<B> {
             };
             let lb_img = safe_url.clone();
             v_flex()
-                .id(ElementId::NamedInteger(
-                    "rendered-image".into(),
-                    ctx.index as u64,
-                ))
+                .id(container_id)
                 .test_support()
                 .w_full()
                 .py_1()
                 .gap_1()
                 .child(
                     div()
-                        .id(ElementId::NamedInteger(
-                            "rendered-image-open".into(),
-                            ctx.index as u64,
-                        ))
+                        .id(open_id)
                         .test_support()
                         .cursor_pointer()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| {
@@ -176,10 +199,7 @@ impl<B: Hooks> RenderedEditor<B> {
                 .into_any_element()
         } else {
             div()
-                .id(ElementId::NamedInteger(
-                    "rendered-image".into(),
-                    ctx.index as u64,
-                ))
+                .id(container_id)
                 .test_support()
                 .w_full()
                 .py_1()

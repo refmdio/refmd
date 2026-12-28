@@ -23,6 +23,7 @@ pub use editing::{
 };
 pub use inline_render::render_inline_styled;
 pub use inline_tokens::split_trailing_block_id;
+pub(crate) use inline_tokens::{InlineToken as MarkdownInlineToken, next_inline_token};
 pub use table::{ParsedTable, TableAlign, parse_gfm_table};
 #[cfg(test)]
 pub use units::split_live_units;

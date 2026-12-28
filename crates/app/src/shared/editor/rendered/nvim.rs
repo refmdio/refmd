@@ -215,11 +215,21 @@ impl<B: Hooks> RenderedEditor<B> {
                         let up = keystroke.key == "up";
                         return self.navigate(up, window, cx);
                     }
-                    (true, "left" | "right") => {
-                        let left = keystroke.key == "left";
-                        return self.navigate_horizontal(left, window, cx);
+                    (true, "left") => {
+                        if self.handle_prefix_boundary_key("left", window, cx) {
+                            return true;
+                        }
+                        return self.navigate_horizontal(true, window, cx);
                     }
-                    (true, "backspace") => return self.merge_backward(window, cx),
+                    (true, "right") => {
+                        return self.navigate_horizontal(false, window, cx);
+                    }
+                    (true, "backspace") => {
+                        if self.handle_prefix_boundary_key("backspace", window, cx) {
+                            return true;
+                        }
+                        return self.merge_backward(window, cx);
+                    }
                     (true, "delete") => return self.merge_forward(window, cx),
                     (true, "escape") if !nvim_enabled => {
                         if self.display_mode.is_source() {
@@ -481,6 +491,9 @@ impl<B: Hooks> RenderedEditor<B> {
             let needs_cursor =
                 needs_value || !is_insert || self.input.read(cx).cursor() != local_caret;
             if needs_value || needs_cursor {
+                if !needs_value {
+                    self.clear_input_tokens(cx);
+                }
                 self.input.update(cx, |input, cx| {
                     if needs_value {
                         input.set_value(source.clone(), window, cx);

@@ -348,6 +348,7 @@ impl<B: Hooks> RenderedEditor<B> {
         };
         self.input
             .update(cx, |input, cx| input.set_decorations(decorations, cx));
+        self.sync_live_tokens(cx);
     }
 
     /// Marks the ranges comments are on, in characters of the document.

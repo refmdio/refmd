@@ -142,14 +142,14 @@ impl<B: Hooks> Render for RenderedEditor<B> {
             )
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _, _, _| {
-                    this.finish_mouse_drag();
+                cx.listener(|this, _, _, cx| {
+                    this.finish_mouse_drag(cx);
                 }),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(|this, _, _, _| {
-                    this.finish_mouse_drag();
+                cx.listener(|this, _, _, cx| {
+                    this.finish_mouse_drag(cx);
                 }),
             )
             .relative()
@@ -351,6 +351,11 @@ impl<B: Hooks> RenderedEditor<B> {
                 if overlaps {
                     if !input_shown {
                         let active_range = active.clone().unwrap_or_else(|| unit.range.clone());
+                        let active_embed_rev = if matches!(unit.kind, LiveUnitKind::Embed(_)) {
+                            self.ui_revision
+                        } else {
+                            0
+                        };
                         new_active_ix = Some(new_rows.len());
                         new_rows.push(DisplayRow::ActiveInput {
                             range: active_range.clone(),
@@ -366,6 +371,7 @@ impl<B: Hooks> RenderedEditor<B> {
                                 0
                             },
                             if show_rel { active_line } else { 0 },
+                            active_embed_rev,
                         )));
                         new_focus.push(Some(input_focus.clone()));
                         input_shown = true;
@@ -1063,24 +1069,24 @@ impl<B: Hooks> RenderedEditor<B> {
                             });
                         }
                     } else if phase.capture() {
-                        let _ = entity_move.update(cx, |this, _| {
-                            this.finish_mouse_drag();
+                        let _ = entity_move.update(cx, |this, cx| {
+                            this.finish_mouse_drag(cx);
                         });
                     }
                 });
                 let entity_up = entity_for_drag.clone();
                 window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
                     if phase.bubble() {
-                        let _ = entity_up.update(cx, |this, _| {
-                            this.finish_mouse_drag();
+                        let _ = entity_up.update(cx, |this, cx| {
+                            this.finish_mouse_drag(cx);
                         });
                     }
                 });
                 let entity_exit = entity_for_drag.clone();
                 window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
                     if phase.capture() {
-                        let _ = entity_exit.update(cx, |this, _| {
-                            this.finish_mouse_drag();
+                        let _ = entity_exit.update(cx, |this, cx| {
+                            this.finish_mouse_drag(cx);
                         });
                     }
                 });
@@ -1388,6 +1394,14 @@ impl<B: Hooks> RenderedEditor<B> {
             style,
             ActiveBlockStyle::Code | ActiveBlockStyle::FrontMatter
         );
+        let weak_for_token = cx.weak_entity();
+        let textarea = gpui_kit::base::input::Textarea::new(&self.input)
+            .token(super::live_tokens::render_live_token)
+            .on_token_click(move |event, window, cx| {
+                let _ = weak_for_token.update(cx, |this, cx| {
+                    this.handle_live_token_click(event, window, cx);
+                });
+            });
         field
             .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, cx| {
                 this.begin_input_pointer_selection(event, cx);
@@ -1419,7 +1433,7 @@ impl<B: Hooks> RenderedEditor<B> {
                     }
                 })
             })
-            .child(gpui_kit::base::input::Textarea::new(&self.input))
+            .child(textarea)
             .child(presence::caret_layer(&self.input, self.caret_marks.clone()))
             .children(self.render_empty_line_nvim_cursor(cx))
             .child(self.render_input_click_resolver(cx))
@@ -1487,8 +1501,14 @@ impl<B: Hooks> RenderedEditor<B> {
                 let rendered = rendered_for_click.clone();
                 window.defer(cx, move |window, cx| {
                     let doc_offset = if let Some(offset) = offset {
+                        let _ = rendered.update(cx, |this, cx| {
+                            this.clear_input_tokens(cx);
+                        });
                         input.update(cx, |input, cx| {
                             input.set_selected_range(offset..offset, cx);
+                        });
+                        let _ = rendered.update(cx, |this, cx| {
+                            this.sync_live_tokens(cx);
                         });
                         unit_start + offset
                     } else {
@@ -1655,6 +1675,27 @@ impl<B: Hooks> RenderedEditor<B> {
                     )
                     .into_any_element(),
             ),
+            (Some(LiveUnitKind::Quote { depth, .. }), _) if !is_source => {
+                let border_color = cx.theme().muted_foreground.opacity(0.5);
+                let mut inner = field.into_any_element();
+                for _ in 0..(*depth).max(1) {
+                    inner = div()
+                        .w_full()
+                        .pl_3()
+                        .border_l_2()
+                        .border_color(border_color)
+                        .child(inner)
+                        .into_any_element();
+                }
+                (
+                    container
+                        .py(px(1.))
+                        .pl_2()
+                        .border_l_2()
+                        .border_color(transparent_black()),
+                    inner,
+                )
+            }
             (_, ActiveBlockStyle::Quote) => (
                 container
                     .py(px(1.))
@@ -1665,7 +1706,7 @@ impl<B: Hooks> RenderedEditor<B> {
             ),
             _ => {
                 let preview_below =
-                    self.get_inline_attachment_preview(&value, is_source, window, cx);
+                    self.get_active_media_preview(active_kind, &value, is_source, window, cx);
                 (
                     container
                         .py(px(1.))
@@ -1683,6 +1724,41 @@ impl<B: Hooks> RenderedEditor<B> {
                     },
                 )
             }
+        }
+    }
+
+    /// Keeps rendered image / embed / attachment previews visible directly
+    /// below the active raw Markdown line in Live Preview to avoid vertical
+    /// layout collapse on click.
+    fn get_active_media_preview(
+        &mut self,
+        active_kind: &Option<LiveUnitKind>,
+        value: &SharedString,
+        is_source: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if is_source {
+            return None;
+        }
+        match active_kind {
+            Some(LiveUnitKind::Image(image)) => Some(self.render_image_preview(
+                image,
+                ElementId::Name("rendered-active-image-preview".into()),
+                ElementId::Name("rendered-active-image-open".into()),
+                cx,
+            )),
+            Some(LiveUnitKind::Embed(embed)) => {
+                let workspace = self.editor.read(cx).workspace();
+                Some(self.render_embed_card(
+                    embed,
+                    workspace,
+                    ElementId::Name("rendered-active-embed-preview".into()),
+                    u64::MAX >> 16,
+                    cx,
+                ))
+            }
+            _ => self.get_inline_attachment_preview(value, is_source, window, cx),
         }
     }
 
@@ -1731,9 +1807,15 @@ impl<B: Hooks> RenderedEditor<B> {
         if !self.editor.read(cx).editable() {
             return false;
         }
+        // Clear atomic Live Preview prefix tokens before `lists::apply` edits
+        // leading indentation/markers (e.g. Shift+Tab outdenting `  - ` to `- `),
+        // otherwise `gpui-base` expands sub-token edits to the whole token.
+        self.clear_input_tokens(cx);
         let handled = crate::shared::lists::apply(&self.input, key, window, cx);
         if handled {
             self.input_changed(window, cx);
+        } else {
+            self.sync_live_tokens(cx);
         }
         handled
     }

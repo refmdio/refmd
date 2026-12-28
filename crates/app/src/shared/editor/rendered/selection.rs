@@ -832,13 +832,18 @@ impl<B: Hooks> RenderedEditor<B> {
 
     /// Ends an active pointer drag and stops edge auto-scrolling without
     /// clearing `doc_selection`.
-    pub(super) fn finish_mouse_drag(&mut self) {
+    pub(super) fn finish_mouse_drag(&mut self, cx: &mut Context<Self>) {
+        let was_activated = self.mouse_drag.is_some_and(|d| d.activated);
         self.mouse_drag = None;
         self.last_drag_pos = None;
         if let Ok(mut guard) = self.drag_scroll_delta.lock() {
             *guard = None;
         }
         self._drag_scroll_task = None;
+        if was_activated {
+            self.sync_live_tokens(cx);
+            cx.notify();
+        }
     }
 
     /// Collapses a cross-line selection to its start (`to_start == true`) or
