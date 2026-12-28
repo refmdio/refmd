@@ -253,9 +253,21 @@ impl<B: Hooks> RenderedEditor<B> {
         let hit_offset = self
             .hit_test_document_point(point, cx)
             .filter(|&off| off >= range.start && off <= range.end);
-        let initial_caret = hit_offset
+        let mut initial_caret = hit_offset
             .map(|off| off - range.start)
             .unwrap_or(range.len());
+        // In Live Preview, clicking an inactive list/quote/footnote row in its
+        // indent margin, bullet area, or empty body must land at `content_start`
+        // so the block prefix stays folded and nested indentation does not jump.
+        if self.display_mode == super::DisplayMode::LivePreview
+            && let Some(cs) = self
+                .text
+                .get(range.clone())
+                .and_then(|s| live_block_prefix_end(&unit.kind, s))
+            && initial_caret < cs
+        {
+            initial_caret = cs;
+        }
         self.last_block = index;
         self.edit_range_at(range, initial_caret, window, cx);
         self.scroll_to_caret.set(false);

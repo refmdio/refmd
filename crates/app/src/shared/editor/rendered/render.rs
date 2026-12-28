@@ -1233,6 +1233,105 @@ impl<B: Hooks> RenderedEditor<B> {
         });
     }
 
+    /// Paints `TextDecoration.background_color` quads behind `Textarea` when
+    /// the active line has `InlineToken`s, working around `gpui-base 1.1.0`'s
+    /// `layout_token_lines` omitting `LineLayout::with_background`.
+    ///
+    /// Covers Neovim Normal/Replace block cursors, Visual selection, `hlsearch`
+    /// matches, comment marks, plugin marks, remote presence selections, and
+    /// unfolded/long inline `==highlight==`, `` `code` ``, and `#tag` spans.
+    pub(super) fn render_token_bg_layer(&self, cx: &App) -> Option<AnyElement> {
+        let state = self.input.read(cx);
+        if state.tokens().is_empty()
+            || !state
+                .decorations()
+                .iter()
+                .any(|d| d.style.background_color.is_some())
+        {
+            return None;
+        }
+        let input = self.input.clone();
+        Some(
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, cx| {
+                    let state = input.read(cx);
+                    if state.tokens().is_empty() {
+                        return;
+                    }
+                    let Some(tb) = state.text_bounds() else {
+                        return;
+                    };
+                    let tokens = state.tokens();
+                    window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                        for deco in state.decorations() {
+                            let Some(bg) = deco.style.background_color else {
+                                continue;
+                            };
+                            if deco.range.is_empty() {
+                                continue;
+                            }
+                            if tokens.iter().any(|t| {
+                                let tr = t.range();
+                                deco.range.start >= tr.start && deco.range.end <= tr.end
+                            }) {
+                                continue;
+                            }
+                            let Some(sb) =
+                                state.range_to_bounds(&(deco.range.start..deco.range.start))
+                            else {
+                                continue;
+                            };
+                            let Some(eb) = state.range_to_bounds(&(deco.range.end..deco.range.end))
+                            else {
+                                continue;
+                            };
+                            let lh = sb.size.height.max(px(1.));
+                            if (f32::from(sb.origin.y) - f32::from(eb.origin.y)).abs() <= 1.0 {
+                                let w = (eb.origin.x - sb.origin.x).max(px(0.));
+                                if w > px(0.) {
+                                    window
+                                        .paint_quad(fill(Bounds::new(sb.origin, size(w, lh)), bg));
+                                }
+                            } else {
+                                let first_w = (tb.right() - sb.origin.x).max(px(0.));
+                                if first_w > px(0.) {
+                                    window.paint_quad(fill(
+                                        Bounds::new(sb.origin, size(first_w, lh)),
+                                        bg,
+                                    ));
+                                }
+                                let mid_h = eb.origin.y - (sb.origin.y + lh);
+                                if mid_h > px(1.) {
+                                    window.paint_quad(fill(
+                                        Bounds::new(
+                                            point(tb.left(), sb.origin.y + lh),
+                                            size(tb.size.width, mid_h),
+                                        ),
+                                        bg,
+                                    ));
+                                }
+                                let last_w = (eb.origin.x - tb.left()).max(px(0.));
+                                if last_w > px(0.) {
+                                    window.paint_quad(fill(
+                                        Bounds::new(
+                                            point(tb.left(), eb.origin.y),
+                                            size(last_w, lh),
+                                        ),
+                                        bg,
+                                    ));
+                                }
+                            }
+                        }
+                    });
+                },
+            )
+            .absolute()
+            .inset_0()
+            .into_any_element(),
+        )
+    }
+
     pub(super) fn render_empty_line_nvim_cursor(&self, cx: &App) -> Option<AnyElement> {
         let ed = self.editor.read(cx);
         if !ed.nvim_ready() || matches!(ed.nvim_state().mode, crate::shared::nvim::NvimMode::Insert)
@@ -1433,6 +1532,7 @@ impl<B: Hooks> RenderedEditor<B> {
                     }
                 })
             })
+            .children(self.render_token_bg_layer(cx))
             .child(textarea)
             .child(presence::caret_layer(&self.input, self.caret_marks.clone()))
             .children(self.render_empty_line_nvim_cursor(cx))
@@ -1482,7 +1582,7 @@ impl<B: Hooks> RenderedEditor<B> {
                     return;
                 };
                 pending_click.set(None);
-                let hit_pt = if !input_for_click.read(cx).value().contains('\n') {
+                let hit_pt = if input_for_click.read(cx).display_map().display_row_count() <= 1 {
                     point(pt.x, text_bounds.center().y)
                 } else {
                     pt
@@ -1675,19 +1775,230 @@ impl<B: Hooks> RenderedEditor<B> {
                     )
                     .into_any_element(),
             ),
-            (Some(LiveUnitKind::ListItem { indent, .. }), _) if !is_source => {
-                // Only apply outer indentation while the leading block prefix
-                // (`0..cs`) is folded into a token; when unfolded, `Textarea`
-                // renders the literal leading spaces directly so outer `pl`
-                // must be 0 to avoid double-indenting.
+            (
+                Some(LiveUnitKind::ListItem {
+                    indent,
+                    ordered,
+                    task,
+                    ..
+                }),
+                _,
+            ) if !is_source => {
                 let has_folded_prefix =
                     self.input.read(cx).tokens().first().is_some_and(|s| {
                         super::live_tokens::is_block_prefix_token_id(s.token().id())
                     });
-                let visual_indent = if !has_folded_prefix || value.starts_with('\t') {
-                    0
+                let (fs, lh, _) = unit_typography(ActiveBlockStyle::Body);
+                let muted = cx.theme().muted_foreground;
+                let starts_with_tab = value.starts_with('\t');
+                let indent_rem = if has_folded_prefix {
+                    if starts_with_tab {
+                        rems(0.)
+                    } else {
+                        rems((*indent as f32) * 0.6)
+                    }
+                } else if starts_with_tab {
+                    rems(0.)
                 } else {
-                    *indent
+                    // When the prefix is unfolded, `Textarea` renders the
+                    // leading ASCII spaces (~0.25rem each); keep the remaining
+                    // indent so nested lists do not jump to the left edge.
+                    rems((*indent as f32) * 0.35)
+                };
+
+                let row_child = if has_folded_prefix {
+                    let prefix_el: AnyElement = if let Some((is_checked, marker_rel)) = task {
+                        let primary = cx.theme().primary;
+                        let checkbox_bg = if *is_checked {
+                            primary
+                        } else {
+                            transparent_black()
+                        };
+                        let checkbox_border = if *is_checked { primary } else { muted };
+                        let check_fg = cx.theme().primary_foreground;
+                        let active_start = self.active.as_ref().map_or(0, |r| r.start);
+                        let doc_range =
+                            (active_start + marker_rel.start)..(active_start + marker_rel.end);
+                        let next_checked = !*is_checked;
+                        let after = self
+                            .input
+                            .read(cx)
+                            .tokens()
+                            .first()
+                            .map_or(0, |s| s.range().end);
+                        div()
+                            .id("rendered-active-task")
+                            .h(lh)
+                            .mr_2()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation();
+                            })
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.toggle_task_range(doc_range.clone(), next_checked, window, cx);
+                                if let Some(active) = this.active.clone() {
+                                    let val = this.text.get(active).unwrap_or("").to_owned();
+                                    let caret = boundary(&val, after.min(val.len()));
+                                    this.input.update(cx, |input, cx| {
+                                        input.set_value(val, window, cx);
+                                        input.set_selected_range(caret..caret, cx);
+                                    });
+                                    this.decorate(cx);
+                                }
+                            }))
+                            .child(
+                                div()
+                                    .size(rems(0.9375))
+                                    .rounded(px(3.5))
+                                    .border(px(1.5))
+                                    .border_color(checkbox_border)
+                                    .bg(checkbox_bg)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_xs()
+                                    .text_color(check_fg)
+                                    .when(*is_checked, |this| {
+                                        this.child(
+                                            gpui_kit::component::Icon::new(
+                                                gpui_kit::assets::IconName::Check,
+                                            )
+                                            .size(px(11.)),
+                                        )
+                                    }),
+                            )
+                            .into_any_element()
+                    } else if let Some(num) = ordered {
+                        div()
+                            .id("rendered-active-ol")
+                            .min_w(rems(1.4))
+                            .pr_1()
+                            .h(lh)
+                            .text_size(fs)
+                            .line_height(lh)
+                            .text_color(muted)
+                            .cursor_text()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation();
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.preferred_x = None;
+                                this.preferred_col = None;
+                                this.clear_input_tokens(cx);
+                                this.input.update(cx, |input, cx| {
+                                    input.set_selected_range(0..0, cx);
+                                    input.focus(window, cx);
+                                });
+                                this.sync_live_tokens(cx);
+                            }))
+                            .child(num.clone())
+                            .into_any_element()
+                    } else {
+                        div()
+                            .id("rendered-active-bullet")
+                            .min_w(rems(1.1))
+                            .h(lh)
+                            .text_size(fs)
+                            .line_height(lh)
+                            .text_color(muted)
+                            .cursor_text()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation();
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.preferred_x = None;
+                                this.preferred_col = None;
+                                this.clear_input_tokens(cx);
+                                this.input.update(cx, |input, cx| {
+                                    input.set_selected_range(0..0, cx);
+                                    input.focus(window, cx);
+                                });
+                                this.sync_live_tokens(cx);
+                            }))
+                            .child("•")
+                            .into_any_element()
+                    };
+                    // Match `render_list_item_unit`'s hanging-indent flex layout
+                    // so wrapped continuation lines (line 2+) align identically
+                    // whether inactive or active. `-ml(px(1.))` offsets
+                    // `gpui-base`'s 1px minimum width for the hidden prefix token.
+                    h_flex()
+                        .w_full()
+                        .min_h(lh)
+                        .pl(indent_rem)
+                        .items_start()
+                        .child(prefix_el)
+                        .child(div().flex_1().min_w_0().ml(px(-1.)).child(field))
+                        .into_any_element()
+                } else {
+                    div()
+                        .w_full()
+                        .pl(indent_rem)
+                        .child(field)
+                        .into_any_element()
+                };
+
+                (
+                    container
+                        .py(px(1.))
+                        .pl_2()
+                        .border_l_2()
+                        .border_color(transparent_black()),
+                    row_child,
+                )
+            }
+            (Some(LiveUnitKind::FootnoteDef { id, .. }), _) if !is_source => {
+                let has_folded_prefix =
+                    self.input.read(cx).tokens().first().is_some_and(|s| {
+                        super::live_tokens::is_block_prefix_token_id(s.token().id())
+                    });
+                let (_, lh, _) = unit_typography(ActiveBlockStyle::Body);
+                let row_child = if has_folded_prefix {
+                    let badge = div()
+                        .id("rendered-active-fndef")
+                        .h(lh)
+                        .mr_2()
+                        .flex()
+                        .items_center()
+                        .cursor_text()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
+                        })
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.preferred_x = None;
+                            this.preferred_col = None;
+                            this.clear_input_tokens(cx);
+                            this.input.update(cx, |input, cx| {
+                                input.set_selected_range(0..0, cx);
+                                input.focus(window, cx);
+                            });
+                            this.sync_live_tokens(cx);
+                        }))
+                        .child(
+                            div()
+                                .px(px(4.))
+                                .rounded(px(4.))
+                                .bg(cx.theme().muted.opacity(0.6))
+                                .text_xs()
+                                .text_color(cx.theme().link)
+                                .child(format!("[{id}]")),
+                        );
+                    h_flex()
+                        .w_full()
+                        .min_h(lh)
+                        .items_start()
+                        .child(badge)
+                        .child(div().flex_1().min_w_0().ml(px(-1.)).child(field))
+                        .into_any_element()
+                } else {
+                    field.into_any_element()
                 };
                 (
                     container
@@ -1695,18 +2006,20 @@ impl<B: Hooks> RenderedEditor<B> {
                         .pl_2()
                         .border_l_2()
                         .border_color(transparent_black()),
-                    div()
-                        .w_full()
-                        .when(visual_indent > 0, |this| {
-                            this.pl(rems((visual_indent as f32) * 0.6))
-                        })
-                        .child(field)
-                        .into_any_element(),
+                    row_child,
                 )
             }
             (Some(LiveUnitKind::Quote { depth, .. }), _) if !is_source => {
+                let has_folded_prefix =
+                    self.input.read(cx).tokens().first().is_some_and(|s| {
+                        super::live_tokens::is_block_prefix_token_id(s.token().id())
+                    });
                 let border_color = cx.theme().muted_foreground.opacity(0.5);
-                let mut inner = field.into_any_element();
+                let mut inner = div()
+                    .w_full()
+                    .when(has_folded_prefix, |this| this.ml(px(-1.)))
+                    .child(field)
+                    .into_any_element();
                 for _ in 0..(*depth).max(1) {
                     inner = div()
                         .w_full()

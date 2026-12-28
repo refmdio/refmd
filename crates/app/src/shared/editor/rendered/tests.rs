@@ -2229,3 +2229,187 @@ fn cursor_navigation_parity_doc_edge_page_word_list_x_folds_and_nvim_display(
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn wrapped_list_hanging_indent_and_nested_list_click_do_not_shift(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use crate::shared::layout::OpenMode;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AppContext as _, Bounds, WindowBounds, WindowOptions, point, px, size};
+    use refmd_engine::document::KIND_MARKDOWN;
+    use std::rc::Rc;
+
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+        crate::bind_keys(cx);
+    });
+
+    let doc_text = "- Wrapped list item that is long enough to wrap across multiple lines so line two must keep its hanging indent without twitching when focused.\n    - Nested list item\n    - ";
+
+    let (backend, engine) = crate::desktop::tests::local_backend();
+    let ws = engine
+        .lock()
+        .unwrap()
+        .create_workspace("ListWrap", 2)
+        .unwrap();
+    backend.changed();
+    let doc = {
+        let mut eng = engine.lock().unwrap();
+        let d = eng
+            .create_document(ws, "List Wrap Parity", KIND_MARKDOWN, None, 3)
+            .unwrap();
+        eng.set_document_text(ws, d, doc_text, 3).unwrap();
+        d
+    };
+    backend.changed();
+
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+            Default::default(),
+            size(px(460.), px(420.)),
+        ))),
+        ..Default::default()
+    };
+    let (handle, workbench) = {
+        let b = Rc::clone(&backend);
+        crate::shared::open_test_window(options, cx, |window, cx| {
+            cx.new(|cx| crate::desktop::workbench::Workbench::new(b, window, cx))
+        })
+        .expect("open test window")
+    };
+    cx.run_until_parked();
+
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |wb, cx| {
+            wb.set_open_mode(OpenMode::Rendered, cx);
+            wb.open_document(ItemId::from(doc), window, cx);
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    let rendered = cx.read(|cx| {
+        workbench
+            .read(cx)
+            .active_tab()
+            .unwrap()
+            .rendered
+            .clone()
+            .unwrap()
+    });
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+
+        // 1. Measure inactive wrapped list item height and text left X.
+        let (inactive_bounds, inactive_text_left) = {
+            let hits = rendered.read(cx).unit_hits.borrow();
+            let h = hits.first().expect("expected wrapped list unit hit");
+            let text_left = h
+                .segments
+                .first()
+                .map(|s| s.layout.bounds().left())
+                .unwrap_or(h.bounds.left());
+            (h.bounds, text_left)
+        };
+        assert!(
+            inactive_bounds.size.height > px(40.),
+            "list item must wrap across multiple lines, got {:?}",
+            inactive_bounds.size.height
+        );
+
+        // Focus the wrapped list item at content_start (byte 2).
+        rendered.update(cx, |r, cx| {
+            let range = r.units()[0].range.clone();
+            r.edit_range_at(range, 2, window, cx);
+        });
+        window.render_frame(cx);
+        window.render_frame(cx);
+
+        let active_bounds = rendered
+            .read(cx)
+            .unit_hits
+            .borrow()
+            .first()
+            .map(|h| h.bounds)
+            .expect("expected active wrapped list bounds");
+        let active_text_left = rendered
+            .read(cx)
+            .input()
+            .read(cx)
+            .text_bounds()
+            .expect("active text_bounds")
+            .left();
+        assert!(
+            (f32::from(active_bounds.size.height) - f32::from(inactive_bounds.size.height)).abs()
+                < 1.0,
+            "wrapped list height must not twitch on focus: inactive={:?}, active={:?}",
+            inactive_bounds.size.height,
+            active_bounds.size.height
+        );
+        assert!(
+            (f32::from(active_text_left) - f32::from(inactive_text_left)).abs() <= 2.0,
+            "wrapped list line-2 hanging indent left X must match inactive text left X: inactive={:?}, active={:?}",
+            inactive_text_left,
+            active_text_left
+        );
+
+        // 2. Clicking the indent margin of `    - Nested list item` must keep
+        // the prefix folded (`cursor == 6`) and preserve nested indentation.
+        let nested_hit = rendered
+            .read(cx)
+            .unit_hits
+            .borrow()
+            .get(1)
+            .map(|h| (h.bounds, h.segments.first().map(|s| s.layout.bounds().left())))
+            .expect("expected nested list hit");
+        let nested_inactive_left = nested_hit.1.expect("nested list segment left");
+        let click_in_indent = point(nested_hit.0.left() + px(4.), nested_hit.0.center().y);
+        rendered.update(cx, |r, cx| {
+            r.edit_unit_at_point(1, click_in_indent, window, cx);
+        });
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert_eq!(
+            rendered.read(cx).input().read(cx).cursor(),
+            6,
+            "clicking nested list indent margin must land at content_start (6)"
+        );
+        let nested_active_left = rendered
+            .read(cx)
+            .input()
+            .read(cx)
+            .text_bounds()
+            .expect("nested active text_bounds")
+            .left();
+        assert!(
+            (f32::from(nested_active_left) - f32::from(nested_inactive_left)).abs() <= 2.0,
+            "nested list must not jump to start of line on click: inactive={:?}, active={:?}",
+            nested_inactive_left,
+            nested_active_left
+        );
+
+        // 3. Clicking an empty nested list item `    - ` must also keep the
+        // prefix folded (`cursor == 6`) instead of dropping to column 0.
+        let empty_nested_bounds = rendered
+            .read(cx)
+            .unit_hits
+            .borrow()
+            .get(2)
+            .map(|h| h.bounds)
+            .expect("expected empty nested list hit");
+        rendered.update(cx, |r, cx| {
+            r.edit_unit_at_point(2, empty_nested_bounds.center(), window, cx);
+        });
+        window.render_frame(cx);
+        assert_eq!(
+            rendered.read(cx).input().read(cx).cursor(),
+            6,
+            "clicking empty nested list item must land at content_start (6)"
+        );
+    })
+    .unwrap();
+}

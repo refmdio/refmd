@@ -563,102 +563,17 @@ pub(super) fn render_live_token(
     let label = ctx.token().label().clone();
     let lh = ctx.line_height();
     let (fs, _, _) = unit_typography(ActiveBlockStyle::Body);
+    let _ = fs;
     let theme = cx.theme();
     let muted = theme.muted_foreground;
     let link_color = if strike_all { muted } else { theme.link };
 
-    if id == PREFIX_HIDE || id.starts_with(PREFIX_QUOTE) {
+    // Hidden delimiters and block prefixes (`- `, `1. `, `- [ ] `, `> `,
+    // `[^1]: `): block prefixes are rendered in a sibling hanging-indent flex
+    // column in `wrap_active_input_container` so wrapped continuation lines
+    // align identically to inactive rows.
+    if id == PREFIX_HIDE || is_block_prefix_token_id(id) {
         return div().w(px(1.)).h(lh).cursor_text().into_any_element();
-    }
-
-    if id.starts_with(PREFIX_BULLET) {
-        return div()
-            .min_w(rems(1.1))
-            .h(lh)
-            .flex()
-            .items_center()
-            .text_size(fs)
-            .line_height(lh)
-            .text_color(muted)
-            .child("•")
-            .into_any_element();
-    }
-
-    if let Some(rest) = id.strip_prefix(PREFIX_OL) {
-        let mut parts = rest.splitn(2, ':');
-        let _indent: usize = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
-        let num = parts.next().unwrap_or("1.").to_owned();
-        return div()
-            .min_w(rems(1.4))
-            .pr_1()
-            .h(lh)
-            .flex()
-            .items_center()
-            .text_size(fs)
-            .line_height(lh)
-            .text_color(muted)
-            .child(num)
-            .into_any_element();
-    }
-
-    if let Some(rest) = id.strip_prefix(PREFIX_TASK) {
-        let mut parts = rest.split(':');
-        let _indent: usize = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
-        let checked = parts.next() == Some("1");
-        let primary = theme.primary;
-        let checkbox_bg = if checked {
-            primary
-        } else {
-            transparent_black()
-        };
-        let checkbox_border = if checked { primary } else { muted };
-        let check_fg = theme.primary_foreground;
-        return div()
-            .h(lh)
-            .mr_2()
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .child(
-                div()
-                    .size(rems(0.9375))
-                    .rounded(px(3.5))
-                    .border(px(1.5))
-                    .border_color(checkbox_border)
-                    .bg(checkbox_bg)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_xs()
-                    .text_color(check_fg)
-                    .when(checked, |this| {
-                        this.child(
-                            gpui_kit::component::Icon::new(gpui_kit::assets::IconName::Check)
-                                .size(px(11.)),
-                        )
-                    }),
-            )
-            .into_any_element();
-    }
-
-    if let Some(fn_id) = id.strip_prefix(PREFIX_FNDEF) {
-        return div()
-            .h(lh)
-            .mr_2()
-            .flex()
-            .items_center()
-            .cursor_pointer()
-            .child(
-                div()
-                    .px(px(4.))
-                    .rounded(px(4.))
-                    .bg(theme.muted.opacity(0.6))
-                    .text_xs()
-                    .text_color(theme.link)
-                    .child(format!("[{fn_id}]")),
-            )
-            .into_any_element();
     }
 
     if id == PREFIX_CODE {

@@ -148,6 +148,9 @@ impl<B: Hooks> RenderedEditor<B> {
                         ))
                         .test_support()
                         .w_full()
+                        // Match `gpui-base`'s `Textarea` `RIGHT_MARGIN` (`10px`)
+                        // so wrapped code lines do not re-wrap on focus.
+                        .pr(px(10.))
                         .child(self.styled_raw_text(
                             ctx.unit.range.start,
                             ctx.source.to_owned(),
