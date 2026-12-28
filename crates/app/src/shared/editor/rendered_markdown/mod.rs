@@ -27,9 +27,9 @@ pub use inline_tokens::split_trailing_block_id;
 pub(crate) use inline_tokens::{InlineToken as MarkdownInlineToken, next_inline_token};
 pub use table::{ParsedTable, TableAlign, parse_gfm_table};
 pub use text_view_ext::{
-    CALLOUT_NODE, PreparedMarkdown, apply_refmd_range_highlights, callout_appearance,
-    parse_callout_node, prepare_markdown_for_text_view, refmd_markdown_extensions,
-    render_callout_node,
+    PreparedMarkdown, RefmdMarkdownOptions, TagClickHandler, apply_refmd_range_highlights,
+    callout_appearance, prepare_markdown_for_text_view, refmd_markdown_extensions,
+    refmd_markdown_extensions_with,
 };
 #[cfg(test)]
 pub use units::split_live_units;

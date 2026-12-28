@@ -260,6 +260,20 @@ fn prepare_markdown_for_text_view_handles_tags_highlights_comments_and_block_ids
     assert_eq!(&prep2.markdown[mapped], "Target word");
     assert!(prep2.markdown.contains("> [!note] Title #ctag"));
     assert!(prep2.markdown.contains("> Body ==keep=="));
+
+    // Verify inline `$math$` hex-link rewriting and single/multi-line `$$...$$`
+    // display math block normalization.
+    let src3 = "Area $a^2 + b^2$ ok\n$$E = mc^2$$\n$$\n\\sum_{i=1}^n i\n$$\nAfter math";
+    let prep3 = prepare_markdown_for_text_view(src3, true);
+    assert!(prep3.markdown.contains("](#math:"));
+    assert!(prep3.markdown.contains("```math\nE = mc^2\n```"));
+    assert!(prep3.markdown.contains("```math\n\\sum_{i=1}^n i\n```"));
+    let after_start = src3.find("After math").unwrap();
+    let after_end = after_start + "After math".len();
+    assert_eq!(
+        &prep3.markdown[prep3.map_byte_range(after_start..after_end)],
+        "After math"
+    );
 }
 
 proptest::proptest! {

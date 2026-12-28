@@ -23,6 +23,9 @@ impl<B: Hooks> Workbench<B> {
         if let Some(rt) = self.nvim.runtime.clone() {
             view.update(cx, |v, cx| v.set_nvim(Some(rt), cx));
         }
+        if let Some(renderer) = B::block_renderer(&self.backend, cx) {
+            view.update(cx, |v, cx| v.set_block_renderer(Some(renderer), cx));
+        }
         let subscription = cx.subscribe(view, |this, view, event, cx| match event {
             // What the plugin opened (and any dynamic tab title) shows in the next frame.
             PluginViewEvent::Answered => {

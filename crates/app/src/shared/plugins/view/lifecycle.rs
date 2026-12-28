@@ -177,6 +177,9 @@ impl PluginView {
             last_text: None,
             last_selection: None,
             nvim: super::nvim::PluginNvimState::new(cx),
+            block_renderer: None,
+            math_pending: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            _math_watch: None,
         }
     }
 

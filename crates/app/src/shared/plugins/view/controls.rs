@@ -768,11 +768,10 @@ impl PluginView {
             }
         };
         let source = &prepared.markdown;
-        // Apply RefMD range highlights (`==highlight==`, `#tag`, and any
-        // plugin-supplied `marks`) once the text's parse has landed.
-        let needs_highlights = marks_pattern.is_some()
-            || !prepared.highlight_ranges.is_empty()
-            || !prepared.tag_ranges.is_empty();
+        // Apply RefMD range highlights (`==highlight==` and any plugin-supplied
+        // `marks`) once the text's parse has landed. `#tag` pills are rendered
+        // natively by `TagPlugin`.
+        let needs_highlights = marks_pattern.is_some() || !prepared.highlight_ranges.is_empty();
         if needs_highlights && marked.as_deref() != Some(source.as_str()) {
             let extra_bg = if marks_pattern.is_some() {
                 steps.push(Step {
@@ -833,8 +832,39 @@ impl PluginView {
                 }),
             );
         }
+        let tag_target = target.clone();
+        let tag_view = view.clone();
+        let on_tag_click = if has_tag_events && let Some(tag_target) = tag_target {
+            Some(
+                std::sync::Arc::new(move |tag_name: &str, window: &mut Window, cx: &mut App| {
+                    let tag_val = format!("#{tag_name}");
+                    let mods = modifiers_list(&window.modifiers());
+                    tag_view
+                        .update(cx, |this, cx| {
+                            this.event_with_modifiers(
+                                &tag_target,
+                                "click",
+                                tag_val.into(),
+                                mods,
+                                cx,
+                            )
+                        })
+                        .ok();
+                }) as crate::shared::rendered_markdown::TagClickHandler,
+            )
+        } else {
+            None
+        };
+        let markdown_extensions = crate::shared::rendered_markdown::refmd_markdown_extensions_with(
+            crate::shared::rendered_markdown::RefmdMarkdownOptions {
+                on_tag_click,
+                block_renderer: self.block_renderer.clone(),
+                render_math_blocks: true,
+                math_pending: Some(self.math_pending.clone()),
+            },
+        );
         let mut text_view = TextView::new(&state)
-            .markdown_extensions(crate::shared::rendered_markdown::refmd_markdown_extensions())
+            .markdown_extensions(markdown_extensions)
             .on_link_click(move |url, _, window, cx| {
                 if let Some(index) = url.strip_prefix(MARK_LINK) {
                     let Some(target) = target.clone() else {

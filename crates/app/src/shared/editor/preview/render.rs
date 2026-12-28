@@ -155,6 +155,7 @@ fn render_mixed_paragraph(
     key: usize,
     images: &Option<Arc<dyn AttachedImages>>,
     workspace: Option<ItemId>,
+    renderer: &Arc<dyn BlockRenderer>,
     cx: &App,
 ) -> AnyElement {
     let image_part = within(&content_chain("preview"), PartName::new("image"));
@@ -168,6 +169,15 @@ fn render_mixed_paragraph(
                         text.clone(),
                         cx,
                     ))
+                    .markdown_extensions(
+                        crate::shared::rendered_markdown::refmd_markdown_extensions_with(
+                            crate::shared::rendered_markdown::RefmdMarkdownOptions {
+                                block_renderer: Some(renderer.clone()),
+                                render_math_blocks: false,
+                                ..Default::default()
+                            },
+                        ),
+                    )
                     .selectable(true)
                     .into_any_element()
                 }
@@ -278,7 +288,7 @@ fn render_plugin_block(
 impl Preview {
     fn schedule_poll_if_needed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.poll(cx);
-        if self._poll.is_none() && !self.attachments.is_empty() {
+        if self._poll.is_none() {
             cx.defer_in(window, |this, _, cx| this.check_poll(cx));
         }
     }
@@ -290,6 +300,7 @@ impl Preview {
     ) -> TextView {
         let scroll = self.scroll.clone();
         let renderer = self.renderer.clone();
+        let mixed_renderer = self.renderer.clone();
         let parser = self.renderer.clone();
         let images = self.images.clone();
         if let Some(images) = &images {
@@ -341,12 +352,16 @@ impl Preview {
             let y = (offset.y - (bounds.top() - target)).min(px(0.));
             scroll.set_offset(point(offset.x, y.max(-scroll.max_offset().y)));
         })
+        .markdown_extensions(
+            crate::shared::rendered_markdown::refmd_markdown_extensions_with(
+                crate::shared::rendered_markdown::RefmdMarkdownOptions {
+                    block_renderer: Some(self.renderer.clone()),
+                    render_math_blocks: false,
+                    ..Default::default()
+                },
+            ),
+        )
         .markdown_block_parser(move |node, context| {
-            if let Some(callout) =
-                crate::shared::rendered_markdown::parse_callout_node(node, context)
-            {
-                return Some(callout);
-            }
             parse_markdown_block(
                 node,
                 context.node_source(node),
@@ -357,10 +372,6 @@ impl Preview {
                 document_for_parser,
             )
         })
-        .markdown_block_renderer(
-            crate::shared::rendered_markdown::CALLOUT_NODE,
-            move |node, _, cx| crate::shared::rendered_markdown::render_callout_node(node, cx),
-        )
         .markdown_block_renderer(IMAGE_NODE, move |node, _, cx| {
             let Some(embedded) = node.data::<EmbeddedImage>() else {
                 return div().into_any_element();
@@ -382,7 +393,14 @@ impl Preview {
                 return div().into_any_element();
             };
             let key = node.source_range().map_or(0, |range| range.start);
-            render_mixed_paragraph(parts, key, &mixed_images, mixed_image_workspace, cx)
+            render_mixed_paragraph(
+                parts,
+                key,
+                &mixed_images,
+                mixed_image_workspace,
+                &mixed_renderer,
+                cx,
+            )
         })
         .markdown_block_renderer(VIEWER_NODE, move |node, _, cx| {
             let Some(embedded) = node.data::<EmbeddedViewer>() else {

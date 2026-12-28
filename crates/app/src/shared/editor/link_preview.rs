@@ -371,7 +371,7 @@ struct PlainPreview {
 impl Render for PlainPreview {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.marked
-            && (!self.prepared.highlight_ranges.is_empty() || !self.prepared.tag_ranges.is_empty())
+            && !self.prepared.highlight_ranges.is_empty()
             && crate::shared::rendered_markdown::apply_refmd_range_highlights(
                 &self.state,
                 &self.prepared,

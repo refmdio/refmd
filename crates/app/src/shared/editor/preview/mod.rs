@@ -462,7 +462,6 @@ impl Preview {
             return;
         }
         let warning = cx.theme().warning;
-        let primary = cx.theme().primary;
         let mut highlights: Vec<RangeHighlight> = self
             .prepared
             .highlight_ranges
@@ -474,12 +473,6 @@ impl Preview {
                 ))
             })
             .collect();
-        highlights.extend(self.prepared.tag_ranges.iter().filter_map(|r| {
-            Some(RangeHighlight::new(
-                rendered.range_for_source(r.clone())?,
-                primary.opacity(0.14),
-            ))
-        }));
         let masked_orig = crate::shared::properties::mask(&self.text);
         highlights.extend(self.marks.iter().filter_map(|mark| {
             let orig_bytes = crate::shared::comments::byte_range(&masked_orig, &mark.range);

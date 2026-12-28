@@ -251,11 +251,54 @@ pub struct PluginView {
     last_selection: Option<(usize, usize)>,
     /// Embedded Neovim modal-editing coordinator for `<textarea>` controls.
     nvim: nvim::PluginNvimState,
+    /// Shared block renderer (e.g. `math` plugin) for `<refmd-markdown>` math.
+    block_renderer: Option<Arc<dyn crate::shared::preview::BlockRenderer>>,
+    math_pending: Arc<std::sync::atomic::AtomicBool>,
+    _math_watch: Option<Task<()>>,
 }
 
 impl EventEmitter<PluginViewEvent> for PluginView {}
 
 impl PluginView {
+    /// Attaches the shared block renderer (e.g. `math` plugin) so
+    /// `<refmd-markdown>` renders inline `$math$` and `$$...$$` display math.
+    pub fn set_block_renderer(
+        &mut self,
+        renderer: Option<Arc<dyn crate::shared::preview::BlockRenderer>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.block_renderer = renderer;
+        self._math_watch = None;
+        cx.notify();
+    }
+
+    fn schedule_math_poll_if_needed(&mut self, cx: &mut Context<Self>) {
+        if self
+            .math_pending
+            .swap(false, std::sync::atomic::Ordering::Relaxed)
+            && self._math_watch.is_none()
+            && let Some(renderer) = self.block_renderer.clone()
+        {
+            let before = renderer.generation();
+            self._math_watch = Some(cx.spawn(async move |this, cx| {
+                let mut attempts = 0u8;
+                loop {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(60))
+                        .await;
+                    attempts = attempts.saturating_add(1);
+                    if renderer.generation() != before || !renderer.busy() || attempts >= 80 {
+                        let _ = this.update(cx, |this, cx| {
+                            this._math_watch = None;
+                            cx.notify();
+                        });
+                        return;
+                    }
+                }
+            }));
+        }
+    }
+
     /// Ensures `self.structural_index` matches `self.markup_revision`.
     fn ensure_index(&mut self) {
         if self.structural_index.revision != self.markup_revision {
@@ -509,6 +552,11 @@ impl Render for PluginView {
         }
         self.update_focus_popover(window, cx);
         self.ensure_nvim_poller(window, cx);
+        if self.block_renderer.is_some() && self._math_watch.is_none() {
+            cx.defer_in(window, |this, _, cx| {
+                this.schedule_math_poll_if_needed(cx);
+            });
+        }
         let nvim_cmdline = self.render_nvim_cmdline(cx);
         let popover = self.render_active_popover(cx);
         let has_any_popover = self.open_popover.is_some()
