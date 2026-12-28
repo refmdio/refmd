@@ -149,23 +149,29 @@ impl<B: Hooks> RenderedEditor<B> {
         let (anchor, head) = if let Some((a, h)) = self.doc_selection {
             (a, h)
         } else if let Some(active) = self.active.clone() {
-            let (value, range, cursor, composing) = {
+            let (value, range, cursor, composing, visual_row, visual_rows, caret_x) = {
                 let input = self.input.read(cx);
+                let value = input.value().to_string();
+                let cursor = input.cursor().min(value.len());
+                let (visual_row, visual_rows) = super::navigation::active_visual_row(input);
+                let caret_x = input.cursor_layout().map(|(b, _)| b.left());
                 (
-                    input.value().to_string(),
+                    value,
                     input.selected_range(),
-                    input.cursor(),
+                    cursor,
                     input.is_composing(),
+                    visual_row,
+                    visual_rows,
+                    caret_x,
                 )
             };
             if composing {
                 return false;
             }
-            let cursor = cursor.min(value.len());
             let at_edge = if up {
-                !value[..cursor].contains('\n')
+                visual_row == 0
             } else {
-                !value[cursor..].contains('\n')
+                visual_row + 1 >= visual_rows
             };
             if !at_edge {
                 return false;
@@ -182,6 +188,7 @@ impl<B: Hooks> RenderedEditor<B> {
                 value[line_start..cursor].chars().count()
             };
             self.preferred_col = Some(col_chars);
+            self.preferred_x = self.preferred_x.or(caret_x);
             (active.start + local_anchor, active.start + cursor)
         } else if let Some(anchor) = self.last_click_offset {
             let clamped = boundary(&self.text, anchor);
@@ -195,28 +202,124 @@ impl<B: Hooks> RenderedEditor<B> {
         let col_chars = self
             .preferred_col
             .unwrap_or_else(|| self.text[line_start..head].chars().count());
-        let new_head = if up {
-            if line_start == 0 {
-                0
-            } else {
-                let prev_end = line_start - 1;
-                let prev_start = self.text[..prev_end].rfind('\n').map_or(0, |i| i + 1);
-                prev_start + char_col_to_byte(&self.text[prev_start..prev_end], col_chars)
+
+        // Prefer visual-row hit-testing via painted `unit_hits` so Shift+Up /
+        // Shift+Down steps across soft-wrapped rows inside the current unit
+        // first, then crosses into the adjacent painted unit preserving X.
+        let visual_head = self.preferred_x.and_then(|target_x| {
+            let hits = self.unit_hits.borrow();
+            let cur_idx = hits
+                .iter()
+                .position(|h| head >= h.range.start && head <= h.range.end)?;
+            let cur_hit = &hits[cur_idx];
+            // 1. Try stepping one visual row within `cur_hit` when it spans
+            //    multiple wrapped rows.
+            let within_unit_probe_y = cur_hit.segments.iter().find_map(|seg| {
+                let seg_end = seg.source_start + seg.raw.len();
+                if head < seg.source_start || head > seg_end {
+                    return None;
+                }
+                let disp = crate::shared::rendered_markdown::map_source_byte_to_display_byte(
+                    &seg.raw,
+                    &seg.display,
+                    head - seg.source_start,
+                );
+                let pos = seg.layout.position_for_index(disp)?;
+                let lh = seg.layout.line_height().max(px(12.));
+                let next_y = if up {
+                    pos.y - lh * 0.5
+                } else {
+                    pos.y + lh * 1.5
+                };
+                if next_y >= cur_hit.bounds.top() && next_y <= cur_hit.bounds.bottom() {
+                    Some(next_y)
+                } else {
+                    None
+                }
+            });
+            if let Some(probe_y) = within_unit_probe_y {
+                let range = cur_hit.range.clone();
+                drop(hits);
+                if let Some(off) = self
+                    .hit_test_document_point(point(target_x, probe_y), cx)
+                    .filter(|&o| {
+                        o >= range.start && o <= range.end && if up { o < head } else { o > head }
+                    })
+                {
+                    return Some(off);
+                }
+                // Re-borrow to step to the adjacent painted unit if probing
+                // within `cur_hit` did not advance past `head`.
+                let hits = self.unit_hits.borrow();
+                let target_hit = if up {
+                    cur_idx.checked_sub(1).and_then(|i| hits.get(i))
+                } else {
+                    hits.get(cur_idx + 1)
+                }?;
+                let probe_y = if up {
+                    (target_hit.bounds.bottom() - px(4.)).max(target_hit.bounds.top())
+                } else {
+                    (target_hit.bounds.top() + px(4.)).min(target_hit.bounds.bottom())
+                };
+                let range = target_hit.range.clone();
+                drop(hits);
+                return self
+                    .hit_test_document_point(point(target_x, probe_y), cx)
+                    .filter(|&off| off >= range.start && off <= range.end);
             }
-        } else {
-            let line_end = self.text[head..]
-                .find('\n')
-                .map_or(self.text.len(), |i| head + i);
-            if line_end >= self.text.len() {
-                self.text.len()
+            // 2. Step into the adjacent painted unit.
+            let target_hit = if up {
+                cur_idx.checked_sub(1).and_then(|i| hits.get(i))
             } else {
-                let next_start = line_end + 1;
-                let next_end = self.text[next_start..]
+                hits.get(cur_idx + 1)
+            }?;
+            let probe_y = if up {
+                (target_hit.bounds.bottom() - px(4.)).max(target_hit.bounds.top())
+            } else {
+                (target_hit.bounds.top() + px(4.)).min(target_hit.bounds.bottom())
+            };
+            let range = target_hit.range.clone();
+            drop(hits);
+            self.hit_test_document_point(point(target_x, probe_y), cx)
+                .filter(|&off| off >= range.start && off <= range.end)
+        });
+
+        let new_head = visual_head.unwrap_or_else(|| {
+            let raw_target = if up {
+                if line_start == 0 {
+                    0
+                } else {
+                    let prev_end = line_start - 1;
+                    let prev_start = self.text[..prev_end].rfind('\n').map_or(0, |i| i + 1);
+                    prev_start + char_col_to_byte(&self.text[prev_start..prev_end], col_chars)
+                }
+            } else {
+                let line_end = self.text[head..]
                     .find('\n')
-                    .map_or(self.text.len(), |i| next_start + i);
-                next_start + char_col_to_byte(&self.text[next_start..next_end], col_chars)
+                    .map_or(self.text.len(), |i| head + i);
+                if line_end >= self.text.len() {
+                    self.text.len()
+                } else {
+                    let next_start = line_end + 1;
+                    let next_end = self.text[next_start..]
+                        .find('\n')
+                        .map_or(self.text.len(), |i| next_start + i);
+                    next_start + char_col_to_byte(&self.text[next_start..next_end], col_chars)
+                }
+            };
+            if let Some(idx) = self
+                .units
+                .iter()
+                .position(|u| raw_target >= u.range.start && raw_target <= u.range.end)
+                && let Some(vis_idx) = self.skip_folded_unit(idx, up)
+                && vis_idx != idx
+            {
+                let range = &self.units[vis_idx].range;
+                range.start + char_col_to_byte(&self.text[range.clone()], col_chars)
+            } else {
+                raw_target
             }
-        };
+        });
 
         self.preferred_col = Some(col_chars);
         self.apply_keyboard_selection(anchor, new_head, window, cx);
@@ -309,7 +412,7 @@ impl<B: Hooks> RenderedEditor<B> {
         true
     }
 
-    fn apply_keyboard_selection(
+    pub(super) fn apply_keyboard_selection(
         &mut self,
         anchor: usize,
         new_head: usize,
@@ -493,7 +596,7 @@ impl<B: Hooks> RenderedEditor<B> {
     /// Returns the fixed selection anchor in document UTF-8 bytes for
     /// `Shift+Click` (preserving any existing `doc_selection` anchor, active
     /// `Textarea` anchor, Neovim cursor, or last clicked position).
-    fn current_selection_anchor(&self, cx: &App) -> Option<usize> {
+    pub(super) fn current_selection_anchor(&self, cx: &App) -> Option<usize> {
         if let Some((anchor, _)) = self.doc_selection {
             return Some(boundary(&self.text, anchor));
         }

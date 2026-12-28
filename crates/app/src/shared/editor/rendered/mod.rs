@@ -301,6 +301,9 @@ pub struct RenderedEditor<B: Hooks> {
     callout_collapsed: HashMap<usize, bool>,
     /// Folded heading / parent list item byte offsets.
     folded_starts: std::collections::HashSet<usize>,
+    /// Last 0-based line observed from Neovim so vertical movement into a
+    /// folded section knows whether to skip downward or upward.
+    last_nvim_line: Option<usize>,
     /// Cached embedded-note excerpts keyed by raw embed spec (`target#heading`).
     embed_cache: HashMap<String, EmbedCacheEntry>,
     input: Entity<TextareaState>,
@@ -319,6 +322,9 @@ pub struct RenderedEditor<B: Hooks> {
     /// Remembered horizontal character column while stepping across lines
     /// (including empty lines) with Up/Down.
     preferred_col: Option<usize>,
+    /// Visual window X coordinate preserved across consecutive vertical
+    /// (`Up` / `Down`) arrow moves across block boundaries.
+    preferred_x: Option<Pixels>,
     /// Cross-line / mouse document selection `(anchor_byte, head_byte)`.
     doc_selection: Option<(usize, usize)>,
     /// Active pointer drag-selection state (supports both intra-line and
@@ -501,6 +507,7 @@ impl<B: Hooks> RenderedEditor<B> {
         let input = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .soft_wrap(true)
+                .wrapping_indent(gpui_kit::base::input::WrappingIndent::None)
                 .auto_grow(1, 4000)
         });
         let props_input = cx.new(|cx| InputState::new(window, cx));
@@ -583,6 +590,7 @@ impl<B: Hooks> RenderedEditor<B> {
             table_menu: None,
             callout_collapsed: HashMap::new(),
             folded_starts: std::collections::HashSet::new(),
+            last_nvim_line: None,
             embed_cache: HashMap::new(),
             input,
             views: HashMap::new(),
@@ -592,6 +600,7 @@ impl<B: Hooks> RenderedEditor<B> {
             language: None,
             last_block: 0,
             preferred_col: None,
+            preferred_x: None,
             doc_selection: None,
             mouse_drag: None,
             last_click_offset: None,

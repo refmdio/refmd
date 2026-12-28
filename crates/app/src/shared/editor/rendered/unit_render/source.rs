@@ -110,6 +110,7 @@ impl<B: Hooks> RenderedEditor<B> {
             .relative()
             .w_full()
             .min_h(lh)
+            .pr(px(10.))
             .text_size(fs)
             .line_height(lh)
             .font_weight(fw)

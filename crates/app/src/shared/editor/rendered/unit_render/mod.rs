@@ -271,7 +271,16 @@ impl<B: Hooks> RenderedEditor<B> {
                         ),
                 )
             })
-            .child(div().flex_1().min_w_0().child(content))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    // Match `gpui-base`'s `Textarea` `RIGHT_MARGIN` (`10px`) so
+                    // soft-wrapped paragraphs, headings, quotes, and list items
+                    // wrap at the exact same width when inactive and active.
+                    .when(!use_block_bg, |this| this.pr(px(10.)))
+                    .child(content),
+            )
             .into_any_element()
     }
 

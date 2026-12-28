@@ -518,13 +518,15 @@ impl<B: Hooks> RenderedEditor<B> {
         }
         let source = self.text[range.clone()].to_owned();
         self.preferred_col = None;
+        self.preferred_x = None;
         self.doc_selection = None;
         self.active_table = None;
         self.table_menu = None;
         self.props_edit = None;
         self.props_menu = None;
         let caret = if at_end { source.len() } else { 0 };
-        self.last_click_offset = Some(range.start + caret);
+        let doc_cursor = range.start + caret;
+        self.last_click_offset = Some(doc_cursor);
         self.active = Some(range);
         self.scroll_to_caret.set(true);
         self.input.update(cx, |input, cx| {
@@ -533,6 +535,11 @@ impl<B: Hooks> RenderedEditor<B> {
             input.set_cursor_position(Position::new(line, column), window, cx);
             input.focus(window, cx);
         });
+        if self.editor.read(cx).nvim_is_insert() {
+            self.editor.update(cx, |editor, cx| {
+                editor.sync_body_cursor_offset(doc_cursor, window, cx);
+            });
+        }
         self.decorate(cx);
         cx.notify();
     }
@@ -685,7 +692,25 @@ impl<B: Hooks> RenderedEditor<B> {
     /// whether it moved.
     pub fn navigate(&mut self, up: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if let Some(cell) = self.active_table.clone() {
-            if self.input.read(cx).is_composing() || cell.table_range.end > self.text.len() {
+            let (composing, visual_row, visual_rows, caret_x) = {
+                let input = self.input.read(cx);
+                let (vr, vrs) = active_visual_row(input);
+                (
+                    input.is_composing(),
+                    vr,
+                    vrs,
+                    input.cursor_layout().map(|(b, _)| b.left()),
+                )
+            };
+            if composing || cell.table_range.end > self.text.len() {
+                return false;
+            }
+            let at_cell_edge = if up {
+                visual_row == 0
+            } else {
+                visual_row + 1 >= visual_rows
+            };
+            if !at_cell_edge {
                 return false;
             }
             let Some(table) = parse_gfm_table(&self.text[cell.table_range.clone()]) else {
@@ -719,8 +744,40 @@ impl<B: Hooks> RenderedEditor<B> {
                 }
                 self.active_table = None;
                 let range = self.units[index].range.clone();
+                let target_kind = self.units[index].kind.clone();
+                let target = &self.text[range.clone()];
+                let mut caret = caret_x
+                    .and_then(|x| {
+                        let hit_bounds = self
+                            .unit_hits
+                            .borrow()
+                            .iter()
+                            .find(|h| !h.is_active && h.range == range)
+                            .map(|h| h.bounds)?;
+                        let probe_y = if up {
+                            (hit_bounds.bottom() - px(4.)).max(hit_bounds.top())
+                        } else {
+                            (hit_bounds.top() + px(4.)).min(hit_bounds.bottom())
+                        };
+                        self.hit_test_document_point(point(x, probe_y), cx)
+                            .filter(|&off| off >= range.start && off <= range.end)
+                            .map(|off| off - range.start)
+                    })
+                    .unwrap_or_else(|| {
+                        if up {
+                            target.rfind('\n').map_or(0, |i| i + 1)
+                        } else {
+                            0
+                        }
+                    });
+                if self.display_mode == super::DisplayMode::LivePreview
+                    && caret == 0
+                    && let Some(cs) = live_block_prefix_end(&target_kind, target)
+                {
+                    caret = cs;
+                }
                 self.last_block = index;
-                self.edit_range_at(range, 0, window, cx);
+                self.edit_range_at(range, caret, window, cx);
                 return true;
             }
             if up {
@@ -751,27 +808,58 @@ impl<B: Hooks> RenderedEditor<B> {
         let Some(active) = self.active.clone() else {
             return false;
         };
-        let (value, cursor, has_selection, composing) = {
+        let (value, sel, cursor, composing, visual_row, visual_rows, caret_x, src_text_left) = {
             let input = self.input.read(cx);
+            let value = input.value().to_string();
+            let sel = input.selected_range();
+            let cursor = input.cursor().min(value.len());
+            let (visual_row, visual_rows) = active_visual_row(input);
+            let caret_x = input.cursor_layout().map(|(b, _)| b.left());
+            let src_text_left = input.text_bounds().map(|b| b.left());
             (
-                input.value().to_string(),
-                input.cursor(),
-                !input.selected_range().is_empty(),
+                value,
+                sel,
+                cursor,
                 input.is_composing(),
+                visual_row,
+                visual_rows,
+                caret_x,
+                src_text_left,
             )
         };
-        if composing || has_selection {
+        if composing {
             return false;
         }
-        let cursor = cursor.min(value.len());
+        // Pressing Up/Down with an active selection collapses to the selection's
+        // start (Up) or end (Down) consistently across single- and multi-line
+        // selections.
+        if !sel.is_empty() {
+            let target = if up { sel.start } else { sel.end }.min(value.len());
+            self.preferred_x = None;
+            self.preferred_col = None;
+            self.clear_input_tokens(cx);
+            self.input.update(cx, |input, cx| {
+                input.set_selected_range(target..target, cx);
+                input.focus(window, cx);
+            });
+            self.sync_live_tokens(cx);
+            return true;
+        }
+        // Only cross into the adjacent unit when the caret is on the first
+        // (for Up) or last (for Down) *visual* wrapped row of this block;
+        // otherwise let `Textarea`'s native MoveUp / MoveDown step across
+        // soft-wrapped rows inside the current block.
         let at_edge = if up {
-            !value[..cursor].contains('\n')
+            visual_row == 0
         } else {
-            !value[cursor..].contains('\n')
+            visual_row + 1 >= visual_rows
         };
         if !at_edge {
+            self.preferred_x = self.preferred_x.or(caret_x);
+            self.preferred_col = None;
             return false;
         }
+        let target_x = self.preferred_x.or(caret_x);
         let col_chars = self.preferred_col.unwrap_or_else(|| {
             if up {
                 value[..cursor].chars().count()
@@ -780,7 +868,7 @@ impl<B: Hooks> RenderedEditor<B> {
                 value[line_start..cursor].chars().count()
             }
         });
-        let next = if up {
+        let mut next = if up {
             self.units
                 .iter()
                 .rposition(|unit| unit.range.end < active.start)
@@ -789,6 +877,15 @@ impl<B: Hooks> RenderedEditor<B> {
                 .iter()
                 .position(|unit| unit.range.start > active.end)
         };
+        if let Some(idx) = next
+            && let Some((fold_hdr, fold_end)) = self.folded_range_containing(idx)
+        {
+            next = if up {
+                Some(fold_hdr)
+            } else {
+                (fold_end + 1 < self.units.len()).then_some(fold_end + 1)
+            };
+        }
         let Some(index) = next else {
             if up {
                 return self.focus_title(Some(col_chars), false, window, cx);
@@ -844,21 +941,446 @@ impl<B: Hooks> RenderedEditor<B> {
             self.edit_table_cell_in_range(table_range, row, 0, window, cx);
             return true;
         }
+        let active_kind = self
+            .units
+            .iter()
+            .find(|u| unit_overlaps_active(u, &active))
+            .map(|u| u.kind.clone());
         let range = self.units[index].range.clone();
+        let target_kind = self.units[index].kind.clone();
         let target = &self.text[range.clone()];
-        let caret = if up {
-            let last_line_start = target.rfind('\n').map_or(0, |i| i + 1);
-            let line_text = &target[last_line_start..];
-            last_line_start + char_col_to_byte(line_text, col_chars)
+        let is_list_transition = self.display_mode == super::DisplayMode::LivePreview
+            && (matches!(active_kind, Some(LiveUnitKind::ListItem { .. }))
+                || matches!(target_kind, LiveUnitKind::ListItem { .. }));
+        let src_content_x = if is_list_transition {
+            let cs = active_kind
+                .as_ref()
+                .and_then(|k| live_block_prefix_end(k, &value));
+            cs.and_then(|c| {
+                self.input
+                    .read(cx)
+                    .range_to_bounds(&(c..c))
+                    .map(|b| b.left())
+            })
+            .or(src_text_left)
         } else {
-            let first_line_end = target.find('\n').unwrap_or(target.len());
-            let line_text = &target[..first_line_end];
-            char_col_to_byte(line_text, col_chars)
+            None
         };
+        let mut adjusted_target_x = target_x;
+        let visual_caret = target_x.and_then(|x| {
+            let (hit_bounds, dst_content_x) = {
+                let hits = self.unit_hits.borrow();
+                let h = hits.iter().find(|h| !h.is_active && h.range == range)?;
+                let dst_x = h
+                    .segments
+                    .first()
+                    .map(|s| s.layout.bounds().left())
+                    .unwrap_or(h.bounds.left());
+                (h.bounds, dst_x)
+            };
+            let probe_x = if is_list_transition && let Some(src_x) = src_content_x {
+                let rel_x = x - src_x;
+                let adj = dst_content_x + rel_x;
+                adjusted_target_x = Some(adj);
+                adj
+            } else {
+                x
+            };
+            let probe_y = if up {
+                (hit_bounds.bottom() - px(4.)).max(hit_bounds.top())
+            } else {
+                (hit_bounds.top() + px(4.)).min(hit_bounds.bottom())
+            };
+            self.hit_test_document_point(point(probe_x, probe_y), cx)
+                .filter(|&off| off >= range.start && off <= range.end)
+                .map(|off| off - range.start)
+        });
+        let visual_caret = match (&target_kind, visual_caret) {
+            // Inactive headings conceal `# `, so probing the visual left edge
+            // returns `heading_prefix_len`. Active headings reveal `# `, so
+            // when arriving from column 0, land at offset 0 (`|# Heading`).
+            (LiveUnitKind::Heading(level), Some(off))
+                if self.display_mode == super::DisplayMode::LivePreview && col_chars == 0 =>
+            {
+                let trimmed = target.trim_start();
+                let leading = target.len() - trimmed.len();
+                let mut prefix_end = (leading + *level as usize).min(target.len());
+                if target.as_bytes().get(prefix_end) == Some(&b' ') {
+                    prefix_end += 1;
+                }
+                if off == prefix_end {
+                    Some(0)
+                } else {
+                    Some(off)
+                }
+            }
+            _ => visual_caret,
+        };
+        let mut caret = visual_caret.unwrap_or_else(|| {
+            if up {
+                let last_line_start = target.rfind('\n').map_or(0, |i| i + 1);
+                let line_text = &target[last_line_start..];
+                last_line_start + char_col_to_byte(line_text, col_chars)
+            } else {
+                let first_line_end = target.find('\n').unwrap_or(target.len());
+                let line_text = &target[..first_line_end];
+                char_col_to_byte(line_text, col_chars)
+            }
+        });
+        if self.display_mode == super::DisplayMode::LivePreview
+            && caret == 0
+            && let Some(cs) = live_block_prefix_end(&target_kind, target)
+        {
+            caret = cs;
+        }
         self.last_block = index;
         self.edit_range_at(range, caret, window, cx);
         self.preferred_col = Some(col_chars);
+        self.preferred_x = adjusted_target_x;
         true
+    }
+
+    /// Jumps to the start (`to_start == true`) or end of the document
+    /// (`Ctrl+Home`/`Ctrl+End`, or `Cmd+Up`/`Cmd+Down` on macOS), optionally
+    /// extending the selection when `extend_selection` is true.
+    pub fn navigate_document_edge(
+        &mut self,
+        to_start: bool,
+        extend_selection: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.units.is_empty() {
+            return false;
+        }
+        if self.input.read(cx).is_composing() {
+            return false;
+        }
+        if extend_selection {
+            let anchor = self.current_selection_anchor(cx).unwrap_or(0);
+            let target = if to_start { 0 } else { self.text.len() };
+            self.preferred_x = None;
+            self.preferred_col = None;
+            self.apply_keyboard_selection(anchor, target, window, cx);
+            return true;
+        }
+        self.doc_selection = None;
+        self.active_table = None;
+        if to_start {
+            let ok = self.focus_first_body_unit(Some(0), window, cx);
+            if ok {
+                self.pending_scroll_fraction.set(None);
+                self.list_state.scroll_to(ListOffset::default());
+            }
+            return ok;
+        }
+        let last_idx = self
+            .skip_folded_unit(self.units.len() - 1, true)
+            .unwrap_or(self.units.len() - 1);
+        let last = self.units[last_idx].clone();
+        self.last_block = last_idx;
+        if last.kind == LiveUnitKind::Table
+            && let Some(table) = parse_gfm_table(&self.text[last.range.clone()])
+        {
+            self.edit_table_cell_in_range_at(
+                last.range,
+                table.row_count().saturating_sub(1),
+                table.col_count().saturating_sub(1),
+                true,
+                window,
+                cx,
+            );
+        } else {
+            self.edit_range(last.range, true, window, cx);
+        }
+        true
+    }
+
+    /// Moves the caret (or extends selection) by roughly one viewport page
+    /// (`PageUp` / `PageDown`).
+    pub fn navigate_page(
+        &mut self,
+        up: bool,
+        extend_selection: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.units.is_empty() || self.input.read(cx).is_composing() {
+            return false;
+        }
+        let current_idx = if let Some((_, head)) = self.doc_selection {
+            self.units
+                .iter()
+                .position(|u| head >= u.range.start && head <= u.range.end)
+                .unwrap_or(self.last_block.min(self.units.len() - 1))
+        } else if let Some(cell) = &self.active_table {
+            self.units
+                .iter()
+                .position(|u| u.range == cell.table_range)
+                .unwrap_or(self.last_block.min(self.units.len() - 1))
+        } else if let Some(active) = &self.active {
+            self.units
+                .iter()
+                .position(|u| unit_overlaps_active(u, active))
+                .unwrap_or(self.last_block.min(self.units.len() - 1))
+        } else {
+            self.last_block.min(self.units.len() - 1)
+        };
+
+        let vp_h = f32::from(self.list_state.viewport_bounds().size.height);
+        let hits_count = self.unit_hits.borrow().len();
+        let rows_per_page = if hits_count >= 3 {
+            hits_count.saturating_sub(1).max(4)
+        } else if vp_h > 40.0 {
+            ((vp_h / 26.0).round() as usize).max(4)
+        } else {
+            15
+        };
+
+        let visible_units: Vec<usize> = (0..self.units.len())
+            .filter(|&i| {
+                self.folded_range_containing(i).is_none()
+                    && !self.is_structured_frontmatter_unit(i, cx)
+            })
+            .collect();
+        if visible_units.is_empty() {
+            return false;
+        }
+        let cur_vis = visible_units
+            .iter()
+            .position(|&i| i >= current_idx)
+            .unwrap_or(visible_units.len() - 1);
+        let target_vis = if up {
+            cur_vis.saturating_sub(rows_per_page)
+        } else {
+            (cur_vis + rows_per_page).min(visible_units.len() - 1)
+        };
+        let target_idx = visible_units[target_vis];
+
+        let target_unit = self.units[target_idx].clone();
+        if extend_selection {
+            let anchor = self
+                .current_selection_anchor(cx)
+                .unwrap_or(self.units[current_idx].range.start);
+            let new_head = if up {
+                target_unit.range.start
+            } else {
+                target_unit.range.end
+            };
+            self.preferred_x = None;
+            self.preferred_col = None;
+            self.apply_keyboard_selection(anchor, new_head, window, cx);
+            return true;
+        }
+
+        let caret_x = self
+            .preferred_x
+            .or_else(|| self.input.read(cx).cursor_layout().map(|(b, _)| b.left()));
+        self.doc_selection = None;
+        self.active_table = None;
+        self.last_block = target_idx;
+        if target_unit.kind == LiveUnitKind::Table {
+            self.edit_table_cell_in_range(target_unit.range, 0, 0, window, cx);
+            return true;
+        }
+        let range = target_unit.range.clone();
+        let target = &self.text[range.clone()];
+        let mut caret = caret_x
+            .and_then(|x| {
+                let hit_bounds = self
+                    .unit_hits
+                    .borrow()
+                    .iter()
+                    .find(|h| !h.is_active && h.range == range)
+                    .map(|h| h.bounds)?;
+                let probe_y = (hit_bounds.top() + px(4.)).min(hit_bounds.bottom());
+                self.hit_test_document_point(point(x, probe_y), cx)
+                    .filter(|&off| off >= range.start && off <= range.end)
+                    .map(|off| off - range.start)
+            })
+            .unwrap_or(0);
+        if self.display_mode == super::DisplayMode::LivePreview
+            && caret == 0
+            && let Some(cs) = live_block_prefix_end(&target_unit.kind, target)
+        {
+            caret = cs;
+        }
+        self.edit_range_at(range, caret, window, cx);
+        self.preferred_x = caret_x;
+        true
+    }
+
+    /// Moves or extends selection by one word across unit boundaries
+    /// (`Ctrl+Left`/`Ctrl+Right`, or `Alt+Left`/`Alt+Right` on macOS).
+    pub fn navigate_word(
+        &mut self,
+        left: bool,
+        extend_selection: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.input.read(cx).is_composing() {
+            return false;
+        }
+        if extend_selection && let Some((anchor, head)) = self.doc_selection {
+            let new_head = if left {
+                prev_word_offset(&self.text, head)
+            } else {
+                next_word_offset(&self.text, head)
+            };
+            self.preferred_x = None;
+            self.preferred_col = None;
+            self.apply_keyboard_selection(anchor, new_head, window, cx);
+            return true;
+        }
+        let Some(active) = self.active.clone() else {
+            return false;
+        };
+        let (len, cursor, sel, prefix_end) = {
+            let input = self.input.read(cx);
+            let pe = input.tokens().first().and_then(|span| {
+                super::live_tokens::is_block_prefix_token_id(span.token().id())
+                    .then_some(span.range().end)
+            });
+            (
+                input.value().len(),
+                input.cursor(),
+                input.selected_range(),
+                pe,
+            )
+        };
+        if !extend_selection && !sel.is_empty() {
+            return false;
+        }
+        let at_left_edge = left
+            && (cursor == 0
+                || (self.display_mode == super::DisplayMode::LivePreview
+                    && prefix_end == Some(cursor)));
+        let at_right_edge = !left && cursor == len;
+        if !at_left_edge && !at_right_edge {
+            return false;
+        }
+        if extend_selection {
+            let local_anchor = if cursor == sel.start {
+                sel.end
+            } else {
+                sel.start
+            };
+            let anchor = active.start + local_anchor;
+            let cur_doc = active.start + cursor;
+            let new_head = if left {
+                prev_word_offset(&self.text, cur_doc)
+            } else {
+                next_word_offset(&self.text, cur_doc)
+            };
+            self.preferred_x = None;
+            self.preferred_col = None;
+            // Keep selection inside `self.input` when the word boundary stays
+            // within the active unit (e.g. `Ctrl+Shift+Left` from `cs` into `-`).
+            if new_head >= active.start && new_head <= active.end {
+                let local_head = new_head - active.start;
+                let (s, e) = if local_head <= local_anchor {
+                    (local_head, local_anchor)
+                } else {
+                    (local_anchor, local_head)
+                };
+                self.clear_input_tokens(cx);
+                self.input.update(cx, |input, cx| {
+                    input.set_selected_range_with_direction(s..e, local_head < local_anchor, cx);
+                    input.focus(window, cx);
+                });
+                self.sync_live_tokens(cx);
+                return true;
+            }
+            self.apply_keyboard_selection(anchor, new_head, window, cx);
+            return true;
+        }
+        if at_left_edge {
+            if let Some(prev) = self
+                .units
+                .iter()
+                .rposition(|u| u.range.end < active.start)
+                .and_then(|idx| self.skip_folded_unit(idx, true))
+            {
+                if self.is_structured_frontmatter_unit(prev, cx) {
+                    return self.focus_title(None, true, window, cx);
+                }
+                let range = self.units[prev].range.clone();
+                self.last_block = prev;
+                if self.units[prev].kind == LiveUnitKind::Table
+                    && let Some(table) = parse_gfm_table(&self.text[range.clone()])
+                {
+                    self.edit_table_cell_in_range_at(
+                        range,
+                        table.row_count().saturating_sub(1),
+                        table.col_count().saturating_sub(1),
+                        true,
+                        window,
+                        cx,
+                    );
+                } else {
+                    self.edit_range(range, true, window, cx);
+                }
+                return true;
+            }
+            return false;
+        }
+        if let Some(next) = self
+            .units
+            .iter()
+            .position(|u| u.range.start > active.end)
+            .and_then(|idx| self.skip_folded_unit(idx, false))
+        {
+            let range = self.units[next].range.clone();
+            let next_kind = self.units[next].kind.clone();
+            self.last_block = next;
+            if next_kind == LiveUnitKind::Table {
+                self.edit_table_cell_in_range_at(range, 0, 0, false, window, cx);
+            } else if self.display_mode == super::DisplayMode::LivePreview
+                && let Some(cs) = self
+                    .text
+                    .get(range.clone())
+                    .and_then(|s| live_block_prefix_end(&next_kind, s))
+            {
+                self.edit_range_at(range, cs, window, cx);
+            } else {
+                self.edit_range(range, false, window, cx);
+            }
+            return true;
+        }
+        false
+    }
+
+    /// Merges with the adjacent unit when `Ctrl+Backspace`/`Ctrl+Delete` (or
+    /// `Alt+Backspace`/`Alt+Delete` on macOS) is pressed at a unit edge.
+    pub fn delete_word_at_boundary(
+        &mut self,
+        backward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.active.is_none() || self.active_table.is_some() {
+            return false;
+        }
+        let (len, cursor, has_sel, composing) = {
+            let input = self.input.read(cx);
+            (
+                input.value().len(),
+                input.cursor(),
+                !input.selected_range().is_empty(),
+                input.is_composing(),
+            )
+        };
+        if composing || has_sel {
+            return false;
+        }
+        if backward && cursor == 0 {
+            self.merge_backward(window, cx)
+        } else if !backward && cursor == len {
+            self.merge_forward(window, cx)
+        } else {
+            false
+        }
     }
 
     /// Moves to the previous unit when pressing Left at offset 0, or the next
@@ -978,6 +1500,7 @@ impl<B: Hooks> RenderedEditor<B> {
                 .units
                 .iter()
                 .rposition(|unit| unit.range.end < active.start)
+                .and_then(|idx| self.skip_folded_unit(idx, true))
             {
                 if self.is_structured_frontmatter_unit(prev, cx) {
                     if self.enter_properties_from_body(false, true, window, cx) {
@@ -1010,11 +1533,20 @@ impl<B: Hooks> RenderedEditor<B> {
                 .units
                 .iter()
                 .position(|unit| unit.range.start > active.end)
+                .and_then(|idx| self.skip_folded_unit(idx, false))
         {
             let range = self.units[next].range.clone();
+            let next_kind = self.units[next].kind.clone();
             self.last_block = next;
-            if self.units[next].kind == LiveUnitKind::Table {
+            if next_kind == LiveUnitKind::Table {
                 self.edit_table_cell_in_range_at(range, 0, 0, false, window, cx);
+            } else if self.display_mode == super::DisplayMode::LivePreview
+                && let Some(cs) = self
+                    .text
+                    .get(range.clone())
+                    .and_then(|s| live_block_prefix_end(&next_kind, s))
+            {
+                self.edit_range_at(range, cs, window, cx);
             } else {
                 self.edit_range(range, false, window, cx);
             }
@@ -1121,6 +1653,51 @@ impl<B: Hooks> RenderedEditor<B> {
         true
     }
 
+    /// If `unit_idx` is hidden inside a folded heading or parent list item,
+    /// returns `Some((fold_header_idx, fold_end_idx))` where
+    /// `(fold_header_idx + 1)..=fold_end_idx` are hidden.
+    pub(super) fn folded_range_containing(&self, unit_idx: usize) -> Option<(usize, usize)> {
+        if self.folded_starts.is_empty() || unit_idx >= self.units.len() {
+            return None;
+        }
+        let mut hidden: Option<(usize, usize)> = None;
+        for (idx, unit) in self.units.iter().enumerate() {
+            if idx == unit_idx {
+                return hidden;
+            }
+            if let Some((_, end_idx)) = hidden
+                && idx <= end_idx
+            {
+                continue;
+            }
+            hidden = None;
+            if self.folded_starts.contains(&unit.range.start)
+                && let Some(end_idx) = fold_end_index(&self.units, idx)
+            {
+                hidden = Some((idx, end_idx));
+            }
+        }
+        None
+    }
+
+    /// Returns `Some(visible_idx)` skipping past any folded section containing
+    /// `idx` (to `fold_hdr` when moving upward, or `fold_end + 1` when moving
+    /// downward).
+    pub(super) fn skip_folded_unit(&self, idx: usize, up: bool) -> Option<usize> {
+        if idx >= self.units.len() {
+            return None;
+        }
+        if let Some((fold_hdr, fold_end)) = self.folded_range_containing(idx) {
+            if up {
+                Some(fold_hdr)
+            } else {
+                (fold_end + 1 < self.units.len()).then_some(fold_end + 1)
+            }
+        } else {
+            Some(idx)
+        }
+    }
+
     pub(super) fn edit_range_at(
         &mut self,
         range: Range<usize>,
@@ -1134,6 +1711,7 @@ impl<B: Hooks> RenderedEditor<B> {
         let source = self.text[range.clone()].to_owned();
         let caret = boundary(&source, caret);
         self.preferred_col = None;
+        self.preferred_x = None;
         self.doc_selection = None;
         self.active_table = None;
         self.table_menu = None;
@@ -1157,4 +1735,116 @@ impl<B: Hooks> RenderedEditor<B> {
         self.decorate(cx);
         cx.notify();
     }
+}
+
+/// Returns `(visual_row, visual_rows)` for `input`'s current caret, using the
+/// painted `cursor_layout()` vertical coordinate so soft-wrap `line_end_affinity`
+/// (e.g. pressing `End` on visual row 0) reports the exact visual row.
+pub(super) fn active_visual_row(
+    input: &gpui_kit::component::input::TextareaState,
+) -> (usize, usize) {
+    let dm = input.display_map();
+    let visual_rows = dm.display_row_count().max(1);
+    if visual_rows == 1 {
+        return (0, 1);
+    }
+    let cursor = input.cursor().min(input.value().len());
+    let row_false = dm.offset_to_display_row(cursor, false).min(visual_rows - 1);
+    let row_true = dm.offset_to_display_row(cursor, true).min(visual_rows - 1);
+    if let (Some((caret, lh)), Some(tb)) = (input.cursor_layout(), input.text_bounds()) {
+        let lh_f = f32::from(lh).max(1.0);
+        let rel_y = f32::from(caret.top() - tb.top()).max(0.0);
+        let row = ((rel_y / lh_f).round() as usize).min(visual_rows - 1);
+        // Guard against stale pre-render `cursor_layout()` across back-to-back
+        // keystrokes before a frame paints.
+        if row == row_false || row == row_true {
+            return (row, visual_rows);
+        }
+    }
+    (row_false, visual_rows)
+}
+
+/// Returns the byte offset immediately after a completed Live Preview block
+/// prefix (`- `, `1. `, `- [ ] `, `> `, `[^1]: `) so vertical/horizontal
+/// navigation landing at the start of the line keeps the prefix rendered.
+pub(super) fn live_block_prefix_end(kind: &LiveUnitKind, target: &str) -> Option<usize> {
+    let cs = match kind {
+        LiveUnitKind::ListItem { content_start, .. }
+        | LiveUnitKind::Quote { content_start, .. }
+        | LiveUnitKind::FootnoteDef { content_start, .. } => (*content_start).min(target.len()),
+        _ => return None,
+    };
+    if cs > 0 && (target[..cs].ends_with(' ') || target[..cs].ends_with('\t')) {
+        Some(cs)
+    } else {
+        None
+    }
+}
+
+fn is_word_char(ch: char) -> bool {
+    ch.is_alphanumeric() || ch == '_'
+}
+
+/// Steps backward from `offset` to the start of the previous word (crossing
+/// newlines cleanly).
+fn prev_word_offset(text: &str, offset: usize) -> usize {
+    let mut i = boundary(text, offset.min(text.len()));
+    if i == 0 {
+        return 0;
+    }
+    let mut iter = text[..i].char_indices().rev().peekable();
+    // Skip trailing whitespace / newlines first.
+    while let Some(&(_, ch)) = iter.peek() {
+        if ch.is_whitespace() {
+            iter.next();
+        } else {
+            break;
+        }
+    }
+    let Some((idx, first)) = iter.next() else {
+        return 0;
+    };
+    i = idx;
+    let want_word = is_word_char(first);
+    while let Some(&(idx, ch)) = iter.peek() {
+        if ch.is_whitespace() || is_word_char(ch) != want_word {
+            break;
+        }
+        i = idx;
+        iter.next();
+    }
+    i
+}
+
+/// Steps forward from `offset` to the end of the next word (crossing newlines
+/// cleanly).
+fn next_word_offset(text: &str, offset: usize) -> usize {
+    let mut i = boundary(text, offset.min(text.len()));
+    if i >= text.len() {
+        return text.len();
+    }
+    let mut iter = text[i..].char_indices().peekable();
+    while let Some(&(_, ch)) = iter.peek() {
+        if ch.is_whitespace() {
+            i += ch.len_utf8();
+            iter.next();
+        } else {
+            break;
+        }
+    }
+    let start_rem = boundary(text, i);
+    let mut iter = text[start_rem..].char_indices().peekable();
+    let Some(&(_, first)) = iter.peek() else {
+        return text.len();
+    };
+    let want_word = is_word_char(first);
+    let mut end = start_rem;
+    while let Some(&(rel, ch)) = iter.peek() {
+        if ch.is_whitespace() || is_word_char(ch) != want_word {
+            break;
+        }
+        end = start_rem + rel + ch.len_utf8();
+        iter.next();
+    }
+    end
 }

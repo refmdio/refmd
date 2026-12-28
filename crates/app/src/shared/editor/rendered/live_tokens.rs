@@ -571,54 +571,39 @@ pub(super) fn render_live_token(
         return div().w(px(1.)).h(lh).cursor_text().into_any_element();
     }
 
-    if let Some(rest) = id.strip_prefix(PREFIX_BULLET) {
-        let indent: usize = rest.parse().unwrap_or(0);
+    if id.starts_with(PREFIX_BULLET) {
         return div()
-            .pl(rems((indent as f32) * 0.6))
+            .min_w(rems(1.1))
             .h(lh)
             .flex()
             .items_center()
-            .child(
-                div()
-                    .min_w(rems(1.1))
-                    .h(lh)
-                    .flex()
-                    .items_center()
-                    .text_size(fs)
-                    .line_height(lh)
-                    .text_color(muted)
-                    .child("•"),
-            )
+            .text_size(fs)
+            .line_height(lh)
+            .text_color(muted)
+            .child("•")
             .into_any_element();
     }
 
     if let Some(rest) = id.strip_prefix(PREFIX_OL) {
         let mut parts = rest.splitn(2, ':');
-        let indent: usize = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+        let _indent: usize = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
         let num = parts.next().unwrap_or("1.").to_owned();
         return div()
-            .pl(rems((indent as f32) * 0.6))
+            .min_w(rems(1.4))
+            .pr_1()
             .h(lh)
             .flex()
             .items_center()
-            .child(
-                div()
-                    .min_w(rems(1.4))
-                    .pr_1()
-                    .h(lh)
-                    .flex()
-                    .items_center()
-                    .text_size(fs)
-                    .line_height(lh)
-                    .text_color(muted)
-                    .child(num),
-            )
+            .text_size(fs)
+            .line_height(lh)
+            .text_color(muted)
+            .child(num)
             .into_any_element();
     }
 
     if let Some(rest) = id.strip_prefix(PREFIX_TASK) {
         let mut parts = rest.split(':');
-        let indent: usize = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+        let _indent: usize = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
         let checked = parts.next() == Some("1");
         let primary = theme.primary;
         let checkbox_bg = if checked {
@@ -629,39 +614,30 @@ pub(super) fn render_live_token(
         let checkbox_border = if checked { primary } else { muted };
         let check_fg = theme.primary_foreground;
         return div()
-            .pl(rems((indent as f32) * 0.6))
             .h(lh)
+            .mr_2()
             .flex()
             .items_center()
+            .justify_center()
+            .cursor_pointer()
             .child(
                 div()
-                    .h(lh)
-                    .mr_2()
+                    .size(rems(0.9375))
+                    .rounded(px(3.5))
+                    .border(px(1.5))
+                    .border_color(checkbox_border)
+                    .bg(checkbox_bg)
                     .flex()
                     .items_center()
                     .justify_center()
-                    .cursor_pointer()
-                    .child(
-                        div()
-                            .size(rems(0.9375))
-                            .rounded(px(3.5))
-                            .border(px(1.5))
-                            .border_color(checkbox_border)
-                            .bg(checkbox_bg)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_xs()
-                            .text_color(check_fg)
-                            .when(checked, |this| {
-                                this.child(
-                                    gpui_kit::component::Icon::new(
-                                        gpui_kit::assets::IconName::Check,
-                                    )
-                                    .size(px(11.)),
-                                )
-                            }),
-                    ),
+                    .text_xs()
+                    .text_color(check_fg)
+                    .when(checked, |this| {
+                        this.child(
+                            gpui_kit::component::Icon::new(gpui_kit::assets::IconName::Check)
+                                .size(px(11.)),
+                        )
+                    }),
             )
             .into_any_element();
     }
@@ -688,8 +664,7 @@ pub(super) fn render_live_token(
     if id == PREFIX_CODE {
         return div()
             .h(lh)
-            .px(px(4.))
-            .rounded(px(4.))
+            .rounded(px(3.))
             .bg(theme.muted.opacity(0.85))
             .font_family(theme.mono_font_family.clone())
             .text_color(if strike_all {
@@ -845,7 +820,6 @@ pub(super) fn render_live_token(
     if id == PREFIX_HIGHLIGHT {
         return div()
             .h(lh)
-            .px(px(2.))
             .rounded(px(2.))
             .bg(theme.warning.opacity(0.28))
             .when(strike_all, |this| this.text_color(muted).line_through())
@@ -995,29 +969,101 @@ impl<B: Hooks> RenderedEditor<B> {
         if self.display_mode != super::DisplayMode::LivePreview || self.active.is_none() {
             return false;
         }
-        let (value, sel, composing, prefix_end) = {
+        let (value, sel, cursor, composing, prefix_end, visual_row, visual_rows) = {
             let input = self.input.read(cx);
             let sel = input.selected_range();
+            let cursor = input.cursor().min(input.value().len());
             let prefix_end = input.tokens().first().and_then(|span| {
                 let r = span.range();
-                (r.end == sel.start && is_block_prefix_token_id(span.token().id())).then_some(r.end)
+                is_block_prefix_token_id(span.token().id()).then_some(r.end)
             });
+            let (vr, vrs) = super::navigation::active_visual_row(input);
             (
                 input.value().to_string(),
                 sel,
+                cursor,
                 input.is_composing(),
                 prefix_end,
+                vr,
+                vrs,
             )
         };
+        if composing {
+            return false;
+        }
+        // 2-stage wrapped-row Home / End: `TextareaState` is not a code editor,
+        // so its native MoveHome/MoveEnd jumps straight to the logical line
+        // start/end. Intercept here so Stage 1 stops at the current visual
+        // wrapped row boundary and Stage 2 moves to the logical boundary.
+        if key == "home" && sel.is_empty() && visual_row > 0 {
+            let row_start = {
+                let input = self.input.read(cx);
+                input.cursor_layout().map(|(c, lh)| {
+                    let mid_y = c.top() + lh * 0.5;
+                    let (off, _) = input.index_for_mouse_position(point(px(-1_000_000.0), mid_y));
+                    boundary(&value, off.min(value.len()))
+                })
+            };
+            if let Some(rs) = row_start {
+                let target = if cursor > rs {
+                    rs
+                } else {
+                    prefix_end.unwrap_or(0)
+                };
+                self.input.update(cx, |input, cx| {
+                    input.set_selected_range(target..target, cx);
+                    input.focus(window, cx);
+                });
+                return true;
+            }
+            return false;
+        }
+        if key == "end" && sel.is_empty() && visual_row + 1 < visual_rows {
+            let row_end = {
+                let input = self.input.read(cx);
+                input.cursor_layout().map(|(c, lh)| {
+                    let mid_y = c.top() + lh * 0.5;
+                    let (raw, aff) = input.index_for_mouse_position(point(px(1_000_000.0), mid_y));
+                    let raw = boundary(&value, raw.min(value.len()));
+                    // Step back one char before a soft-wrap boundary so
+                    // `set_selected_range` keeps the caret on `visual_row`.
+                    if aff && raw > 0 {
+                        value[..raw]
+                            .char_indices()
+                            .next_back()
+                            .map_or(0, |(b, _)| b)
+                    } else {
+                        raw
+                    }
+                })
+            };
+            if let Some(re) = row_end {
+                let target = if cursor < re {
+                    re
+                } else {
+                    value[cursor..]
+                        .find('\n')
+                        .map_or(value.len(), |i| cursor + i)
+                };
+                self.input.update(cx, |input, cx| {
+                    input.set_selected_range(target..target, cx);
+                    input.focus(window, cx);
+                });
+                return true;
+            }
+            return false;
+        }
         let Some(cs) = prefix_end else {
             return false;
         };
-        if composing || !sel.is_empty() || cs == 0 {
+        if cs == 0 {
             return false;
         }
         match key {
-            "left" => {
+            "left" if sel.is_empty() && sel.start == cs => {
                 let prev = value[..cs].char_indices().next_back().map_or(0, |(b, _)| b);
+                self.preferred_x = None;
+                self.preferred_col = None;
                 self.clear_input_tokens(cx);
                 self.input.update(cx, |input, cx| {
                     input.set_selected_range(prev..prev, cx);
@@ -1026,11 +1072,43 @@ impl<B: Hooks> RenderedEditor<B> {
                 self.sync_live_tokens(cx);
                 true
             }
-            "backspace" => {
+            "backspace" if sel.is_empty() && sel.start == cs => {
                 // Clear tokens and let `Textarea`'s native Backspace delete a
                 // single character (`cs - 1..cs`) instead of `0..cs`.
+                self.preferred_x = None;
+                self.preferred_col = None;
                 self.clear_input_tokens(cx);
                 false
+            }
+            "home" if sel.is_empty() && visual_row == 0 && sel.start > cs => {
+                // Smart Home on lists/quotes/footnotes (first visual row):
+                // jump to the start of the body text (`cs`) first, keeping the
+                // prefix rendered.
+                self.input.update(cx, |input, cx| {
+                    input.set_selected_range(cs..cs, cx);
+                    input.focus(window, cx);
+                });
+                true
+            }
+            "shift-home" if visual_row == 0 && cursor > cs => {
+                // Smart Shift+Home on lists/quotes/footnotes: select back to
+                // `cs` first with `reversed = cs < anchor` so a second
+                // Shift+Home extends to `0` instead of collapsing.
+                let anchor = if cursor == sel.start {
+                    sel.end
+                } else {
+                    sel.start
+                };
+                let (s, e) = if cs <= anchor {
+                    (cs, anchor)
+                } else {
+                    (anchor, cs)
+                };
+                self.input.update(cx, |input, cx| {
+                    input.set_selected_range_with_direction(s..e, cs < anchor, cx);
+                    input.focus(window, cx);
+                });
+                true
             }
             _ => false,
         }
@@ -1157,6 +1235,8 @@ impl<B: Hooks> RenderedEditor<B> {
             boundary(&source, range.start + label_start + rel_in_label)
         };
 
+        self.preferred_x = None;
+        self.preferred_col = None;
         self.clear_input_tokens(cx);
         self.input.update(cx, |input, cx| {
             input.set_selected_range(target_offset..target_offset, cx);

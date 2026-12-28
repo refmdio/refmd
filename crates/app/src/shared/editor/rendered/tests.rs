@@ -1893,7 +1893,101 @@ fn live_preview_active_line_keeps_bullet_unfolds_on_caret_and_preserves_embed_pr
     })
     .unwrap();
 
-    // 6. Switching to Source Mode clears all Live Preview tokens.
+    // 6. Soft-wrapped paragraph keeps identical row height when transitioning
+    //    between inactive rendered `StyledText` and active `Textarea` (no 10px
+    //    `RIGHT_MARGIN` wrap-width mismatch), and vertical `Up`/`Down` steps
+    //    through visual wrapped rows instead of skipping the whole paragraph.
+    let wrapped_para = (0..32)
+        .map(|i| format!("wrapped-word-{i}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let wrapped_doc = format!("{wrapped_para}\n\n- Below list item");
+    cx.update_window(handle, |_, window, cx| {
+        rendered.update(cx, |r, cx| {
+            r.set_display_mode(super::DisplayMode::LivePreview, cx);
+            r.clear_editing(cx);
+        });
+        workbench.update(cx, |wb, cx| {
+            wb.active_tab().unwrap().editor.update(cx, |ed, cx| {
+                ed.replace_text(wrapped_doc.clone(), window, cx)
+            });
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+
+        let inactive_bounds = rendered
+            .read(cx)
+            .unit_hits
+            .borrow()
+            .first()
+            .map(|h| h.bounds)
+            .expect("expected inactive wrapped paragraph bounds");
+        assert!(
+            inactive_bounds.size.height > px(50.),
+            "expected paragraph to wrap across multiple lines, got {:?}",
+            inactive_bounds.size.height
+        );
+
+        rendered.update(cx, |r, cx| r.edit_unit(0, false, window, cx));
+        window.render_frame(cx);
+        window.render_frame(cx);
+
+        let active_bounds = rendered
+            .read(cx)
+            .unit_hits
+            .borrow()
+            .first()
+            .map(|h| h.bounds)
+            .expect("expected active wrapped paragraph bounds");
+        assert!(
+            (f32::from(active_bounds.size.height) - f32::from(inactive_bounds.size.height)).abs()
+                < 1.0,
+            "wrapped paragraph height must not twitch on focus: inactive={:?}, active={:?}",
+            inactive_bounds.size.height,
+            active_bounds.size.height
+        );
+
+        // Down on visual row 0 of a multi-row wrapped paragraph must NOT jump
+        // to the next unit — it returns `false` so Textarea moves to visual row 1.
+        let jumped = rendered.update(cx, |r, cx| r.navigate(false, window, cx));
+        assert!(
+            !jumped,
+            "Down on first visual row of wrapped paragraph must step inside paragraph, not jump to next unit"
+        );
+
+        // Moving Up from `- Below list item` into the wrapped paragraph above
+        // must land on the LAST visual wrapped row (past row 0), not visual row 0.
+        let list_idx = rendered.read(cx).units().len() - 1;
+        rendered.update(cx, |r, cx| r.edit_unit(list_idx, true, window, cx));
+        window.render_frame(cx);
+        // Smart Home on `- Below list item` moves to byte 2 (keeping bullet).
+        let smart_home = rendered.update(cx, |r, cx| {
+            r.handle_prefix_boundary_key("home", window, cx)
+        });
+        assert!(smart_home);
+        assert_eq!(rendered.read(cx).input().read(cx).cursor(), 2);
+
+        // Step Up across the blank line into the bottom visual row of wrapped_para.
+        assert!(rendered.update(cx, |r, cx| r.navigate(true, window, cx)));
+        window.render_frame(cx);
+        assert!(rendered.update(cx, |r, cx| r.navigate(true, window, cx)));
+        window.render_frame(cx);
+        let input = rendered.read(cx).input().read(cx);
+        let row = input
+            .display_map()
+            .offset_to_display_row(input.cursor(), false);
+        assert!(
+            row > 0,
+            "Up into a wrapped paragraph must land on its last visual row, got display_row={row}"
+        );
+    })
+    .unwrap();
+
+    // 7. Switching to Source Mode clears all Live Preview tokens.
     cx.update_window(handle, |_, _window, cx| {
         rendered.update(cx, |r, cx| {
             r.set_display_mode(super::DisplayMode::Source, cx);
@@ -1907,4 +2001,231 @@ fn live_preview_active_line_keeps_bullet_unfolds_on_caret_and_preserves_embed_pr
             "Source mode must clear Live Preview tokens"
         );
     });
+}
+
+#[gpui_kit::test]
+fn cursor_navigation_parity_doc_edge_page_word_list_x_folds_and_nvim_display(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use crate::shared::layout::OpenMode;
+    use crate::shared::nvim::{DisplayMotion, DisplayMotionRequest, NvimMode};
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AppContext as _, Bounds, WindowBounds, WindowOptions, px, size};
+    use refmd_engine::document::KIND_MARKDOWN;
+    use std::rc::Rc;
+
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+        crate::bind_keys(cx);
+    });
+
+    let wrapped = "Wrapped paragraph content that is intentionally long enough to span multiple visual lines inside the rendered editor viewport so gk and Up land on the bottom visual row.";
+    let doc_text = format!(
+        "# Folded Section\nHidden child line\n# Second Section\n\nParagraph start\n- List item\n  - Nested item\n\n{wrapped}\nAfter wrapped\nLine 10\nLine 11\nLine 12\nLast line"
+    );
+
+    let (backend, engine) = crate::desktop::tests::local_backend();
+    let ws = engine
+        .lock()
+        .unwrap()
+        .create_workspace("NavParity", 2)
+        .unwrap();
+    backend.changed();
+    let doc = {
+        let mut eng = engine.lock().unwrap();
+        let d = eng
+            .create_document(ws, "Cursor Parity", KIND_MARKDOWN, None, 3)
+            .unwrap();
+        eng.set_document_text(ws, d, &doc_text, 3).unwrap();
+        d
+    };
+    backend.changed();
+
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+            Default::default(),
+            size(px(560.), px(420.)),
+        ))),
+        ..Default::default()
+    };
+    let (handle, workbench) = {
+        let b = Rc::clone(&backend);
+        crate::shared::open_test_window(options, cx, |window, cx| {
+            cx.new(|cx| crate::desktop::workbench::Workbench::new(b, window, cx))
+        })
+        .expect("open test window")
+    };
+    cx.run_until_parked();
+
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |wb, cx| {
+            wb.set_open_mode(OpenMode::Rendered, cx);
+            wb.open_document(ItemId::from(doc), window, cx);
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    let rendered = cx.read(|cx| {
+        workbench
+            .read(cx)
+            .active_tab()
+            .unwrap()
+            .rendered
+            .clone()
+            .unwrap()
+    });
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+
+        // 1. Document-edge jump (Ctrl+End / Ctrl+Home) and PageUp / PageDown.
+        rendered.update(cx, |r, cx| r.edit_unit(0, false, window, cx));
+        window.render_frame(cx);
+        assert!(rendered.update(cx, |r, cx| r.navigate_document_edge(false, false, window, cx)));
+        window.render_frame(cx);
+        assert_eq!(rendered.read(cx).input().read(cx).value().as_ref(), "Last line");
+
+        assert!(rendered.update(cx, |r, cx| r.navigate_document_edge(true, false, window, cx)));
+        window.render_frame(cx);
+        assert_eq!(
+            rendered.read(cx).input().read(cx).value().as_ref(),
+            "# Folded Section"
+        );
+
+        assert!(rendered.update(cx, |r, cx| r.navigate_page(false, false, window, cx)));
+        window.render_frame(cx);
+        assert_ne!(
+            rendered.read(cx).input().read(cx).value().as_ref(),
+            "# Folded Section",
+            "PageDown must advance to a later unit"
+        );
+
+        // 2. List-relative X adjustment: Up from `- List item` at content_start (byte 2)
+        // lands at offset 0 of `Paragraph start`, and Down from `Paragraph start` at 0
+        // lands at content_start of `- List item` without unfolding `- `.
+        let list_idx = rendered
+            .read(cx)
+            .units()
+            .iter()
+            .position(|u| &rendered.read(cx).text()[u.range.clone()] == "- List item")
+            .unwrap();
+        rendered.update(cx, |r, cx| {
+            let range = r.units()[list_idx].range.clone();
+            r.edit_range_at(range, 2, window, cx);
+        });
+        window.render_frame(cx);
+        assert!(rendered.update(cx, |r, cx| r.navigate(true, window, cx)));
+        window.render_frame(cx);
+        assert_eq!(
+            rendered.read(cx).input().read(cx).value().as_ref(),
+            "Paragraph start"
+        );
+        assert_eq!(
+            rendered.read(cx).input().read(cx).cursor(),
+            0,
+            "Up from list content_start must land at column 0 of plain paragraph"
+        );
+
+        // 3. Cross-line word movement (Ctrl+Left at offset 0 crosses to prev unit's end;
+        // Ctrl+Right at end crosses to next unit's content_start).
+        assert!(rendered.update(cx, |r, cx| r.navigate_word(true, false, window, cx)));
+        window.render_frame(cx);
+        assert_eq!(rendered.read(cx).input().read(cx).value().as_ref(), "");
+        assert!(rendered.update(cx, |r, cx| r.navigate_word(false, false, window, cx)));
+        window.render_frame(cx);
+        assert_eq!(
+            rendered.read(cx).input().read(cx).value().as_ref(),
+            "Paragraph start"
+        );
+
+        // 4. Non-empty selection + Up collapses to selection start.
+        rendered.update(cx, |r, cx| {
+            r.input()
+                .update(cx, |input, cx| input.set_selected_range(2..9, cx));
+        });
+        assert!(rendered.update(cx, |r, cx| r.navigate(true, window, cx)));
+        assert_eq!(rendered.read(cx).input().read(cx).selected_range(), 2..2);
+
+        // 5. Folded heading skip on Down.
+        rendered.update(cx, |r, cx| {
+            r.folded_starts.insert(0);
+            r.edit_unit(0, false, window, cx);
+        });
+        window.render_frame(cx);
+        assert!(rendered.update(cx, |r, cx| r.navigate(false, window, cx)));
+        window.render_frame(cx);
+        assert_eq!(
+            rendered.read(cx).input().read(cx).value().as_ref(),
+            "# Second Section",
+            "Down from folded heading must skip hidden child lines and land on next heading"
+        );
+        rendered.update(cx, |r, cx| {
+            r.folded_starts.clear();
+            cx.notify();
+        });
+        window.render_frame(cx);
+
+        // 6. Neovim display motions: H/M/L resolve across viewport (`unit_hits`),
+        // and `gk` from `After wrapped` lands on the last visual row of `wrapped`.
+        let after_idx = rendered
+            .read(cx)
+            .units()
+            .iter()
+            .position(|u| &rendered.read(cx).text()[u.range.clone()] == "After wrapped")
+            .unwrap();
+        rendered.update(cx, |r, cx| r.edit_unit(after_idx, false, window, cx));
+        window.render_frame(cx);
+        window.render_frame(cx);
+
+        let mut anchor = None;
+        let top_pos = rendered.read(cx).resolve_nvim_display_motion(
+            &DisplayMotionRequest {
+                msgid: 1,
+                motion: DisplayMotion::ViewportTop,
+                count: 1,
+                line: after_idx,
+                col: 0,
+                mode: NvimMode::Normal,
+            },
+            &mut anchor,
+            cx,
+        );
+        let bottom_pos = rendered.read(cx).resolve_nvim_display_motion(
+            &DisplayMotionRequest {
+                msgid: 2,
+                motion: DisplayMotion::ViewportBottom,
+                count: 1,
+                line: after_idx,
+                col: 0,
+                mode: NvimMode::Normal,
+            },
+            &mut anchor,
+            cx,
+        );
+        assert!(
+            top_pos.is_some() && bottom_pos.is_some() && top_pos.unwrap().0 < bottom_pos.unwrap().0,
+            "H and L must resolve to different viewport lines: top={top_pos:?}, bottom={bottom_pos:?}"
+        );
+
+        let gk_pos = rendered.read(cx).resolve_nvim_display_motion(
+            &DisplayMotionRequest {
+                msgid: 3,
+                motion: DisplayMotion::Up,
+                count: 1,
+                line: after_idx,
+                col: 0,
+                mode: NvimMode::Normal,
+            },
+            &mut anchor,
+            cx,
+        );
+        assert!(
+            gk_pos.is_some_and(|(l, c)| l == after_idx - 1 && c > 20),
+            "gk into wrapped paragraph above must land on its last visual row (col > 20), got {gk_pos:?}"
+        );
+    })
+    .unwrap();
 }

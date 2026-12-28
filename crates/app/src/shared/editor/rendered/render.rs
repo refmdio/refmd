@@ -1675,6 +1675,35 @@ impl<B: Hooks> RenderedEditor<B> {
                     )
                     .into_any_element(),
             ),
+            (Some(LiveUnitKind::ListItem { indent, .. }), _) if !is_source => {
+                // Only apply outer indentation while the leading block prefix
+                // (`0..cs`) is folded into a token; when unfolded, `Textarea`
+                // renders the literal leading spaces directly so outer `pl`
+                // must be 0 to avoid double-indenting.
+                let has_folded_prefix =
+                    self.input.read(cx).tokens().first().is_some_and(|s| {
+                        super::live_tokens::is_block_prefix_token_id(s.token().id())
+                    });
+                let visual_indent = if !has_folded_prefix || value.starts_with('\t') {
+                    0
+                } else {
+                    *indent
+                };
+                (
+                    container
+                        .py(px(1.))
+                        .pl_2()
+                        .border_l_2()
+                        .border_color(transparent_black()),
+                    div()
+                        .w_full()
+                        .when(visual_indent > 0, |this| {
+                            this.pl(rems((visual_indent as f32) * 0.6))
+                        })
+                        .child(field)
+                        .into_any_element(),
+                )
+            }
             (Some(LiveUnitKind::Quote { depth, .. }), _) if !is_source => {
                 let border_color = cx.theme().muted_foreground.opacity(0.5);
                 let mut inner = field.into_any_element();

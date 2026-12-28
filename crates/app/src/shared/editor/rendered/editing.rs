@@ -85,6 +85,7 @@ impl<B: Hooks> RenderedEditor<B> {
         let was_input_focused = self.input.focus_handle(cx).is_focused(window);
         self.remote_waiting = false;
         self.preferred_col = None;
+        self.preferred_x = None;
         self.scroll_to_caret.set(true);
 
         if editor_in_sync {
