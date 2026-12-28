@@ -427,6 +427,7 @@ pub struct RenderedEditor<B: Hooks> {
     list_state: ListState,
     display_rows: Vec<DisplayRow>,
     display_row_hashes: Vec<u64>,
+    display_row_focus: Vec<Option<FocusHandle>>,
     active_list_ix: Option<usize>,
     last_display_meta: Option<DisplaySyncMeta>,
     /// Deferred fractional scroll target re-snapped after `List::prepaint` measures
@@ -630,6 +631,7 @@ impl<B: Hooks> RenderedEditor<B> {
             list_state,
             display_rows: Vec::new(),
             display_row_hashes: Vec::new(),
+            display_row_focus: Vec::new(),
             active_list_ix: None,
             last_display_meta: None,
             pending_scroll_fraction: pending_frac_for_wheel,
@@ -1022,20 +1024,55 @@ impl<B: Hooks> RenderedEditor<B> {
         })
     }
 
-    /// Scrolls `self.list_state` to reveal `list_ix` if it is currently off-screen
-    /// or partially outside the viewport.
-    pub(super) fn reveal_list_item_if_needed(&self, list_ix: usize) {
+    /// Scrolls `self.list_state` to bring `list_ix` into the mounted viewport
+    /// only when `list_ix` is completely off-screen. When `list_ix` already
+    /// intersects the viewport, row-level paint callbacks (`scroll_to_caret`,
+    /// `scroll_to_find_match`, `scroll_to_selection_head`) adjust scroll by the
+    /// exact caret/target margin without disturbing the current scroll anchor.
+    pub(super) fn reveal_list_item_if_needed(
+        &self,
+        list_ix: usize,
+        pre_sync_bounds: Option<Bounds<Pixels>>,
+    ) {
         self.pending_scroll_fraction.set(None);
         let vp = self.list_state.viewport_bounds();
         if vp.size.height <= px(1.) {
             self.list_state.scroll_to_reveal_item(list_ix);
             return;
         }
-        let needs_reveal = match self.list_state.bounds_for_item(list_ix) {
-            Some(b) => b.top() < vp.top() || b.bottom() > vp.bottom(),
-            None => true,
+        let scroll_top = self.list_state.logical_scroll_top();
+        let is_offscreen = if list_ix < scroll_top.item_ix {
+            true
+        } else if list_ix == scroll_top.item_ix {
+            false
+        } else if let Some(b) = self.list_state.bounds_for_item(list_ix).or(pre_sync_bounds) {
+            b.top() >= vp.bottom() || b.bottom() <= vp.top()
+        } else {
+            let mut nearest_measured = None;
+            for prev_ix in (scroll_top.item_ix..list_ix).rev() {
+                if let Some(prev_b) = self.list_state.bounds_for_item(prev_ix) {
+                    nearest_measured = Some((prev_ix, prev_b));
+                    break;
+                }
+            }
+            match nearest_measured {
+                Some((prev_ix, prev_b)) => {
+                    let unmeasured_between = list_ix - 1 - prev_ix;
+                    if prev_b.bottom() >= vp.bottom() {
+                        true
+                    } else if unmeasured_between <= 1 {
+                        false
+                    } else {
+                        prev_b.bottom() + px(28.) * (unmeasured_between as f32) >= vp.bottom()
+                    }
+                }
+                None => {
+                    px(28.) * ((list_ix - scroll_top.item_ix) as f32) - scroll_top.offset_in_item
+                        >= vp.size.height
+                }
+            }
         };
-        if needs_reveal {
+        if is_offscreen {
             self.list_state.scroll_to_reveal_item(list_ix);
         }
     }

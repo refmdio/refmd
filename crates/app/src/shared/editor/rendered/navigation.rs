@@ -250,8 +250,14 @@ impl<B: Hooks> RenderedEditor<B> {
         }
         let range = unit.range.clone();
         let unit_start = range.start;
+        let initial_caret = self
+            .hit_test_document_point(point, cx)
+            .filter(|&off| off >= range.start && off <= range.end)
+            .map(|off| off - range.start)
+            .unwrap_or(range.len());
         self.last_block = index;
-        self.edit_range(range, true, window, cx);
+        self.edit_range_at(range, initial_caret, window, cx);
+        self.scroll_to_caret.set(false);
         self.pending_click.set(Some((unit_start, point)));
         let nvim_non_insert =
             self.editor.read(cx).nvim_ready() && !self.editor.read(cx).nvim_is_insert();

@@ -14,6 +14,13 @@ struct RowBuildCtx {
     active_code_block: Option<usize>,
 }
 
+#[derive(Clone, Copy, Default)]
+struct PreSyncRevealBounds {
+    active: Option<Bounds<Pixels>>,
+    find_match: Option<Bounds<Pixels>>,
+    selection_head: Option<Bounds<Pixels>>,
+}
+
 fn code_block_start_of(kind: &LiveUnitKind) -> Option<usize> {
     match kind {
         LiveUnitKind::CodeFenceOpen { block_start, .. }
@@ -63,8 +70,8 @@ impl<B: Hooks> Render for RenderedEditor<B> {
         let chain_name = if is_source { "source" } else { "rendered" };
 
         self.sync_nvim_viewport(window, cx);
-        let row_ctx = self.sync_display_items(doc_editable, editable, cx);
-        self.resolve_pending_list_reveals();
+        let (row_ctx, pre_sync_reveal) = self.sync_display_items(doc_editable, editable, cx);
+        self.resolve_pending_list_reveals(pre_sync_reveal);
         self.sync_post_render_state(window, cx);
 
         let empty = self.units.is_empty() && self.active.is_none();
@@ -235,14 +242,14 @@ impl<B: Hooks> RenderedEditor<B> {
     }
 
     /// Synchronizes `self.display_rows` and `self.list_state` with minimal
-    /// incremental `splice_focusable` operations so untouched row measurements
-    /// and scroll anchors stay intact.
+    /// incremental `splice_focusable` / `remeasure_items` operations so
+    /// untouched row measurements and scroll anchors stay intact.
     fn sync_display_items(
         &mut self,
         doc_editable: bool,
         editable: bool,
         cx: &Context<Self>,
-    ) -> RowBuildCtx {
+    ) -> (RowBuildCtx, PreSyncRevealBounds) {
         let is_source = self.display_mode.is_source();
         let show_abs = is_source && self.show_line_numbers;
         let (show_rel, active_line) = {
@@ -293,7 +300,7 @@ impl<B: Hooks> RenderedEditor<B> {
         if self.last_display_meta.as_ref() == Some(&meta)
             && self.list_state.item_count() == self.display_rows.len()
         {
-            return row_ctx;
+            return (row_ctx, PreSyncRevealBounds::default());
         }
 
         let cap = self.units.len() + 3;
@@ -490,36 +497,84 @@ impl<B: Hooks> RenderedEditor<B> {
 
         let old_len = self.display_row_hashes.len();
         let new_len = new_hashes.len();
-        if old_len == 0 || self.list_state.item_count() != old_len {
+        let pre_sync_reveal = if old_len == new_len && self.list_state.item_count() == old_len {
+            PreSyncRevealBounds {
+                active: new_active_ix.and_then(|ix| self.list_state.bounds_for_item(ix)),
+                find_match: find_match_unit
+                    .and_then(|u_ix| {
+                        new_rows.iter().position(|row| match row {
+                            DisplayRow::Unit { unit_index } => *unit_index == u_ix,
+                            DisplayRow::ActiveInput { range, .. } => {
+                                self.units.get(u_ix).is_some_and(|u| {
+                                    unit_overlaps_active(u, range) || *range == u.range
+                                })
+                            }
+                            _ => false,
+                        })
+                    })
+                    .and_then(|ix| self.list_state.bounds_for_item(ix)),
+                selection_head: selection_head_unit
+                    .and_then(|u_ix| {
+                        new_rows.iter().position(|row| match row {
+                            DisplayRow::Unit { unit_index } => *unit_index == u_ix,
+                            DisplayRow::ActiveInput { range, .. } => {
+                                self.units.get(u_ix).is_some_and(|u| {
+                                    unit_overlaps_active(u, range) || *range == u.range
+                                })
+                            }
+                            _ => false,
+                        })
+                    })
+                    .and_then(|ix| self.list_state.bounds_for_item(ix)),
+            }
+        } else {
+            PreSyncRevealBounds::default()
+        };
+
+        if old_len == 0
+            || self.list_state.item_count() != old_len
+            || self.display_row_focus.len() != old_len
+        {
             self.list_state
-                .splice_focusable(0..self.list_state.item_count(), new_focus);
+                .splice_focusable(0..self.list_state.item_count(), new_focus.iter().cloned());
         } else if old_len == new_len {
+            let prev_scroll_top = self.list_state.logical_scroll_top();
             let mut i = 0;
             while i < old_len {
-                let focus_active = new_focus[i].is_some() || self.active_list_ix == Some(i);
-                if self.display_row_hashes[i] != new_hashes[i] || focus_active {
+                if self.display_row_focus[i] != new_focus[i] {
                     let start = i;
                     i += 1;
-                    while i < old_len
-                        && (self.display_row_hashes[i] != new_hashes[i]
-                            || new_focus[i].is_some()
-                            || self.active_list_ix == Some(i))
-                    {
+                    while i < old_len && self.display_row_focus[i] != new_focus[i] {
                         i += 1;
                     }
                     self.list_state
                         .splice_focusable(start..i, new_focus[start..i].iter().cloned());
+                    if (start..i).contains(&prev_scroll_top.item_ix)
+                        && (prev_scroll_top.item_ix != 0 || prev_scroll_top.offset_in_item > px(0.))
+                    {
+                        self.restore_scroll_top(prev_scroll_top);
+                    }
+                } else if self.display_row_hashes[i] != new_hashes[i] {
+                    let start = i;
+                    i += 1;
+                    while i < old_len
+                        && self.display_row_focus[i] == new_focus[i]
+                        && self.display_row_hashes[i] != new_hashes[i]
+                    {
+                        i += 1;
+                    }
+                    self.list_state.remeasure_items(start..i);
                 } else {
                     i += 1;
                 }
             }
         } else {
+            let prev_scroll_top = self.list_state.logical_scroll_top();
             let mut prefix = 0;
             while prefix < old_len
                 && prefix < new_len
                 && self.display_row_hashes[prefix] == new_hashes[prefix]
-                && new_focus[prefix].is_none()
-                && self.active_list_ix != Some(prefix)
+                && self.display_row_focus[prefix] == new_focus[prefix]
             {
                 prefix += 1;
             }
@@ -527,45 +582,87 @@ impl<B: Hooks> RenderedEditor<B> {
             while suffix < (old_len - prefix)
                 && suffix < (new_len - prefix)
                 && self.display_row_hashes[old_len - 1 - suffix] == new_hashes[new_len - 1 - suffix]
-                && new_focus[new_len - 1 - suffix].is_none()
-                && self.active_list_ix != Some(old_len - 1 - suffix)
+                && self.display_row_focus[old_len - 1 - suffix] == new_focus[new_len - 1 - suffix]
             {
                 suffix += 1;
             }
             let old_range = prefix..(old_len - suffix);
             let repl_slice = &new_focus[prefix..(new_len - suffix)];
             if !old_range.is_empty() || !repl_slice.is_empty() {
+                let anchor_clobbered = old_range.contains(&prev_scroll_top.item_ix)
+                    && (prev_scroll_top.item_ix != 0 || prev_scroll_top.offset_in_item > px(0.));
                 self.list_state
-                    .splice_focusable(old_range, repl_slice.iter().cloned());
+                    .splice_focusable(old_range.clone(), repl_slice.iter().cloned());
+                if anchor_clobbered && new_len > 0 {
+                    let same_unit_at_prev = matches!(
+                        (
+                            self.display_rows.get(prev_scroll_top.item_ix),
+                            new_rows.get(prev_scroll_top.item_ix),
+                        ),
+                        (
+                            Some(DisplayRow::Unit { unit_index: a }),
+                            Some(DisplayRow::Unit { unit_index: b }),
+                        ) if a == b
+                    );
+                    let target_ix =
+                        if prev_scroll_top.item_ix == old_range.start || same_unit_at_prev {
+                            prev_scroll_top.item_ix.min(new_len - 1)
+                        } else {
+                            let delta = new_len as isize - old_len as isize;
+                            (prev_scroll_top.item_ix as isize + delta)
+                                .clamp(old_range.start as isize, (new_len - 1) as isize)
+                                as usize
+                        };
+                    let keep_offset = prev_scroll_top.item_ix == old_range.start
+                        || same_unit_at_prev
+                        || target_ix != old_range.start;
+                    self.restore_scroll_top(ListOffset {
+                        item_ix: target_ix,
+                        offset_in_item: if keep_offset {
+                            prev_scroll_top.offset_in_item
+                        } else {
+                            px(0.)
+                        },
+                    });
+                }
             }
         }
 
         self.display_rows = new_rows;
         self.display_row_hashes = new_hashes;
+        self.display_row_focus = new_focus;
         self.active_list_ix = new_active_ix;
         self.last_display_meta = Some(meta);
-        row_ctx
+        (row_ctx, pre_sync_reveal)
     }
 
-    fn resolve_pending_list_reveals(&self) {
+    fn restore_scroll_top(&self, target: ListOffset) {
+        self.list_state.scroll_to(target);
+        if target.offset_in_item > px(0.) && target.item_ix < self.list_state.item_count() {
+            self.list_state
+                .remeasure_items(target.item_ix..target.item_ix + 1);
+        }
+    }
+
+    fn resolve_pending_list_reveals(&self, pre_sync: PreSyncRevealBounds) {
         if self.scroll_to_caret.get()
             && let Some(ix) = self.active_list_ix
         {
-            self.reveal_list_item_if_needed(ix);
+            self.reveal_list_item_if_needed(ix, pre_sync.active);
         }
         if self.scroll_to_find_match.get()
             && let Some(m) = self.active_find_match()
             && let Some(u_ix) = self.unit_index_for_byte(m.start)
             && let Some(ix) = self.list_ix_for_unit(u_ix)
         {
-            self.reveal_list_item_if_needed(ix);
+            self.reveal_list_item_if_needed(ix, pre_sync.find_match);
         }
         if self.scroll_to_selection_head.get()
             && let Some((_, head)) = self.doc_selection
             && let Some(u_ix) = self.unit_index_for_byte(head)
             && let Some(ix) = self.list_ix_for_unit(u_ix)
         {
-            self.reveal_list_item_if_needed(ix);
+            self.reveal_list_item_if_needed(ix, pre_sync.selection_head);
         }
     }
 

@@ -1213,3 +1213,286 @@ fn source_units_assign_contiguous_start_lines_and_relative_gutter_labels(
         expected_last_label
     );
 }
+
+#[cfg(feature = "desktop")]
+#[gpui_kit::test]
+fn live_preview_preserves_scroll_position_on_line_breaks_merges_and_tall_block_edits(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use crate::shared::layout::OpenMode;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AppContext as _, Bounds, WindowBounds, WindowOptions, px, size};
+    use refmd_engine::document::KIND_MARKDOWN;
+    use std::rc::Rc;
+
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+        crate::bind_keys(cx);
+    });
+
+    let mut blocks = Vec::new();
+    for i in 0..80 {
+        if i == 42 {
+            // A single long paragraph that soft-wraps across ~15+ visual lines
+            // (>350px tall) so we can scroll partially into it and edit mid-block.
+            let repeated = (0..45)
+                .map(|w| format!("tall-wrapped-segment-{w}"))
+                .collect::<Vec<_>>()
+                .join(" ");
+            blocks.push(format!("TALL_PARAGRAPH_ANCHOR {repeated}"));
+        } else {
+            blocks.push(format!(
+                "Paragraph {i}: Live preview scroll stability check with enough prose to measure."
+            ));
+        }
+    }
+    let doc_text = blocks.join("\n\n");
+
+    let (backend, engine) = crate::desktop::tests::local_backend();
+    let ws = engine
+        .lock()
+        .unwrap()
+        .create_workspace("Scroll", 2)
+        .unwrap();
+    backend.changed();
+    let doc = {
+        let mut eng = engine.lock().unwrap();
+        let d = eng
+            .create_document(ws, "Long Scroll Note", KIND_MARKDOWN, None, 3)
+            .unwrap();
+        eng.set_document_text(ws, d, &doc_text, 3).unwrap();
+        d
+    };
+    backend.changed();
+
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+            Default::default(),
+            size(px(900.), px(520.)),
+        ))),
+        ..Default::default()
+    };
+    let (handle, workbench) = {
+        let b = Rc::clone(&backend);
+        crate::shared::open_test_window(options, cx, |window, cx| {
+            cx.new(|cx| crate::desktop::workbench::Workbench::new(b, window, cx))
+        })
+        .expect("open test window")
+    };
+    cx.run_until_parked();
+
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |wb, cx| {
+            wb.set_open_mode(OpenMode::Rendered, cx);
+            wb.open_document(ItemId::from(doc), window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    let rendered = cx.read(|cx| {
+        workbench
+            .read(cx)
+            .active_tab()
+            .unwrap()
+            .rendered
+            .clone()
+            .unwrap()
+    });
+
+    // 1. Scroll halfway down, click a visible paragraph in the middle of the
+    //    viewport, insert line breaks (changing `display_rows.len()`), and
+    //    merge back with Backspace — scroll position must not jump.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        for _ in 0..4 {
+            rendered.update(cx, |r, cx| r.scroll_by_pixels(320.0, cx));
+            window.render_frame(cx);
+        }
+
+        let vp = rendered.read(cx).list_state.viewport_bounds();
+        let mid_y = vp.center().y;
+        let (target_unit_idx, click_pt) = {
+            let r = rendered.read(cx);
+            let (start, center) = r
+                .unit_hits
+                .borrow()
+                .iter()
+                .filter(|h| !h.range.is_empty())
+                .min_by(|a, b| {
+                    let da = (f32::from(a.bounds.center().y) - f32::from(mid_y)).abs();
+                    let db = (f32::from(b.bounds.center().y) - f32::from(mid_y)).abs();
+                    da.total_cmp(&db)
+                })
+                .map(|h| (h.range.start, h.bounds.center()))
+                .expect("expected visible paragraph near viewport center");
+            let u_idx = r
+                .unit_index_for_byte(start)
+                .expect("unit index for visible hit");
+            (u_idx, center)
+        };
+
+        let top_before_click = rendered.read(cx).list_state.logical_scroll_top();
+        let y_before_click = rendered.read(cx).scroll_offset().y;
+        assert!(
+            top_before_click.item_ix > 5,
+            "expected scrolled mid-document, got {top_before_click:?}"
+        );
+
+        rendered.update(cx, |r, cx| {
+            r.edit_unit_at_point(target_unit_idx, click_pt, window, cx)
+        });
+        window.render_frame(cx);
+        window.render_frame(cx);
+
+        assert_eq!(
+            rendered.read(cx).list_state.logical_scroll_top(),
+            top_before_click,
+            "clicking a visible paragraph must not jump logical_scroll_top"
+        );
+        assert!(
+            (f32::from(rendered.read(cx).scroll_offset().y) - f32::from(y_before_click)).abs()
+                < 1.0,
+            "clicking a visible paragraph must not jump scroll_offset: before={y_before_click:?}, after={:?}",
+            rendered.read(cx).scroll_offset().y
+        );
+
+        // Press Enter twice (each changes total row count via `old_len != new_len`).
+        let input = rendered.read(cx).input().clone();
+        for suffix in ["\nFirst inserted line", "\nSecond inserted line"] {
+            let next_val = format!("{}{suffix}", input.read(cx).value());
+            let end_pos = crate::shared::text::line_and_column(&next_val, next_val.len());
+            input.update(cx, |state, cx| {
+                state.set_value(next_val, window, cx);
+                state.set_cursor_position(
+                    gpui_kit::component::input::Position::new(end_pos.0, end_pos.1),
+                    window,
+                    cx,
+                );
+            });
+            rendered.update(cx, |r, cx| r.input_changed(window, cx));
+            window.render_frame(cx);
+            window.render_frame(cx);
+
+            assert_eq!(
+                rendered.read(cx).list_state.logical_scroll_top(),
+                top_before_click,
+                "inserting a newline in a scrolled document must not jump logical_scroll_top"
+            );
+            assert!(
+                (f32::from(rendered.read(cx).scroll_offset().y) - f32::from(y_before_click)).abs()
+                    < 1.0,
+                "inserting a newline must not jump scroll_offset: before={y_before_click:?}, after={:?}",
+                rendered.read(cx).scroll_offset().y
+            );
+        }
+
+        // Merge backward (decreases row count via `old_len != new_len`).
+        input.update(cx, |state, cx| {
+            state.set_cursor_position(gpui_kit::component::input::Position::new(0, 0), window, cx);
+        });
+        let merged = rendered.update(cx, |r, cx| r.merge_backward(window, cx));
+        assert!(merged, "expected merge_backward to succeed on inserted line");
+        window.render_frame(cx);
+        window.render_frame(cx);
+
+        assert_eq!(
+            rendered.read(cx).list_state.logical_scroll_top(),
+            top_before_click,
+            "merging lines with Backspace must not jump logical_scroll_top"
+        );
+    })
+    .unwrap();
+
+    // 2. Scroll into the middle of the tall soft-wrapped paragraph so
+    //    `scroll_top.item_ix == tall_list_ix` with `offset_in_item > 0`, click
+    //    inside it, and press Enter — `offset_in_item` must not reset to 0.
+    cx.update_window(handle, |_, window, cx| {
+        let tall_unit_idx = rendered
+            .read(cx)
+            .units()
+            .iter()
+            .position(|u| {
+                rendered.read(cx).text()[u.range.clone()].starts_with("TALL_PARAGRAPH_ANCHOR")
+            })
+            .expect("expected tall wrapped paragraph unit");
+        let tall_list_ix = rendered
+            .read(cx)
+            .list_ix_for_unit(tall_unit_idx)
+            .expect("expected list_ix for tall paragraph");
+
+        rendered.update(cx, |r, cx| {
+            r.list_state.scroll_to(gpui_kit::ListOffset {
+                item_ix: tall_list_ix,
+                offset_in_item: px(120.),
+            });
+            cx.notify();
+        });
+        window.render_frame(cx);
+
+        let before_top = rendered.read(cx).list_state.logical_scroll_top();
+        assert_eq!(before_top.item_ix, tall_list_ix);
+        assert!(
+            before_top.offset_in_item > px(100.),
+            "expected non-zero offset_in_item inside tall wrapped paragraph, got {before_top:?}"
+        );
+
+        let vp = rendered.read(cx).list_state.viewport_bounds();
+        let mid_pt = gpui_kit::point(vp.center().x, vp.top() + px(120.));
+
+        rendered.update(cx, |r, cx| {
+            r.edit_unit_at_point(tall_unit_idx, mid_pt, window, cx)
+        });
+        window.render_frame(cx);
+        window.render_frame(cx);
+
+        let after_click_top = rendered.read(cx).list_state.logical_scroll_top();
+        assert_eq!(
+            after_click_top.item_ix, before_top.item_ix,
+            "clicking inside a partially scrolled top block must not reset item_ix"
+        );
+        assert!(
+            (f32::from(after_click_top.offset_in_item) - f32::from(before_top.offset_in_item))
+                .abs()
+                < 2.0,
+            "clicking inside a partially scrolled top block must not reset offset_in_item: before={before_top:?}, after={after_click_top:?}"
+        );
+
+        // Insert a newline at the caret inside the partially scrolled top block.
+        let input = rendered.read(cx).input().clone();
+        let (val, caret) = {
+            let st = input.read(cx);
+            (st.value().to_string(), st.cursor())
+        };
+        let mut next_val = String::with_capacity(val.len() + 1);
+        next_val.push_str(&val[..caret]);
+        next_val.push('\n');
+        next_val.push_str(&val[caret..]);
+        let (line, col) = crate::shared::text::line_and_column(&next_val, caret + 1);
+        input.update(cx, |state, cx| {
+            state.set_value(next_val, window, cx);
+            state.set_cursor_position(
+                gpui_kit::component::input::Position::new(line, col),
+                window,
+                cx,
+            );
+        });
+        rendered.update(cx, |r, cx| r.input_changed(window, cx));
+        window.render_frame(cx);
+        window.render_frame(cx);
+
+        let after_enter_top = rendered.read(cx).list_state.logical_scroll_top();
+        assert_eq!(
+            after_enter_top.item_ix, before_top.item_ix,
+            "pressing Enter inside a partially scrolled top block must not reset item_ix"
+        );
+        assert!(
+            (f32::from(after_enter_top.offset_in_item) - f32::from(before_top.offset_in_item))
+                .abs()
+                < 2.0,
+            "pressing Enter inside a partially scrolled top block must not reset offset_in_item: before={before_top:?}, after={after_enter_top:?}"
+        );
+    })
+    .unwrap();
+}

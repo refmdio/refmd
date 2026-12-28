@@ -223,6 +223,9 @@ impl<B: Hooks> RenderedEditor<B> {
             && *row_range == *range
         {
             *row_range = range.start..new_end;
+            if let Some(hash) = self.display_row_hashes.get_mut(ix) {
+                *hash = 0;
+            }
             self.list_state.remeasure_items(ix..ix + 1);
             if self.find.is_none()
                 && self.doc_selection.is_none()
