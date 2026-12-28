@@ -185,7 +185,6 @@
 .action-count { font-size: 11px }
 
 .content { font-size: 14px; line-height: 22px }
-.tag { color: var(--accent-foreground); background: var(--accent-background) }
 .expand-row { display: flex; justify-content: flex-start; margin-top: 6px }
 .expand-btn { padding: 2px 6px; border: 0; border-radius: 5px; background: transparent; color: var(--link); font-size: 12px; cursor: pointer }
 .expand-btn:hover { background: var(--secondary-background) }
@@ -238,7 +237,7 @@
 .moment-card.pinned { border-color: var(--ring) }
 .moment-cover { margin-bottom: 10px; border-radius: 8px; overflow: hidden; max-height: 320px }
 .moment-tags { display: flex; flex-wrap: wrap; column-gap: 6px; row-gap: 6px; margin-top: 10px }
-.tag-pill { padding: 2px 8px; border: 0; border-radius: 10px; background: var(--accent-background); color: var(--accent-foreground); font-size: 11px; cursor: pointer }
+.tag-pill { padding: 2px 8px; border: 0; border-radius: 10px; background: var(--accent-background); color: var(--link); font-size: 11px; cursor: pointer }
 .tag-pill:hover { opacity: 0.85 }
 
 /* Gallery Masonry View (G5) */

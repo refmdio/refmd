@@ -215,6 +215,9 @@ pub struct Preview {
     /// The text as the Markdown view holds it, made anew when fonts are
     /// added (`late_fonts`), with the generation of fonts it was made with.
     state: Option<(u64, Entity<TextViewState>)>,
+    /// Preprocessed RefMD extended syntax (`#tag`, `==highlight==`, etc.) for
+    /// the current preview text.
+    prepared: crate::shared::rendered_markdown::PreparedMarkdown,
     /// The commented ranges to mark, and what was marked last: the source
     /// text the marks were placed on, and the marks.
     marks: Vec<Mark>,
@@ -250,6 +253,7 @@ impl Preview {
             inline: false,
             scroll: ScrollHandle::new(),
             state: None,
+            prepared: crate::shared::rendered_markdown::PreparedMarkdown::default(),
             marks: Vec::new(),
             marked: None,
             plugin_host: None,
@@ -436,7 +440,10 @@ impl Preview {
             return state.clone();
         }
         let text = crate::shared::properties::mask(&self.text).into_owned();
-        let state = cx.new(|cx| TextViewState::markdown(&text, cx).selectable(true));
+        let prepared =
+            crate::shared::rendered_markdown::prepare_markdown_for_text_view(&text, true);
+        let state = cx.new(|cx| TextViewState::markdown(&prepared.markdown, cx).selectable(true));
+        self.prepared = prepared;
         self.state = Some((generation, state.clone()));
         self.marked = None;
         state
@@ -455,18 +462,34 @@ impl Preview {
             return;
         }
         let warning = cx.theme().warning;
-        let highlights: Vec<RangeHighlight> = self
-            .marks
+        let primary = cx.theme().primary;
+        let mut highlights: Vec<RangeHighlight> = self
+            .prepared
+            .highlight_ranges
             .iter()
-            .filter_map(|mark| {
-                let bytes = crate::shared::comments::byte_range(&source, &mark.range);
-                let range = rendered.range_for_source(bytes)?;
+            .filter_map(|r| {
                 Some(RangeHighlight::new(
-                    range,
-                    warning.opacity(if mark.active { 0.4 } else { 0.18 }),
+                    rendered.range_for_source(r.clone())?,
+                    warning.opacity(0.28),
                 ))
             })
             .collect();
+        highlights.extend(self.prepared.tag_ranges.iter().filter_map(|r| {
+            Some(RangeHighlight::new(
+                rendered.range_for_source(r.clone())?,
+                primary.opacity(0.14),
+            ))
+        }));
+        let masked_orig = crate::shared::properties::mask(&self.text);
+        highlights.extend(self.marks.iter().filter_map(|mark| {
+            let orig_bytes = crate::shared::comments::byte_range(&masked_orig, &mark.range);
+            let prep_bytes = self.prepared.map_byte_range(orig_bytes);
+            let range = rendered.range_for_source(prep_bytes)?;
+            Some(RangeHighlight::new(
+                range,
+                warning.opacity(if mark.active { 0.4 } else { 0.18 }),
+            ))
+        }));
         self.marked = Some((source, self.marks.clone()));
         state.update(cx, |state, cx| {
             if highlights.is_empty() {

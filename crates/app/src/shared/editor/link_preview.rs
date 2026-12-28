@@ -170,8 +170,16 @@ impl<B: Hooks> Workbench<B> {
                 }
             })
             .unwrap_or_else(|| {
-                let state = cx.new(|cx| TextViewState::markdown(&text, cx));
-                cx.new(|_| PlainPreview(state)).into()
+                let masked = crate::shared::properties::mask(&text);
+                let prepared =
+                    crate::shared::rendered_markdown::prepare_markdown_for_text_view(&masked, true);
+                let state = cx.new(|cx| TextViewState::markdown(&prepared.markdown, cx));
+                cx.new(|_| PlainPreview {
+                    state,
+                    prepared,
+                    marked: false,
+                })
+                .into()
             });
         if let Some(preview) = self
             .link_preview
@@ -354,10 +362,29 @@ impl<B: Hooks> Workbench<B> {
 
 /// A linked document's text, drawn without the plugins a client's own view
 /// of Markdown draws.
-struct PlainPreview(Entity<TextViewState>);
+struct PlainPreview {
+    state: Entity<TextViewState>,
+    prepared: crate::shared::rendered_markdown::PreparedMarkdown,
+    marked: bool,
+}
 
 impl Render for PlainPreview {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        crate::shared::links::guard(TextView::new(&self.0))
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.marked
+            && (!self.prepared.highlight_ranges.is_empty() || !self.prepared.tag_ranges.is_empty())
+            && crate::shared::rendered_markdown::apply_refmd_range_highlights(
+                &self.state,
+                &self.prepared,
+                &[],
+                None,
+                cx,
+            )
+        {
+            self.marked = true;
+        }
+        crate::shared::links::guard(
+            TextView::new(&self.state)
+                .markdown_extensions(crate::shared::rendered_markdown::refmd_markdown_extensions()),
+        )
     }
 }

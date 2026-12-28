@@ -20,6 +20,9 @@ use crate::shared::workbench::{Hooks, Workbench};
 impl<B: Hooks> Workbench<B> {
     /// Follows a plugin view's changes to documents and data.
     pub(crate) fn watch_view(&mut self, view: &Entity<PluginView>, cx: &mut Context<Self>) {
+        if let Some(rt) = self.nvim.runtime.clone() {
+            view.update(cx, |v, cx| v.set_nvim(Some(rt), cx));
+        }
         let subscription = cx.subscribe(view, |this, view, event, cx| match event {
             // What the plugin opened (and any dynamic tab title) shows in the next frame.
             PluginViewEvent::Answered => {

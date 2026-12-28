@@ -245,7 +245,7 @@ pub(super) struct MarkdownEntry {
     pub(super) raw_text: String,
     pub(super) marks_pattern: Option<String>,
     pub(super) flags: u8,
-    pub(super) source: String,
+    pub(super) prepared: crate::shared::rendered_markdown::PreparedMarkdown,
     pub(super) state: Entity<TextViewState>,
     pub(super) marked: Option<String>,
     pub(super) made: u64,

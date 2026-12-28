@@ -342,6 +342,11 @@ impl Preview {
             scroll.set_offset(point(offset.x, y.max(-scroll.max_offset().y)));
         })
         .markdown_block_parser(move |node, context| {
+            if let Some(callout) =
+                crate::shared::rendered_markdown::parse_callout_node(node, context)
+            {
+                return Some(callout);
+            }
             parse_markdown_block(
                 node,
                 context.node_source(node),
@@ -352,6 +357,10 @@ impl Preview {
                 document_for_parser,
             )
         })
+        .markdown_block_renderer(
+            crate::shared::rendered_markdown::CALLOUT_NODE,
+            move |node, _, cx| crate::shared::rendered_markdown::render_callout_node(node, cx),
+        )
         .markdown_block_renderer(IMAGE_NODE, move |node, _, cx| {
             let Some(embedded) = node.data::<EmbeddedImage>() else {
                 return div().into_any_element();

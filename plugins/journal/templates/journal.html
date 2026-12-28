@@ -465,7 +465,7 @@
           {% if entry.editing %}
           {{ inline_edit_form(entry.label) }}
           {% else %}
-          <refmd-markdown id="text:{{ entry.id }}" class="content" document="{{ document }}" marks="#[^\s#.,!?;:()\[\]{}]+" mark-class="tag" data-events="checkbox dblclick">{{ entry.text }}</refmd-markdown>
+          <refmd-markdown id="text:{{ entry.id }}" class="content" document="{{ document }}" data-events="checkbox dblclick tag">{{ entry.text }}</refmd-markdown>
           {% endif %}
           {{ replies_block(entry) }}
         </article>
@@ -552,7 +552,7 @@
               {% if embedded %}
               <refmd-markdown class="content" document="{{ document }}">{{ entry.gallery_display_text }}</refmd-markdown>
               {% else %}
-              <refmd-markdown id="text:{{ entry.id }}" class="content" document="{{ document }}" marks="#[^\s#.,!?;:()\[\]{}]+" mark-class="tag" data-events="checkbox dblclick">{{ entry.gallery_display_text }}</refmd-markdown>
+              <refmd-markdown id="text:{{ entry.id }}" class="content" document="{{ document }}" data-events="checkbox dblclick tag">{{ entry.gallery_display_text }}</refmd-markdown>
               {% endif %}
             {% endif %}
             {% if entry.gallery_is_long and not embedded %}
@@ -621,7 +621,7 @@
               {% if embedded %}
               <refmd-markdown class="content" document="{{ document }}">{{ entry.gallery_display_text }}</refmd-markdown>
               {% else %}
-              <refmd-markdown id="text:{{ entry.id }}" class="content" document="{{ document }}" marks="#[^\s#.,!?;:()\[\]{}]+" mark-class="tag" data-events="checkbox dblclick">{{ entry.gallery_display_text }}</refmd-markdown>
+              <refmd-markdown id="text:{{ entry.id }}" class="content" document="{{ document }}" data-events="checkbox dblclick tag">{{ entry.gallery_display_text }}</refmd-markdown>
               {% endif %}
             {% endif %}
             {% if entry.gallery_is_long and not embedded %}
@@ -784,7 +784,7 @@
             {% elif embedded %}
             <refmd-markdown class="content" document="{{ document }}">{{ entry.display_text }}</refmd-markdown>
             {% else %}
-            <refmd-markdown id="text:{{ entry.id }}" class="content" document="{{ document }}" marks="#[^\s#.,!?;:()\[\]{}]+" mark-class="tag" data-events="checkbox dblclick">{{ entry.display_text }}</refmd-markdown>
+            <refmd-markdown id="text:{{ entry.id }}" class="content" document="{{ document }}" data-events="checkbox dblclick tag">{{ entry.display_text }}</refmd-markdown>
             {% endif %}
             {% if entry.is_long and not entry.editing and not embedded %}
             <div class="expand-row">

@@ -393,9 +393,16 @@ impl PluginView {
             .map(str::to_owned)
             .unwrap_or_else(|| accessible_name_indexed(element, &self.structural_index.labels));
         let theme = cx.theme();
+        let is_nvim_active = self.nvim.active_field.as_deref() == Some(id.as_str());
+        if is_nvim_active {
+            self.nvim_focus_tracked.set(true);
+        }
+        let empty_nvim_cursor = self.render_empty_line_nvim_cursor(&id, state, cx);
         let mut field = div()
             .id(SharedString::from(format!("plugin-{id}")))
             .test_support()
+            .relative()
+            .when(is_nvim_active, |this| this.track_focus(&self.nvim.focus))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 Textarea::new(state)
@@ -403,7 +410,8 @@ impl PluginView {
                     .appearance(false)
                     .h(rems(rows * 1.5))
                     .aria_label(SharedString::from(label)),
-            );
+            )
+            .children(empty_nvim_cursor);
         field.style().refine(&refinement);
         if self.file_drop_active && self.editable {
             field = field
@@ -683,6 +691,8 @@ impl PluginView {
             && element.id().is_some();
         let has_dblclick =
             element.words("data-events").any(|word| word == "dblclick") && element.id().is_some();
+        let has_tag_events =
+            element.words("data-events").any(|word| word == "tag") && element.id().is_some();
         let marks_pattern = element
             .attribute("marks")
             .filter(|pattern| pattern.len() <= 1024);
@@ -692,7 +702,7 @@ impl PluginView {
         let generation = crate::shared::late_fonts::generation(cx)
             .wrapping_mul(31)
             .wrapping_add(self.attachment_generation);
-        let (source, state, marked) = {
+        let (prepared, state, marked) = {
             let mut markdowns = self.markdowns.borrow_mut();
             if let Some(entry) = markdowns.get(&key)
                 && entry.raw_text == text
@@ -701,7 +711,7 @@ impl PluginView {
                 && entry.made == generation
             {
                 (
-                    entry.source.clone(),
+                    entry.prepared.clone(),
                     entry.state.clone(),
                     entry.marked.clone(),
                 )
@@ -712,21 +722,33 @@ impl PluginView {
                 } else {
                     text.clone()
                 };
-                let source = match &marks {
+                let step2 = match &marks {
                     Some(marks) => mark_links(&step1, marks),
                     None => step1,
                 };
+                // Apply shared RefMD Markdown extensions (`%%comment%%`,
+                // `^block-id`, `==highlight==`, and `#tag` when no custom
+                // `marks` regex overrides tag matching).
+                let prepared = crate::shared::rendered_markdown::prepare_markdown_for_text_view(
+                    &step2,
+                    marks.is_none(),
+                );
                 let (state, marked) = match markdowns.get(&key) {
-                    Some(entry) if entry.source == source && entry.made == generation => {
+                    Some(entry)
+                        if entry.prepared.markdown == prepared.markdown
+                            && entry.made == generation =>
+                    {
                         (entry.state.clone(), entry.marked.clone())
                     }
                     Some(entry) if entry.made == generation => {
                         let state = entry.state.clone();
-                        state.update(cx, |state, cx| state.set_text(&source, cx));
+                        state.update(cx, |state, cx| state.set_text(&prepared.markdown, cx));
                         (state, None)
                     }
                     _ => (
-                        cx.new(|cx| TextViewState::markdown(&source, cx).selectable(true)),
+                        cx.new(|cx| {
+                            TextViewState::markdown(&prepared.markdown, cx).selectable(true)
+                        }),
                         None,
                     ),
                 };
@@ -736,20 +758,23 @@ impl PluginView {
                         raw_text: text,
                         marks_pattern: marks_pattern.map(str::to_owned),
                         flags,
-                        source: source.clone(),
+                        prepared: prepared.clone(),
                         state: state.clone(),
                         marked: marked.clone(),
                         made: generation,
                     },
                 );
-                (source, state, marked)
+                (prepared, state, marked)
             }
         };
-        // Marked text takes the background of its class, once the text's
-        // parse has landed.
-        if marks_pattern.is_some() && marked.as_deref() != Some(source.as_str()) {
-            let rendered = state.read(cx).rendered_text();
-            if rendered.source() == source {
+        let source = &prepared.markdown;
+        // Apply RefMD range highlights (`==highlight==`, `#tag`, and any
+        // plugin-supplied `marks`) once the text's parse has landed.
+        let needs_highlights = marks_pattern.is_some()
+            || !prepared.highlight_ranges.is_empty()
+            || !prepared.tag_ranges.is_empty();
+        if needs_highlights && marked.as_deref() != Some(source.as_str()) {
+            let extra_bg = if marks_pattern.is_some() {
                 steps.push(Step {
                     tag: "span".into(),
                     attributes: element
@@ -760,26 +785,27 @@ impl PluginView {
                 });
                 let style = self.style_of(steps, font, cx);
                 steps.pop();
-                if let Some(crate::shared::theme_values::Background::Color(background)) =
-                    style.background
-                {
-                    let highlights: Vec<gpui_kit::component::text::RangeHighlight> =
-                        mark_ranges(&source)
-                            .into_iter()
-                            .filter_map(|range| {
-                                Some(gpui_kit::component::text::RangeHighlight::new(
-                                    rendered.range_for_source(range)?,
-                                    background,
-                                ))
-                            })
-                            .collect();
-                    state.update(cx, |state, cx| {
-                        let _ = state.set_range_highlights(highlights, cx);
-                    });
+                match style.background {
+                    Some(crate::shared::theme_values::Background::Color(bg)) => Some(bg),
+                    _ => None,
                 }
-                if let Some(entry) = self.markdowns.borrow_mut().get_mut(&key) {
-                    entry.marked = Some(source.clone());
-                }
+            } else {
+                None
+            };
+            let extra_ranges = if extra_bg.is_some() {
+                mark_ranges(source)
+            } else {
+                Vec::new()
+            };
+            if crate::shared::rendered_markdown::apply_refmd_range_highlights(
+                &state,
+                &prepared,
+                &extra_ranges,
+                extra_bg,
+                cx,
+            ) && let Some(entry) = self.markdowns.borrow_mut().get_mut(&key)
+            {
+                entry.marked = Some(source.clone());
             }
         }
         let target = element.id().map(str::to_owned);
@@ -808,6 +834,7 @@ impl PluginView {
             );
         }
         let mut text_view = TextView::new(&state)
+            .markdown_extensions(crate::shared::rendered_markdown::refmd_markdown_extensions())
             .on_link_click(move |url, _, window, cx| {
                 if let Some(index) = url.strip_prefix(MARK_LINK) {
                     let Some(target) = target.clone() else {
@@ -825,6 +852,19 @@ impl PluginView {
                         )
                     })
                     .ok();
+                    return;
+                }
+                if let Some(tag_name) = url.strip_prefix("#tag:") {
+                    if has_tag_events && let Some(target) = target.clone() {
+                        let tag_val = format!("#{tag_name}");
+                        let mods = modifiers_list(&window.modifiers());
+                        view.update(cx, |this, cx| {
+                            this.event_with_modifiers(&target, "click", tag_val.into(), mods, cx)
+                        })
+                        .ok();
+                    } else {
+                        crate::shared::links::activate_tag(tag_name, window, cx);
+                    }
                     return;
                 }
                 let url = url.to_string();

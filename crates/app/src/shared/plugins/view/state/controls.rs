@@ -38,8 +38,13 @@ impl PluginView {
                 {
                     field.state.set_value(value.clone(), window, cx);
                     field.synced = value.clone();
+                    field.given = value;
+                    if multiline {
+                        self.on_textarea_external_change(&id, cx);
+                    }
+                } else {
+                    field.given = value;
                 }
-                field.given = value;
             }
             None => {
                 let field_id = id.clone();
@@ -48,9 +53,15 @@ impl PluginView {
                                     window: &mut Window,
                                     cx: &mut Context<Self>| {
                     match event {
+                        InputEvent::Focus if multiline => {
+                            this.on_textarea_focused(&field_id, window, cx);
+                        }
                         InputEvent::Blur => {
                             this.input_debounce.remove(&field_id);
                             this.field_changed(&field_id, cx);
+                            if multiline {
+                                this.on_textarea_blurred(&field_id, window, cx);
+                            }
                         }
                         InputEvent::PressEnter { shift, .. } => {
                             this.input_debounce.remove(&field_id);

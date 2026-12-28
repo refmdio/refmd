@@ -8,25 +8,10 @@ use gpui_kit::*;
 
 use super::UnitRenderCtx;
 use crate::shared::rendered::RenderedEditor;
-use crate::shared::rendered_markdown::{ActiveBlockStyle, callout_body_lines, unit_typography};
+use crate::shared::rendered_markdown::{
+    ActiveBlockStyle, callout_appearance, callout_body_lines, unit_typography,
+};
 use crate::shared::workbench::Hooks;
-
-fn callout_appearance(kind: &str, cx: &App) -> (Hsla, Lucide, Pixels, Hsla) {
-    let theme = cx.theme();
-    let (accent, icon) = match kind {
-        "tip" | "hint" | "important" => (theme.success, Lucide::Lightbulb),
-        "warning" | "caution" | "attention" => (theme.warning, Lucide::TriangleAlert),
-        "danger" | "error" | "bug" | "failure" | "fail" | "missing" => {
-            (theme.danger, Lucide::CircleX)
-        }
-        "example" => (theme.accent_foreground, Lucide::List),
-        "quote" | "cite" => (theme.muted_foreground, Lucide::Quote),
-        "success" | "check" | "done" => (theme.success, Lucide::Check),
-        "question" | "help" | "faq" => (theme.warning, Lucide::CircleQuestionMark),
-        _ => (theme.primary, Lucide::Info),
-    };
-    (accent, icon, theme.radius, theme.foreground)
-}
 
 fn render_callout_code_box(
     copy_id: ElementId,

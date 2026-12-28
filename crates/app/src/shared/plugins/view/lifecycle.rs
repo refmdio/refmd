@@ -135,6 +135,7 @@ impl PluginView {
             reported_sizes: Rc::default(),
             popover_focus,
             scroll_matched_this_frame: Cell::new(false),
+            nvim_focus_tracked: Cell::new(false),
             wanted_focus: None,
             wanted_scroll: None,
             drop_children: Rc::default(),
@@ -175,6 +176,7 @@ impl PluginView {
             last_text_sent: None,
             last_text: None,
             last_selection: None,
+            nvim: super::nvim::PluginNvimState::new(cx),
         }
     }
 
@@ -494,6 +496,7 @@ impl PluginView {
         }
         self.input_debounce.remove(target);
         self.field_changed(target, cx);
+        self.on_textarea_external_change(target, cx);
     }
 
     /// Highlights editable text areas in this plugin view while files are

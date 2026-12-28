@@ -103,6 +103,10 @@ impl<B: Hooks> Workbench<B> {
                 editor.set_relative_line_numbers(rel, cx);
             });
         }
+        for pv in self.all_plugin_views() {
+            let rt = runtime.clone();
+            pv.update(cx, |view, cx| view.set_nvim(rt, cx));
+        }
         cx.notify();
     }
 

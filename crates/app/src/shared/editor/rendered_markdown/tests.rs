@@ -220,6 +220,48 @@ fn splits_callouts_math_blocks_and_footnote_defs() {
     );
 }
 
+#[test]
+fn prepare_markdown_for_text_view_handles_tags_highlights_comments_and_block_ids() {
+    let src = "See ==marked== and #work/q4 and #123 %%hidden%% ^blk-1\n```\n==raw== #notag %%keep%%\n```\nInline `==code== #notag` and **#boldtag**";
+    let prep = prepare_markdown_for_text_view(src, true);
+
+    assert!(
+        prep.markdown
+            .contains("See marked and [#work/q4](#tag:work/q4) and #123")
+    );
+    assert!(!prep.markdown.contains("%%hidden%%"));
+    assert!(!prep.markdown.contains("^blk-1"));
+    assert!(prep.markdown.contains("==raw== #notag %%keep%%"));
+    assert!(prep.markdown.contains("`==code== #notag`"));
+    assert!(prep.markdown.contains("**[#boldtag](#tag:boldtag)**"));
+
+    let hl_texts: Vec<&str> = prep
+        .highlight_ranges
+        .iter()
+        .map(|r| &prep.markdown[r.clone()])
+        .collect();
+    assert_eq!(hl_texts, vec!["marked"]);
+
+    let tag_texts: Vec<&str> = prep
+        .tag_ranges
+        .iter()
+        .map(|r| &prep.markdown[r.clone()])
+        .collect();
+    assert_eq!(tag_texts, vec!["#work/q4", "#boldtag"]);
+
+    // Verify comment offset mapping across rewritten tags/highlights/comments
+    // and verify `> [!callout]` blocks pass through untouched.
+    let src2 =
+        "Intro #tag ==hl== %%skip%%\nTarget word here\n> [!note] Title #ctag\n> Body ==keep==";
+    let prep2 = prepare_markdown_for_text_view(src2, true);
+    let target_start = src2.find("Target word").unwrap();
+    let target_end = target_start + "Target word".len();
+    let mapped = prep2.map_byte_range(target_start..target_end);
+    assert_eq!(&prep2.markdown[mapped], "Target word");
+    assert!(prep2.markdown.contains("> [!note] Title #ctag"));
+    assert!(prep2.markdown.contains("> Body ==keep=="));
+}
+
 proptest::proptest! {
     #![proptest_config(proptest::prelude::ProptestConfig::with_cases(64))]
 

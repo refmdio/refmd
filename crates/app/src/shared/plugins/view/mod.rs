@@ -10,6 +10,7 @@ mod audio;
 mod caches;
 mod controls;
 mod lifecycle;
+mod nvim;
 mod popover;
 mod render;
 mod state;
@@ -175,6 +176,8 @@ pub struct PluginView {
     popover_focus: FocusHandle,
     /// Set during `render()` when a one-shot `wanted_scroll` DOM target matched.
     scroll_matched_this_frame: Cell<bool>,
+    /// Set during `render()` when the active `<textarea>` wrapper tracks `self.nvim.focus`.
+    nvim_focus_tracked: Cell<bool>,
     /// The element to focus or scroll to once drawn.
     wanted_focus: Option<String>,
     wanted_scroll: Option<String>,
@@ -246,6 +249,8 @@ pub struct PluginView {
     last_text_sent: Option<i64>,
     last_text: Option<String>,
     last_selection: Option<(usize, usize)>,
+    /// Embedded Neovim modal-editing coordinator for `<textarea>` controls.
+    nvim: nvim::PluginNvimState,
 }
 
 impl EventEmitter<PluginViewEvent> for PluginView {}
@@ -469,7 +474,14 @@ impl Render for PluginView {
             .fields
             .iter()
             .find(|(_, field)| field.state.focused(window, cx))
-            .map(|(id, _)| id.clone());
+            .map(|(id, _)| id.clone())
+            .or_else(|| {
+                self.nvim
+                    .focus
+                    .is_focused(window)
+                    .then(|| self.nvim.active_field.clone())
+                    .flatten()
+            });
         self.focused_path = self
             .focused_field
             .as_deref()
@@ -483,6 +495,7 @@ impl Render for PluginView {
         let root_locks_scroll = fills && self.root_declares_overflow_hidden(cx);
         let root_scroll = (fills && !root_locks_scroll).then_some(&self.scroll);
         self.scroll_matched_this_frame.set(false);
+        self.nvim_focus_tracked.set(false);
         let size = self.size.clone();
         let resize_view = cx.entity().downgrade();
         let mut steps = Vec::with_capacity(16);
@@ -495,6 +508,8 @@ impl Render for PluginView {
             self.wanted_scroll = None;
         }
         self.update_focus_popover(window, cx);
+        self.ensure_nvim_poller(window, cx);
+        let nvim_cmdline = self.render_nvim_cmdline(cx);
         let popover = self.render_active_popover(cx);
         let has_any_popover = self.open_popover.is_some()
             || self.hovered_popover.is_some()
@@ -510,6 +525,12 @@ impl Render for PluginView {
         div()
             .id(self.id.clone())
             .test_support()
+            .when(!self.nvim_focus_tracked.get(), |this| {
+                this.track_focus(&self.nvim.focus)
+            })
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                this.handle_nvim_key(event, window, cx);
+            }))
             .when(!inline_place, |this| this.w_full())
             .when(fills && !root_locks_scroll, |this| {
                 this.size_full()
@@ -583,6 +604,7 @@ impl Render for PluginView {
                     })
                     .children(children),
             )
+            .when_some(nvim_cmdline, |this, bar| this.child(bar))
             .when_some(popover, |this, popover| this.child(popover))
             .when_some(self.error.clone(), |this, error| {
                 this.child(
