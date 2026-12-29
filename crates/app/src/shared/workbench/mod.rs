@@ -173,6 +173,9 @@ pub struct Workbench<B: Hooks> {
     /// when the workbench opens after signing in (WCAG 2.4.3).
     land_pending: bool,
     lists_loaded: bool,
+    /// True once the remote sync session reported `BackendEvent::CaughtUp`
+    /// (or immediately true for local-only backends without a sync stream).
+    sync_caught_up: bool,
     pub(crate) documents_loaded: bool,
     features_loaded: bool,
     startup_daily_note_pending: bool,
@@ -331,6 +334,7 @@ impl<B: Hooks> Workbench<B> {
                 }
             })
         });
+        let has_sync_stream = events.is_some();
         let panels = SharedPanels::new(window, cx);
         let extra = B::extra(window, cx);
         let forks = cx.new(|cx| super::forks::ForkBanner::new(backend.clone(), cx));
@@ -367,6 +371,7 @@ impl<B: Hooks> Workbench<B> {
             empty_focus: cx.focus_handle(),
             land_pending: true,
             lists_loaded: false,
+            sync_caught_up: !has_sync_stream,
             documents_loaded: false,
             features_loaded: false,
             startup_daily_note_pending: true,
@@ -785,6 +790,20 @@ impl<B: Hooks> Workbench<B> {
             .unwrap_or_default()
     }
 
+    /// Whether the remote session is still catching up on initial account and
+    /// workspace sync (before `BackendEvent::CaughtUp` arrives).
+    pub(crate) fn is_syncing(&self) -> bool {
+        !self.is_guest()
+            && !self.sync_caught_up
+            && matches!(self.status, Status::Connecting | Status::Online)
+    }
+
+    /// Whether the workbench has no workspaces yet because initial remote sync
+    /// is still in progress.
+    pub(crate) fn is_syncing_workspaces(&self) -> bool {
+        self.is_syncing() && self.workspaces.is_empty()
+    }
+
     fn render_main(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         if let Some(config_editor) = &self.nvim.config_editor {
             return config_editor.clone().into_any_element();
@@ -807,26 +826,47 @@ impl<B: Hooks> Workbench<B> {
         }
         let this = cx.entity().downgrade();
         let pending_invites = self.pending_invitations_count();
+        let syncing_workspaces = self.is_syncing_workspaces();
+        let syncing_documents = !self.workspaces.is_empty()
+            && self.documents.is_empty()
+            && (self.is_syncing() || !self.documents_loaded);
+        let syncing_empty = syncing_workspaces || syncing_documents;
         let (title, description, button): (
             SharedString,
             SharedString,
             Option<(SharedString, bool)>,
         ) = if self.workspaces.is_empty() {
-            (
-                tr("workbench.no_workspaces"),
-                if pending_invites > 0 {
-                    tr("workbench.invited_hint")
-                } else {
-                    tr("workbench.no_workspaces_hint")
-                },
-                Some((tr("workbench.new_workspace"), true)),
-            )
+            if syncing_workspaces {
+                (
+                    tr("workbench.syncing_workspaces"),
+                    tr("workbench.syncing_workspaces_hint"),
+                    Some((tr("workbench.new_workspace"), true)),
+                )
+            } else {
+                (
+                    tr("workbench.no_workspaces"),
+                    if pending_invites > 0 {
+                        tr("workbench.invited_hint")
+                    } else {
+                        tr("workbench.no_workspaces_hint")
+                    },
+                    Some((tr("workbench.new_workspace"), true)),
+                )
+            }
         } else if self.documents.is_empty() {
-            (
-                tr("workbench.no_documents"),
-                tr("workbench.no_documents_hint"),
-                Some((tr("workbench.new_document"), false)),
-            )
+            if syncing_documents {
+                (
+                    tr("workbench.syncing_documents"),
+                    tr("workbench.syncing_documents_hint"),
+                    Some((tr("workbench.new_document"), false)),
+                )
+            } else {
+                (
+                    tr("workbench.no_documents"),
+                    tr("workbench.no_documents_hint"),
+                    Some((tr("workbench.new_document"), false)),
+                )
+            }
         } else {
             (
                 tr("workbench.select_document"),
@@ -842,6 +882,11 @@ impl<B: Hooks> Workbench<B> {
             .items_center()
             .justify_center()
             .gap_2()
+            .when(syncing_empty, |this_element| {
+                this_element.child(
+                    gpui_kit::component::spinner::Spinner::new().color(cx.theme().muted_foreground),
+                )
+            })
             .child(
                 Label::new(title)
                     .text_lg()
@@ -859,22 +904,23 @@ impl<B: Hooks> Workbench<B> {
                 this_element.child(cards)
             })
             .when_some(button, |this_element, (label, workspace)| {
-                this_element.child(
-                    Button::new("empty-action")
-                        .track_focus(&self.empty_focus)
-                        .label(label)
-                        .icon(IconName::Plus)
-                        .on_click(move |_, window, cx| {
-                            this.update(cx, |this, cx| {
-                                if workspace {
-                                    this.new_workspace(window, cx)
-                                } else {
-                                    this.new_document(window, cx)
-                                }
-                            })
-                            .ok();
-                        }),
-                )
+                let mut action = Button::new("empty-action")
+                    .track_focus(&self.empty_focus)
+                    .label(label)
+                    .icon(IconName::Plus);
+                if syncing_empty {
+                    action = action.outline();
+                }
+                this_element.child(action.on_click(move |_, window, cx| {
+                    this.update(cx, |this, cx| {
+                        if workspace {
+                            this.new_workspace(window, cx)
+                        } else {
+                            this.new_document(window, cx)
+                        }
+                    })
+                    .ok();
+                }))
             })
             .into_any_element()
     }

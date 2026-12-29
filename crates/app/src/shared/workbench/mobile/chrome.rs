@@ -39,27 +39,38 @@ impl<B: Hooks> Workbench<B> {
                     .as_ref()
                     .map(|(_, p)| p.display_label().into())
             });
-        let status_info: Option<(SharedString, Hsla, Hsla)> = match &self.status {
+        let status_info: Option<(SharedString, Hsla, Hsla, bool)> = match &self.status {
+            Status::Online if self.is_syncing() => Some((
+                tr("status.syncing"),
+                theme.muted,
+                theme.muted_foreground,
+                true,
+            )),
             Status::Online => None,
-            Status::Connecting => {
-                Some((tr("status.connecting"), theme.muted, theme.muted_foreground))
-            }
+            Status::Connecting => Some((
+                tr("status.connecting"),
+                theme.muted,
+                theme.muted_foreground,
+                true,
+            )),
             Status::Offline(_) => Some((
                 tr("status.offline"),
                 theme.warning.opacity(0.16),
                 theme.warning_foreground,
+                false,
             )),
             Status::SignedOut | Status::Revoked => Some((
                 tr("status.signed_out"),
                 theme.danger.opacity(0.14),
                 theme.danger,
+                false,
             )),
         };
         if uploading.is_none() && status_info.is_none() {
             return None;
         }
         let mut strip = v_flex().w_full().flex_none();
-        if let Some((label, bg, fg)) = status_info {
+        if let Some((label, bg, fg, is_loading)) = status_info {
             strip = strip.child(
                 h_flex()
                     .id("mobile-status-banner")
@@ -79,14 +90,20 @@ impl<B: Hooks> Workbench<B> {
                             .items_center()
                             .text_xs()
                             .text_color(fg)
-                            .child(
+                            .child(if is_loading {
+                                gpui_kit::component::spinner::Spinner::new()
+                                    .xsmall()
+                                    .color(fg)
+                                    .into_any_element()
+                            } else {
                                 Icon::new(if matches!(self.status, Status::Offline(_)) {
                                     IconName::TriangleAlert
                                 } else {
                                     IconName::CircleAlert
                                 })
-                                .size(px(13.)),
-                            )
+                                .size(px(13.))
+                                .into_any_element()
+                            })
                             .child(label),
                     )
                     .when(matches!(self.status, Status::SignedOut), |this| {

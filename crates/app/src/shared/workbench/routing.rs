@@ -162,44 +162,73 @@ impl<B: Hooks> Workbench<B> {
         if self.workspaces.is_empty() {
             return;
         }
-        let Some(route) = self.pending_route.take() else {
+        let Some(route) = self.pending_route.clone() else {
             return;
         };
+        let syncing = self.is_syncing();
         match route {
             AppRoute::Document {
                 workspace,
                 resource,
             } => {
-                if self.workspaces.iter().any(|w| w.workspace == workspace) {
-                    self.open_item(workspace, resource, window, cx);
+                if !self.workspaces.iter().any(|w| w.workspace == workspace) {
+                    if !syncing {
+                        self.pending_route = None;
+                    }
+                    return;
                 }
-            }
-            AppRoute::Workspace(workspace) => {
-                if self.workspaces.iter().any(|w| w.workspace == workspace) {
+                if syncing {
                     if self.workspace != Some(workspace) {
                         self.select_workspace_in(workspace, window, cx);
-                    } else {
-                        self.workspace_chosen = true;
-                        if !self.documents_loaded
-                            && self
-                                .documents_load_in_flight
-                                .is_none_or(|(ws, _)| ws != workspace)
-                        {
-                            self.load_workspace_documents(workspace, cx);
-                        }
-                        self.materialize_workspace_layout(window, cx);
+                        return;
                     }
+                    if !self.documents_loaded
+                        || !self.documents.iter().any(|d| d.resource == resource)
+                    {
+                        return;
+                    }
+                }
+                self.pending_route = None;
+                self.open_item(workspace, resource, window, cx);
+            }
+            AppRoute::Workspace(workspace) => {
+                if !self.workspaces.iter().any(|w| w.workspace == workspace) {
+                    if !syncing {
+                        self.pending_route = None;
+                    }
+                    return;
+                }
+                self.pending_route = None;
+                if self.workspace != Some(workspace) {
+                    self.select_workspace_in(workspace, window, cx);
+                } else {
+                    self.workspace_chosen = true;
+                    if !self.documents_loaded
+                        && self
+                            .documents_load_in_flight
+                            .is_none_or(|(ws, _)| ws != workspace)
+                    {
+                        self.load_workspace_documents(workspace, cx);
+                    }
+                    self.materialize_workspace_layout(window, cx);
                 }
             }
             AppRoute::Settings(page) => {
+                self.pending_route = None;
                 self.open_settings(page.as_deref(), window, cx);
             }
-            AppRoute::Home => {}
+            AppRoute::Home => {
+                self.pending_route = None;
+            }
         }
     }
 
     pub(super) fn sync_route(&mut self, cx: &mut Context<Self>) {
-        if self.is_guest() || self.pending_route.is_some() || self.pending_item_open.is_some() {
+        if self.is_guest()
+            || self.pending_route.is_some()
+            || self.pending_item_open.is_some()
+            || (self.is_syncing() && !self.workspace_chosen)
+        {
             return;
         }
         let route = self.current_route(cx);

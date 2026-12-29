@@ -184,6 +184,9 @@ pub enum BackendEvent {
     /// On a full device: the requests to join the account that the user may
     /// approve now; empty when none is open (sync, section 11.2).
     EnrollmentPrompts(Vec<EnrollmentPromptItem>),
+    /// Initial catch-up sync completed across the account and all joined
+    /// workspaces.
+    CaughtUp,
 }
 
 /// A request to join the account, shown on a full device.

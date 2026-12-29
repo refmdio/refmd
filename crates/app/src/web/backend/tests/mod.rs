@@ -542,6 +542,13 @@ fn the_shared_workbench_runs_on_the_engine_worker(cx: &mut TestAppContext) {
     assert_eq!(shown, "Remote: Hello");
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
+        assert_eq!(window.find("sync-status").label(), Some("Syncing…"));
+    })
+    .unwrap();
+    backend.report(WorkerMessage::CaughtUp);
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
         assert_eq!(window.find("sync-status").label(), Some("Synced"));
     })
     .unwrap();
@@ -614,7 +621,7 @@ fn worker_reports_become_interface_events() {
         }),
         Some(BackendEvent::Status(Status::Offline("no network".into())))
     );
-    assert_eq!(event(WorkerMessage::CaughtUp), None);
+    assert_eq!(event(WorkerMessage::CaughtUp), Some(BackendEvent::CaughtUp));
     assert_eq!(event(WorkerMessage::Ready), None);
     assert_eq!(
         event(WorkerMessage::OpeningProgress {

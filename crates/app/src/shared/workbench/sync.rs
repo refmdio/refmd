@@ -45,7 +45,9 @@ impl<B: Hooks> Workbench<B> {
                     cx.emit(WorkbenchEvent::SignInAgain);
                 }
                 self.status = status;
-                if self.status == Status::Online {
+                if self.status == Status::Connecting {
+                    self.sync_caught_up = false;
+                } else if self.status == Status::Online {
                     self.try_claim_pending_handle(window, cx);
                     if !self.is_guest() {
                         self.refresh_invitations(cx);
@@ -100,6 +102,13 @@ impl<B: Hooks> Workbench<B> {
                     cx,
                 );
                 self.refresh_lists(cx);
+            }
+            BackendEvent::CaughtUp => {
+                self.sync_caught_up = true;
+                if self.workspaces.is_empty() {
+                    self.refresh_lists(cx);
+                }
+                cx.notify();
             }
         }
     }

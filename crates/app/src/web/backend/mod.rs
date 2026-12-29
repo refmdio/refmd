@@ -344,12 +344,12 @@ pub fn event(message: WorkerMessage) -> Option<BackendEvent> {
             account: ItemId::decode(&invitation.account)?,
             workspace: ItemId::decode(&invitation.workspace)?,
         },
+        WorkerMessage::CaughtUp => BackendEvent::CaughtUp,
         WorkerMessage::Ready
         | WorkerMessage::Response { .. }
         | WorkerMessage::OpeningProgress { .. }
         | WorkerMessage::Enrollment { .. }
         | WorkerMessage::DevicesOnline { .. }
-        | WorkerMessage::CaughtUp
         | WorkerMessage::Presence { .. } => return None,
     })
 }

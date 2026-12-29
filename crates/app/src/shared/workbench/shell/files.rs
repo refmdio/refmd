@@ -860,6 +860,7 @@ impl<B: Hooks> Workbench<B> {
     ) -> AnyElement {
         let theme = cx.theme().clone();
         let this = cx.entity().downgrade();
+        let syncing_workspaces = self.is_syncing_workspaces();
         let name = self
             .workspace
             .and_then(|workspace| {
@@ -868,7 +869,13 @@ impl<B: Hooks> Workbench<B> {
                     .find(|item| item.workspace == workspace)
                     .map(|item| workspace_display_name(item, &self.workspaces))
             })
-            .unwrap_or_else(|| tr("shell.choose_workspace"));
+            .unwrap_or_else(|| {
+                if syncing_workspaces {
+                    tr("status.syncing")
+                } else {
+                    tr("shell.choose_workspace")
+                }
+            });
         let files = self.documents.iter().filter(|doc| !doc.is_folder()).count();
         let folders = self.documents.iter().filter(|doc| doc.is_folder()).count();
         let counts_text = format!(
@@ -901,6 +908,13 @@ impl<B: Hooks> Workbench<B> {
                         .min_w_0()
                         .gap_1p5()
                         .items_center()
+                        .when(syncing_workspaces, |row| {
+                            row.child(
+                                gpui_kit::component::spinner::Spinner::new()
+                                    .xsmall()
+                                    .color(theme.muted_foreground),
+                            )
+                        })
                         .child(
                             div()
                                 .text_size(px(18.))
@@ -1309,6 +1323,7 @@ impl<B: Hooks> Workbench<B> {
     ) -> AnyElement {
         let this = cx.entity().downgrade();
         let pending_invites = self.pending_invitations_count();
+        let syncing_workspaces = self.is_syncing_workspaces();
         let name = self
             .workspace
             .and_then(|workspace| {
@@ -1317,7 +1332,13 @@ impl<B: Hooks> Workbench<B> {
                     .find(|item| item.workspace == workspace)
                     .map(|item| workspace_display_name(item, &self.workspaces))
             })
-            .unwrap_or_else(|| tr("shell.choose_workspace"));
+            .unwrap_or_else(|| {
+                if syncing_workspaces {
+                    tr("status.syncing")
+                } else {
+                    tr("shell.choose_workspace")
+                }
+            });
         // Its icon and name line up with the tree's chevrons and names above.
         let switcher = Button::new("workspace-menu")
             .ghost()
@@ -1330,11 +1351,17 @@ impl<B: Hooks> Workbench<B> {
                     .min_w_0()
                     .items_center()
                     .gap_2()
-                    .child(
+                    .child(if syncing_workspaces {
+                        gpui_kit::component::spinner::Spinner::new()
+                            .xsmall()
+                            .color(cx.theme().muted_foreground)
+                            .into_any_element()
+                    } else {
                         Icon::new(Lucide::ChevronsUpDown)
                             .xsmall()
-                            .text_color(cx.theme().muted_foreground),
-                    )
+                            .text_color(cx.theme().muted_foreground)
+                            .into_any_element()
+                    })
                     .child(div().flex_1().min_w_0().truncate().child(name.clone()))
                     .when(pending_invites > 0, |row| {
                         row.child(

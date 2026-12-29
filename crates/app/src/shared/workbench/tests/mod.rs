@@ -165,6 +165,13 @@ fn works_with_a_backend_that_answers_later(cx: &mut TestAppContext) {
     assert_eq!(shown, "Remote: Hello");
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
+        assert_eq!(window.find("sync-status").label(), Some("Syncing…"));
+    })
+    .unwrap();
+    events.unbounded_send(BackendEvent::CaughtUp).unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
         assert_eq!(window.find("sync-status").label(), Some("Synced"));
     })
     .unwrap();
@@ -1054,6 +1061,69 @@ fn extract_to_new_note_preserves_source_text_when_set_text_fails(cx: &mut TestAp
         backend.inner.document_text_sync(workspace, source_doc),
         original,
         "source document in backend must not be overwritten on failed extraction"
+    );
+}
+
+#[gpui_kit::test]
+fn empty_workbench_shows_syncing_until_caught_up(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::bind_keys(cx);
+    });
+    let (backend, events) = Fake::new();
+    let (handle, _workbench) = {
+        let backend = backend.clone();
+        crate::shared::open_test_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend, window, cx))
+        })
+        .expect("open test window")
+    };
+    cx.run_until_parked();
+
+    // Online arrives immediately after account channel join, before workspaces
+    // finish catching up.
+    events
+        .unbounded_send(BackendEvent::Status(Status::Online))
+        .unwrap();
+    cx.run_until_parked();
+    let (hint, status) = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            (
+                window.find("empty-hint").label().map(str::to_owned),
+                window.find("sync-status").label().map(str::to_owned),
+            )
+        })
+        .unwrap();
+    assert_eq!(
+        hint.as_deref(),
+        Some(crate::i18n::tr("workbench.syncing_workspaces_hint").as_ref())
+    );
+    assert_eq!(
+        status.as_deref(),
+        Some(crate::i18n::tr("status.syncing").as_ref())
+    );
+
+    // Once initial catch-up finishes with zero workspaces, show the true empty
+    // state and "Synced".
+    events.unbounded_send(BackendEvent::CaughtUp).unwrap();
+    cx.run_until_parked();
+    let (hint, status) = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            (
+                window.find("empty-hint").label().map(str::to_owned),
+                window.find("sync-status").label().map(str::to_owned),
+            )
+        })
+        .unwrap();
+    assert_eq!(
+        hint.as_deref(),
+        Some(crate::i18n::tr("workbench.no_workspaces_hint").as_ref())
+    );
+    assert_eq!(
+        status.as_deref(),
+        Some(crate::i18n::tr("status.synced").as_ref())
     );
 }
 

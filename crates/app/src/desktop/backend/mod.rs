@@ -956,9 +956,8 @@ pub(crate) mod shared_backend {
                     })
                     .collect(),
             ),
-            SessionEvent::Enrollment(_)
-            | SessionEvent::DevicesOnline(_)
-            | SessionEvent::CaughtUp => return None,
+            SessionEvent::CaughtUp => BackendEvent::CaughtUp,
+            SessionEvent::Enrollment(_) | SessionEvent::DevicesOnline(_) => return None,
         })
     }
 }

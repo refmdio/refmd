@@ -1431,13 +1431,32 @@ impl<B: Hooks> Workbench<B> {
     /// The status bar in the window's bottom corner: the active document's
     /// words and characters, and the connection's state.
     pub(crate) fn render_status(&self, safe_bottom: Pixels, cx: &mut Context<Self>) -> AnyElement {
-        let (icon, text) = match &self.status {
-            Status::Connecting => (IconName::LoaderCircle, tr("status.connecting").to_string()),
-            Status::Online => (IconName::CircleCheck, tr("status.synced").to_string()),
-            Status::Offline(_) => (IconName::TriangleAlert, tr("status.offline").to_string()),
-            Status::SignedOut | Status::Revoked => {
-                (IconName::CircleAlert, tr("status.signed_out").to_string())
-            }
+        let (spinner, icon, text) = match &self.status {
+            Status::Connecting => (
+                true,
+                IconName::LoaderCircle,
+                tr("status.connecting").to_string(),
+            ),
+            Status::Online if self.is_syncing() => (
+                true,
+                IconName::LoaderCircle,
+                tr("status.syncing").to_string(),
+            ),
+            Status::Online => (
+                false,
+                IconName::CircleCheck,
+                tr("status.synced").to_string(),
+            ),
+            Status::Offline(_) => (
+                false,
+                IconName::TriangleAlert,
+                tr("status.offline").to_string(),
+            ),
+            Status::SignedOut | Status::Revoked => (
+                false,
+                IconName::CircleAlert,
+                tr("status.signed_out").to_string(),
+            ),
         };
         let nvim_item = self.editor.as_ref().and_then(|editor| {
             let editor = editor.read(cx);
@@ -1515,7 +1534,14 @@ impl<B: Hooks> Workbench<B> {
             .when(self.editor.is_some(), |this| {
                 this.children(self.shell.counts_view.clone())
             })
-            .child(Icon::new(icon).xsmall())
+            .child(if spinner {
+                gpui_kit::component::spinner::Spinner::new()
+                    .xsmall()
+                    .color(cx.theme().muted_foreground)
+                    .into_any_element()
+            } else {
+                Icon::new(icon).xsmall().into_any_element()
+            })
             // The status is drawn by its live region, which announces its
             // changes (WCAG 4.1.3) and is its one node, so that a reader
             // moving through the window meets it once. The element around

@@ -62,7 +62,11 @@ impl<B: Hooks> Render for Workbench<B> {
         if self.lists_loaded {
             self.notice_documents_changed(cx);
         }
-        if self.startup_daily_note_pending && self.documents_loaded && self.features_loaded {
+        if self.startup_daily_note_pending
+            && !self.is_syncing()
+            && self.documents_loaded
+            && self.features_loaded
+        {
             self.startup_daily_note_pending = false;
             if self.features.daily_notes
                 && self.features.daily_notes_config.open_on_startup

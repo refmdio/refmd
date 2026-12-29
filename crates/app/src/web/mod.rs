@@ -247,6 +247,9 @@ pub struct WebShell {
     /// Important worker messages (warnings, rejections, invitations) received
     /// before the workbench finished mounting.
     pending_workbench_messages: Vec<WorkerMessage>,
+    /// Whether the worker has already reported `WorkerMessage::CaughtUp` for
+    /// the active session before `Screen::Workbench` mounted.
+    caught_up: bool,
     _name_subscription: Subscription,
     _handle_subscription: Subscription,
     _tasks: Vec<Task<()>>,
@@ -337,6 +340,7 @@ impl WebShell {
             devices_online: None,
             pending_enrollment_prompts: None,
             pending_workbench_messages: Vec::new(),
+            caught_up: false,
             _name_subscription: name_subscription,
             _handle_subscription: handle_subscription,
             _tasks: Vec::new(),
@@ -743,6 +747,7 @@ impl WebShell {
     /// active account identifier so callers can wipe per-account storage.
     fn teardown_session(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<String> {
         let account = self.active_account.take();
+        self.caught_up = false;
         self.pending_share_url = None;
         self._subscriptions.clear();
         self._plugin_tasks = None;
@@ -1150,6 +1155,9 @@ impl WebShell {
         for msg in self.pending_workbench_messages.drain(..) {
             backend.report(msg);
         }
+        if self.caught_up {
+            backend.report(WorkerMessage::CaughtUp);
+        }
         cx.notify();
         self.keep_storage(cx);
     }
@@ -1202,6 +1210,9 @@ impl WebShell {
         }
         for msg in self.pending_workbench_messages.drain(..) {
             backend.report(msg);
+        }
+        if self.caught_up {
+            backend.report(WorkerMessage::CaughtUp);
         }
         cx.notify();
         self.keep_storage(cx);
@@ -1382,7 +1393,18 @@ impl WebShell {
             }
         }
         match &message {
+            WorkerMessage::Status {
+                status: Status::Connecting,
+            } => {
+                self.caught_up = false;
+            }
+            WorkerMessage::CaughtUp => {
+                self.caught_up = true;
+            }
             WorkerMessage::Enrollment { progress } => {
+                if matches!(progress, Enrolling::Enrolled) {
+                    self.caught_up = false;
+                }
                 self.last_enrollment = Some(progress.clone());
             }
             WorkerMessage::DevicesOnline { full } => {
