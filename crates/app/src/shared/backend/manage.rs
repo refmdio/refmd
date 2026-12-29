@@ -33,6 +33,8 @@ pub struct MemberItem {
     /// Whether the user marked the member as verified on this device, for its
     /// current identity key.
     pub verified: bool,
+    /// Verified home server of this member (when known from federation/v2 state).
+    pub home_server: Option<String>,
 }
 
 /// A role of a workspace.

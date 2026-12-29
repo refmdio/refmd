@@ -59,6 +59,7 @@ impl<T: Transport> Manage for WebBackend<T> {
                             added_by: member.added_by,
                             safety_number: member.safety_number,
                             verified: member.verified,
+                            home_server: member.home_server,
                         })
                     })
                     .collect(),

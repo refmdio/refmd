@@ -170,6 +170,7 @@ impl Worker {
                         added_by: None,
                         safety_number: None,
                         verified: false,
+                        home_server: None,
                     },
                     refmd_model::Member {
                         account: encode_id(&[5; 16]),
@@ -186,6 +187,7 @@ impl Worker {
                             Call::SetIdentityVerified { verified, .. } => Some(*verified),
                             _ => None,
                         }) == Some(true),
+                        home_server: None,
                     },
                 ],
                 roles: vec![

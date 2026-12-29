@@ -203,6 +203,8 @@ pub struct MemberSummary {
     pub owner: bool,
     /// Whether this is the account of this device.
     pub you: bool,
+    /// Verified home server of this member (when known from federation/v2 state).
+    pub home_server: Option<String>,
 }
 
 /// What happened to a queued change whose place in the log was taken.

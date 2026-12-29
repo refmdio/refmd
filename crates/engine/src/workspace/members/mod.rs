@@ -47,6 +47,7 @@ impl Engine {
                     },
                     owner,
                     you: Some(*account) == own,
+                    home_server: member.home_server.clone(),
                 }
             })
             .collect();

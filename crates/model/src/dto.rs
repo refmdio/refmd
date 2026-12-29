@@ -136,6 +136,9 @@ pub struct Member {
     /// Whether the user marked the member as verified on this device, for its
     /// current identity key.
     pub verified: bool,
+    /// Verified home server of this member (when known from federation/v2 state).
+    #[serde(default)]
+    pub home_server: Option<String>,
 }
 
 /// A role of a workspace.
@@ -670,4 +673,37 @@ pub enum Status {
     SignedOut,
     /// This device was revoked from another device and must wipe local data.
     Revoked,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn member_serde_defaults_missing_home_server_and_round_trips() {
+        let legacy_json = r#"{
+            "account": "acc-1",
+            "name": "Ada",
+            "email": "ada@example.com",
+            "role": "role-editor",
+            "role_name": "Editor",
+            "owner": false,
+            "you": false,
+            "added_by": "Alice",
+            "safety_number": null,
+            "verified": true
+        }"#;
+        let legacy: Member = serde_json::from_str(legacy_json).expect("legacy member JSON");
+        assert_eq!(legacy.home_server, None);
+        assert_eq!(legacy.email.as_deref(), Some("ada@example.com"));
+
+        let federated = Member {
+            home_server: Some("notes.example.org".into()),
+            ..legacy
+        };
+        let encoded = serde_json::to_string(&federated).expect("serialize member");
+        let decoded: Member = serde_json::from_str(&encoded).expect("deserialize member");
+        assert_eq!(decoded.home_server.as_deref(), Some("notes.example.org"));
+        assert_eq!(decoded, federated);
+    }
 }

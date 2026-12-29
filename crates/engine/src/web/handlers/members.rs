@@ -28,6 +28,7 @@ pub(super) async fn handle(call: Call, tab_changes: &mut TabChanges) -> Result<R
                             .then(|| engine.safety_number(member.account))
                             .flatten(),
                         verified: engine.identity_verified(member.account),
+                        home_server: member.home_server,
                     })
                     .collect();
                 let roles = engine

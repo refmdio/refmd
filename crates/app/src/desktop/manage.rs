@@ -231,6 +231,7 @@ impl Manage for Backend {
                     .then(|| engine.safety_number(member.account))
                     .flatten(),
                 verified: engine.identity_verified(member.account),
+                home_server: member.home_server,
             })
             .collect();
         let roles = engine

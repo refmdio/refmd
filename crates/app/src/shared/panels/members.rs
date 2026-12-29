@@ -10,8 +10,10 @@ use crate::shared::theme_parts::{
 use std::collections::VecDeque;
 use std::rc::Rc;
 
+use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::Icon;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
-use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
+use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::{
@@ -76,6 +78,96 @@ fn is_address(address: &str) -> bool {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+enum RoleFilter {
+    #[default]
+    All,
+    Role(ItemId),
+    Unverified,
+}
+
+fn remove_address(current: &str, addr: &str) -> String {
+    parse_addresses(current)
+        .into_iter()
+        .filter(|a| a != addr)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn member_row_title(member: &MemberItem) -> String {
+    if member.you {
+        match &member.name {
+            Some(name) => format!("{name} ({})", tr("common.you")),
+            None => tr("common.you").to_string(),
+        }
+    } else if let Some(name) = &member.name {
+        name.clone()
+    } else if let Some(email) = &member.email {
+        email.clone()
+    } else {
+        tr_with(
+            "common.account_named",
+            &[("short", &crate::shared::text::short_id(&member.account.0))],
+        )
+        .to_string()
+    }
+}
+
+fn prune_role_filter(filter: &mut RoleFilter, members: &[MemberItem]) {
+    match filter {
+        RoleFilter::All => {}
+        RoleFilter::Unverified => {
+            if !members.iter().any(|m| !m.you && !m.verified) {
+                *filter = RoleFilter::All;
+            }
+        }
+        RoleFilter::Role(role_id) => {
+            if !members.iter().any(|m| m.role == *role_id) {
+                *filter = RoleFilter::All;
+            }
+        }
+    }
+}
+
+fn filter_members(
+    members: &[MemberItem],
+    role_filter: &RoleFilter,
+    raw_query: &str,
+) -> Vec<(usize, MemberItem)> {
+    let query = raw_query.trim().to_lowercase();
+    members
+        .iter()
+        .enumerate()
+        .filter(|(_, member)| match role_filter {
+            RoleFilter::All => true,
+            RoleFilter::Role(role_id) => member.role == *role_id,
+            RoleFilter::Unverified => !member.you && !member.verified,
+        })
+        .filter(|(_, member)| {
+            if query.is_empty() {
+                return true;
+            }
+            member_row_title(member).to_lowercase().contains(&query)
+                || member
+                    .name
+                    .as_deref()
+                    .is_some_and(|n| n.to_lowercase().contains(&query))
+                || member
+                    .email
+                    .as_deref()
+                    .is_some_and(|e| e.to_lowercase().contains(&query))
+                || member
+                    .home_server
+                    .as_deref()
+                    .is_some_and(|s| s.to_lowercase().contains(&query))
+                || role_label(&member.role_name)
+                    .to_lowercase()
+                    .contains(&query)
+        })
+        .map(|(index, member)| (index, member.clone()))
+        .collect()
+}
+
 pub struct MembersPanel<B: Manage> {
     backend: Rc<B>,
     workspace: ItemId,
@@ -86,6 +178,11 @@ pub struct MembersPanel<B: Manage> {
     can_delete_workspace: bool,
     is_last_owner: bool,
     selected: Option<ItemId>,
+    /// Live search input filtering members by name, email, `@handle:server`,
+    /// home server, or role.
+    search: Entity<InputState>,
+    role_filter: RoleFilter,
+    member_scroll: UniformListScrollHandle,
     /// The addresses to invite, one or many.
     email: Entity<TextareaState>,
     invite_role: usize,
@@ -111,19 +208,32 @@ impl<B: Manage> MembersPanel<B> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let search =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr("members.search_placeholder")));
         let email = cx.new(|cx| {
-            // A fixed height, so that the controls below stay in place while
-            // addresses are entered; longer lists scroll.
+            // Starts compact (1 row) and grows up to 3 rows for multi-line
+            // paste so the member list keeps maximum vertical space.
             TextareaState::new(window, cx)
-                .auto_grow(3, 3)
+                .auto_grow(1, 3)
                 .submit_on_enter(true)
                 .placeholder("name@example.com, @user:server")
         });
-        let subscription = cx.subscribe_in(&email, window, |this, _, event, window, cx| {
-            if let InputEvent::PressEnter { shift: false, .. } = event {
-                this.invite(window, cx);
+        let search_sub = cx.subscribe(&search, |this, _, event, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.member_scroll.scroll_to_item(0, ScrollStrategy::Top);
+                cx.notify();
             }
         });
+        let subscription =
+            cx.subscribe_in(&email, window, |this, _, event, window, cx| match event {
+                InputEvent::PressEnter { shift: false, .. } => {
+                    this.invite(window, cx);
+                }
+                InputEvent::Change => {
+                    cx.notify();
+                }
+                _ => {}
+            });
         let mut panel = Self {
             backend,
             workspace,
@@ -133,6 +243,9 @@ impl<B: Manage> MembersPanel<B> {
             can_delete_workspace: false,
             is_last_owner: false,
             selected: None,
+            search,
+            role_filter: RoleFilter::All,
+            member_scroll: UniformListScrollHandle::new(),
             email,
             invite_role: 0,
             message: None,
@@ -140,10 +253,27 @@ impl<B: Manage> MembersPanel<B> {
             retry: Vec::new(),
             pending: Vec::new(),
             busy: false,
-            _subscriptions: vec![subscription],
+            _subscriptions: vec![search_sub, subscription],
         };
         panel.refresh(cx);
         panel
+    }
+
+    fn remove_invite_chip(&mut self, addr: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self.email.read(cx).value().to_string();
+        let next = remove_address(&current, addr);
+        self.email.update(cx, |input, cx| {
+            input.set_value(next, window, cx);
+        });
+        cx.notify();
+    }
+
+    fn filtered_members(&self, cx: &App) -> Vec<(usize, MemberItem)> {
+        filter_members(
+            &self.members,
+            &self.role_filter,
+            &self.search.read(cx).value(),
+        )
     }
 
     pub fn workspace(&self) -> ItemId {
@@ -199,6 +329,7 @@ impl<B: Manage> MembersPanel<B> {
             }
             this.roles = roles;
             this.members = members.members;
+            prune_role_filter(&mut this.role_filter, &this.members);
             this.can_manage = members.can_manage;
             this.can_delete_workspace = members.can_delete_workspace;
             this.is_last_owner = members.is_last_owner;
@@ -381,11 +512,22 @@ impl<B: Manage> MembersPanel<B> {
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .child(Label::new(invitation.email.clone()).text_sm())
                     .child(
-                        Label::new(detail)
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .truncate()
+                            .text_sm()
+                            .child(invitation.email.clone()),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .truncate()
                             .text_xs()
-                            .text_color(cx.theme().muted_foreground),
+                            .text_color(cx.theme().muted_foreground)
+                            .child(detail),
                     ),
             )
             .when(self.can_manage, |this| {
@@ -442,6 +584,7 @@ impl<B: Manage> MembersPanel<B> {
         {
             member.verified = verified;
         }
+        prune_role_filter(&mut self.role_filter, &self.members);
         cx.notify();
         let reply = self.backend.set_identity_verified(account, verified);
         settle(self, cx, reply, |this, result, cx| {
@@ -708,16 +851,97 @@ impl<B: Manage> MembersPanel<B> {
         v_flex()
             .gap_2()
             .p_3()
+            .w_full()
+            .min_w_0()
             .rounded(cx.theme().radius)
             .border_1()
             .border_color(cx.theme().border)
-            .child(Label::new(self.display_name(member)).font_weight(FontWeight::SEMIBOLD))
+            .bg(cx.theme().background)
+            .child(
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap_1()
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .min_w_0()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(member_row_title(member)),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .px_2()
+                                    .py(px(1.))
+                                    .rounded(px(999.))
+                                    .bg(cx.theme().secondary)
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(cx.theme().secondary_foreground)
+                                    .child(role_label(&member.role_name)),
+                            ),
+                    )
+                    .when_some(member.email.clone(), |this, email| {
+                        this.child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .truncate()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(email),
+                        )
+                    })
+                    .when_some(member.home_server.clone(), |this, server| {
+                        this.child(
+                            h_flex()
+                                .w_full()
+                                .min_w_0()
+                                .gap_1()
+                                .items_center()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(Icon::new(Lucide::Link2).size(px(12.)).flex_none())
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .child(format!("{}: {server}", tr("members.server"))),
+                                ),
+                        )
+                    })
+                    .when_some(member.added_by.clone(), |this, by| {
+                        this.child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .truncate()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(tr_with("members.added_by", &[("name", &by)])),
+                        )
+                    }),
+            )
             .when(!member.you, |this| {
                 let target = member.clone();
                 this.child(
                     h_flex()
+                        .w_full()
                         .gap_2()
                         .items_center()
+                        .justify_between()
+                        .flex_wrap()
                         .child(
                             Label::new(if member.verified {
                                 tr("members.verified")
@@ -751,13 +975,6 @@ impl<B: Manage> MembersPanel<B> {
                             }))
                     }),
                 ))
-            })
-            .when(!editable, |this| {
-                this.child(
-                    Label::new(role_label(&member.role_name))
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground),
-                )
             })
             .when(can_owner_actions, |this| {
                 this.child(
@@ -833,49 +1050,293 @@ pub fn role_label(name: &str) -> SharedString {
 }
 
 impl<B: Manage> Render for MembersPanel<B> {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let muted = cx.theme().muted_foreground;
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let muted = theme.muted_foreground;
+        let wide = window.viewport_size().width >= px(860.);
         let selected = self
             .selected
             .and_then(|selected| self.members.iter().find(|m| m.account == selected).cloned());
-        let rows: Vec<AnyElement> = self
+        let filtered = self.filtered_members(cx);
+        let filtered_rc = Rc::new(filtered);
+        let filtered_count = filtered_rc.len();
+        let total_members = self.members.len();
+        let unverified_count = self
             .members
             .iter()
-            .enumerate()
-            .map(|(index, member)| {
-                let account = member.account;
-                let name = self.display_name(member);
-                let role = if member.verified {
-                    tr_with(
-                        "members.role_verified",
-                        &[("role", &role_label(&member.role_name))],
-                    )
-                } else {
-                    role_label(&member.role_name)
-                };
-                // The address under a published name, and who attested it.
-                let mut parts: Vec<String> = Vec::new();
-                if member.name.is_some()
-                    && let Some(email) = &member.email
-                {
-                    parts.push(email.clone());
-                }
-                if let Some(by) = &member.added_by {
-                    parts.push(tr_with("members.added_by", &[("name", by)]).to_string());
-                }
-                parts.push(role.to_string());
-                let detail: SharedString = parts.join(" · ").into();
-                crate::shared::workbench::list_row(("member", index), None, name, Some(detail), cx)
-                    .selected(self.selected == Some(account))
-                    .toggled(self.selected == Some(account))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.selected = Some(account);
-                        cx.notify();
-                    }))
-                    .into_any_element()
-            })
+            .filter(|m| !m.you && !m.verified)
+            .count();
+        let selected_account = self.selected;
+        let view_weak = cx.entity().downgrade();
+
+        // Build live parsed chips for the invite input.
+        let invite_text = self.email.read(cx).value().to_string();
+        let parsed_chips = parse_addresses(&invite_text);
+        let member_emails: std::collections::HashSet<String> = self
+            .members
+            .iter()
+            .filter_map(|m| m.email.as_deref().map(str::to_lowercase))
             .collect();
+
         let roles = self.roles.clone();
+        let mut filter_roles: Vec<(ItemId, SharedString)> = Vec::new();
+        for m in &self.members {
+            if !filter_roles.iter().any(|(id, _)| *id == m.role) {
+                filter_roles.push((m.role, role_label(&m.role_name)));
+            }
+        }
+
+        let list_height = px(((filtered_count.clamp(1, 7)) as f32) * 56.);
+        let filtered_for_list = filtered_rc.clone();
+        let member_list = uniform_list(
+            "members-virtual-list",
+            filtered_count,
+            move |range, _window, cx| {
+                let theme = cx.theme();
+                range
+                    .filter_map(|row_idx| {
+                        let (orig_index, member) = filtered_for_list.get(row_idx)?;
+                        let account = member.account;
+                        let is_selected = selected_account == Some(account);
+                        let display = member_row_title(member);
+                        let mut meta_parts: Vec<String> = Vec::new();
+                        if let Some(email) = &member.email
+                            && email != &display
+                        {
+                            meta_parts.push(email.clone());
+                        }
+                        if let Some(server) = &member.home_server
+                            && !member.email.as_deref().is_some_and(|e| {
+                                e.to_ascii_lowercase()
+                                    .ends_with(&format!(":{}", server.to_ascii_lowercase()))
+                            })
+                        {
+                            meta_parts.push(server.clone());
+                        }
+                        if let Some(by) = &member.added_by {
+                            meta_parts
+                                .push(tr_with("members.added_by", &[("name", by)]).to_string());
+                        }
+                        let meta_line = meta_parts.join(" · ");
+                        let role_text = role_label(&member.role_name);
+                        let role_aria = if member.verified {
+                            tr_with("members.role_verified", &[("role", &role_text)])
+                        } else {
+                            role_text.clone()
+                        };
+                        let mut aria_parts = meta_parts;
+                        aria_parts.push(role_aria.to_string());
+                        let aria_label = format!("{display}, {}", aria_parts.join(" · "));
+                        let view = view_weak.clone();
+                        Some(
+                            Button::new(("member", *orig_index))
+                                .ghost()
+                                .w_full()
+                                .h(px(56.))
+                                .px_3()
+                                .py_2()
+                                .selected(is_selected)
+                                .toggled(is_selected)
+                                .accessibility_label(SharedString::from(aria_label))
+                                .on_click(move |_, _, cx| {
+                                    let _ = view.update(cx, |this, cx| {
+                                        this.selected = Some(account);
+                                        cx.notify();
+                                    });
+                                })
+                                .child(
+                                    h_flex()
+                                        .w_full()
+                                        .min_w_0()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_2()
+                                        .child(
+                                            v_flex()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .gap(px(2.))
+                                                .child(
+                                                    h_flex()
+                                                        .min_w_0()
+                                                        .items_center()
+                                                        .gap_1p5()
+                                                        .child(
+                                                            div()
+                                                                .min_w_0()
+                                                                .truncate()
+                                                                .text_sm()
+                                                                .font_weight(FontWeight::MEDIUM)
+                                                                .text_color(theme.foreground)
+                                                                .child(display),
+                                                        )
+                                                        .when(member.verified, |row| {
+                                                            row.child(
+                                                                Icon::new(Lucide::Shield)
+                                                                    .size(px(12.))
+                                                                    .flex_none()
+                                                                    .text_color(theme.success),
+                                                            )
+                                                        }),
+                                                )
+                                                .when(!meta_line.is_empty(), |col| {
+                                                    col.child(
+                                                        div()
+                                                            .min_w_0()
+                                                            .truncate()
+                                                            .text_xs()
+                                                            .text_color(theme.muted_foreground)
+                                                            .child(meta_line),
+                                                    )
+                                                }),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_none()
+                                                .px_2()
+                                                .py(px(2.))
+                                                .rounded(px(999.))
+                                                .bg(theme.secondary)
+                                                .text_xs()
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(theme.secondary_foreground)
+                                                .child(role_text),
+                                        ),
+                                )
+                                .into_any_element(),
+                        )
+                    })
+                    .collect()
+            },
+        )
+        .track_scroll(&self.member_scroll)
+        .w_full()
+        .h(list_height);
+
+        let detail_pane: Option<AnyElement> = selected
+            .as_ref()
+            .map(|member| self.render_selected(member, cx));
+
+        let members_body: AnyElement = {
+            let list_column = v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap_2()
+                .when(total_members > 3, |col| {
+                    col.child(
+                        div().id("members-search").test_support().w_full().child(
+                            Input::new(&self.search)
+                                .small()
+                                .prefix(Icon::new(Lucide::Search).xsmall().text_color(muted)),
+                        ),
+                    )
+                })
+                .when(
+                    filter_roles.len() > 1
+                        || unverified_count > 0
+                        || self.role_filter != RoleFilter::All,
+                    |col| {
+                        col.child(
+                            h_flex()
+                                .gap_1()
+                                .flex_wrap()
+                                .child(
+                                    Button::new("members-filter-all")
+                                        .xsmall()
+                                        .ghost()
+                                        .label(format!(
+                                            "{} ({total_members})",
+                                            tr("members.filter_all")
+                                        ))
+                                        .selected(self.role_filter == RoleFilter::All)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.role_filter = RoleFilter::All;
+                                            this.member_scroll
+                                                .scroll_to_item(0, ScrollStrategy::Top);
+                                            cx.notify();
+                                        })),
+                                )
+                                .children(filter_roles.iter().enumerate().map(
+                                    |(i, (role_id, label))| {
+                                        let role_id = *role_id;
+                                        Button::new(("members-filter-role", i))
+                                            .xsmall()
+                                            .ghost()
+                                            .label(label.clone())
+                                            .selected(self.role_filter == RoleFilter::Role(role_id))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.role_filter = RoleFilter::Role(role_id);
+                                                this.member_scroll
+                                                    .scroll_to_item(0, ScrollStrategy::Top);
+                                                cx.notify();
+                                            }))
+                                    },
+                                ))
+                                .when(unverified_count > 0, |row| {
+                                    row.child(
+                                        Button::new("members-filter-unverified")
+                                            .xsmall()
+                                            .ghost()
+                                            .label(format!(
+                                                "{} ({unverified_count})",
+                                                tr("members.filter_unverified")
+                                            ))
+                                            .selected(self.role_filter == RoleFilter::Unverified)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.role_filter = RoleFilter::Unverified;
+                                                this.member_scroll
+                                                    .scroll_to_item(0, ScrollStrategy::Top);
+                                                cx.notify();
+                                            })),
+                                    )
+                                }),
+                        )
+                    },
+                )
+                .child(if filtered_count == 0 {
+                    div()
+                        .w_full()
+                        .py_6()
+                        .flex()
+                        .justify_center()
+                        .child(
+                            Label::new(tr("members.no_matching_members"))
+                                .text_sm()
+                                .text_color(muted),
+                        )
+                        .into_any_element()
+                } else {
+                    div()
+                        .w_full()
+                        .rounded(theme.radius)
+                        .border_1()
+                        .border_color(theme.border)
+                        .bg(theme.background)
+                        .overflow_hidden()
+                        .child(member_list)
+                        .into_any_element()
+                });
+
+            match detail_pane {
+                Some(detail) if wide => h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap_3()
+                    .items_start()
+                    .child(list_column)
+                    .child(div().w(px(260.)).flex_none().child(detail))
+                    .into_any_element(),
+                Some(detail) => v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap_3()
+                    .child(list_column)
+                    .child(detail)
+                    .into_any_element(),
+                None => list_column.into_any_element(),
+            }
+        };
+
         v_flex()
             .id("members-panel")
             // Holds codes, safety numbers, or permission prompts: a protected
@@ -885,9 +1346,8 @@ impl<B: Manage> Render for MembersPanel<B> {
             .children(super::offline_notice(self.backend.connected(), cx))
             .w_full()
             .min_w_0()
-            .gap_6()
+            .gap_4()
             .when(self.can_manage, |this| {
-                let theme = cx.theme();
                 this.child(
                     v_flex()
                         .flex_none()
@@ -902,48 +1362,153 @@ impl<B: Manage> Render for MembersPanel<B> {
                             "heading-members-invite-by-email",
                             tr("members.invite_by_email"),
                         ))
-                        .child(div().id("invite-email").w_full().test_support().child(
-                            Textarea::new(&self.email).aria_label(tr("members.email_addresses")),
-                        ))
                         .child(
-                            Label::new(tr("members.invite_hint"))
-                                .text_xs()
-                                .text_color(muted),
+                            h_flex()
+                                .w_full()
+                                .min_w_0()
+                                .gap_2()
+                                .items_start()
+                                .child(
+                                    div()
+                                        .id("invite-email")
+                                        .flex_1()
+                                        .min_w_0()
+                                        .test_support()
+                                        .child(
+                                            Textarea::new(&self.email)
+                                                .aria_label(tr("members.email_addresses")),
+                                        ),
+                                )
+                                .child(
+                                    Button::new("invite-member")
+                                        .primary()
+                                        .icon(Lucide::Plus)
+                                        .label(tr("members.invite"))
+                                        .loading(self.busy)
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.invite(window, cx)
+                                        })),
+                                ),
                         )
+                        .when(!parsed_chips.is_empty(), |card| {
+                            card.child(h_flex().gap_1p5().flex_wrap().children(
+                                parsed_chips.iter().enumerate().map(|(idx, addr)| {
+                                    let valid = is_address(addr);
+                                    let is_fed = refmd_model::is_federated_handle(addr);
+                                    let already = member_emails.contains(addr);
+                                    let (bg, fg, icon, tag) = if !valid {
+                                        (
+                                            theme.danger.opacity(0.14),
+                                            theme.danger,
+                                            Lucide::TriangleAlert,
+                                            Some(tr("members.chip_invalid")),
+                                        )
+                                    } else if already {
+                                        (
+                                            theme.warning.opacity(0.18),
+                                            theme.warning_foreground,
+                                            Lucide::Info,
+                                            Some(tr("members.chip_member")),
+                                        )
+                                    } else if is_fed {
+                                        (
+                                            theme.primary.opacity(0.14),
+                                            theme.link,
+                                            Lucide::Link2,
+                                            None,
+                                        )
+                                    } else {
+                                        (
+                                            theme.secondary,
+                                            theme.secondary_foreground,
+                                            Lucide::User,
+                                            None,
+                                        )
+                                    };
+                                    let addr_remove = addr.clone();
+                                    h_flex()
+                                        .id(("invite-chip", idx))
+                                        .test_support()
+                                        .items_center()
+                                        .gap_1()
+                                        .pl_2()
+                                        .pr_1()
+                                        .py(px(2.))
+                                        .rounded(px(999.))
+                                        .bg(bg)
+                                        .text_xs()
+                                        .text_color(fg)
+                                        .child(Icon::new(icon).size(px(11.)))
+                                        .child(addr.clone())
+                                        .when_some(tag, |chip, badge| {
+                                            chip.child(
+                                                div()
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .child(format!("· {badge}")),
+                                            )
+                                        })
+                                        .child(
+                                            Button::new(("invite-chip-remove", idx))
+                                                .ghost()
+                                                .xsmall()
+                                                .icon(Lucide::X)
+                                                .disabled(self.busy)
+                                                .accessibility_label(tr_with(
+                                                    "members.chip_remove",
+                                                    &[("address", addr)],
+                                                ))
+                                                .on_click(cx.listener(
+                                                    move |this, _, window, cx| {
+                                                        this.remove_invite_chip(
+                                                            &addr_remove,
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    },
+                                                )),
+                                        )
+                                }),
+                            ))
+                        })
                         .child(
                             h_flex()
                                 .gap_3()
                                 .items_center()
+                                .justify_between()
                                 .flex_wrap()
                                 .child(
-                                    Label::new(tr("members.role"))
-                                        .text_xs()
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(muted),
+                                    h_flex()
+                                        .gap_2()
+                                        .items_center()
+                                        .flex_wrap()
+                                        .child(
+                                            Label::new(tr("members.role"))
+                                                .text_xs()
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(muted),
+                                        )
+                                        .child(
+                                            RadioGroup::horizontal("invite-role")
+                                                .selected_index(Some(self.invite_role))
+                                                .children(roles.iter().enumerate().map(
+                                                    |(index, role)| {
+                                                        Radio::new(("invite-role-option", index))
+                                                            .label(role_label(&role.name))
+                                                    },
+                                                ))
+                                                .on_change(cx.listener(
+                                                    |this, index: &usize, _, cx| {
+                                                        this.invite_role = *index;
+                                                        cx.notify();
+                                                    },
+                                                )),
+                                        ),
                                 )
                                 .child(
-                                    RadioGroup::horizontal("invite-role")
-                                        .selected_index(Some(self.invite_role))
-                                        .children(roles.iter().enumerate().map(|(index, role)| {
-                                            Radio::new(("invite-role-option", index))
-                                                .label(role_label(&role.name))
-                                        }))
-                                        .on_change(cx.listener(|this, index: &usize, _, cx| {
-                                            this.invite_role = *index;
-                                            cx.notify();
-                                        })),
+                                    Label::new(tr("members.invite_hint"))
+                                        .text_xs()
+                                        .text_color(muted),
                                 ),
-                        )
-                        .child(
-                            h_flex().pt_1().justify_end().child(
-                                Button::new("invite-member")
-                                    .primary()
-                                    .label(tr("members.invite"))
-                                    .loading(self.busy)
-                                    .on_click(
-                                        cx.listener(|this, _, window, cx| this.invite(window, cx)),
-                                    ),
-                            ),
                         ),
                 )
             })
@@ -956,10 +1521,20 @@ impl<B: Manage> Render for MembersPanel<B> {
                         .gap_1()
                         .children(self.results.iter().enumerate().map(
                             |(index, (message, failed))| {
-                                div()
+                                h_flex()
                                     .id(("invite-result", index))
+                                    .items_center()
+                                    .gap_1p5()
                                     .text_sm()
-                                    .text_color(if *failed { cx.theme().danger } else { muted })
+                                    .text_color(if *failed { theme.danger } else { muted })
+                                    .child(
+                                        Icon::new(if *failed {
+                                            Lucide::CircleX
+                                        } else {
+                                            Lucide::Check
+                                        })
+                                        .size(px(13.)),
+                                    )
                                     .child(message.clone())
                             },
                         )),
@@ -972,24 +1547,25 @@ impl<B: Manage> Render for MembersPanel<B> {
                         .role(Role::Status)
                         .aria_label(message.clone())
                         .test_support()
-                        .text_color(if error { cx.theme().danger } else { muted })
+                        .text_color(if error { theme.danger } else { muted })
                         .child(message),
                 )
             })
             .child(
                 v_flex()
                     .w_full()
+                    .min_w_0()
                     .p_4()
-                    .gap_2()
+                    .gap_3()
                     .rounded_lg()
                     .border_1()
-                    .border_color(cx.theme().border)
-                    .bg(cx.theme().secondary.opacity(0.15))
+                    .border_color(theme.border)
+                    .bg(theme.secondary.opacity(0.15))
                     .child(crate::shared::workbench::section_heading(
                         "heading-members-members",
-                        tr("members.members"),
+                        SharedString::from(format!("{} ({total_members})", tr("members.members"))),
                     ))
-                    .child(crate::shared::workbench::list_rows().children(rows)),
+                    .child(members_body),
             )
             .when(self.can_manage && !self.pending.is_empty(), |this| {
                 let pending: Vec<AnyElement> = self
@@ -1001,21 +1577,23 @@ impl<B: Manage> Render for MembersPanel<B> {
                 this.child(
                     v_flex()
                         .w_full()
+                        .min_w_0()
                         .p_4()
                         .gap_2()
                         .rounded_lg()
                         .border_1()
-                        .border_color(cx.theme().border)
-                        .bg(cx.theme().secondary.opacity(0.15))
+                        .border_color(theme.border)
+                        .bg(theme.secondary.opacity(0.15))
                         .child(crate::shared::workbench::section_heading(
                             "heading-members-invitations",
-                            tr("members.invitations"),
+                            SharedString::from(format!(
+                                "{} ({})",
+                                tr("members.invitations"),
+                                self.pending.len()
+                            )),
                         ))
                         .children(pending),
                 )
-            })
-            .when_some(selected, |this, member| {
-                this.child(self.render_selected(&member, cx))
             })
     }
 }
@@ -1048,5 +1626,101 @@ mod role_tests {
         assert!(!super::is_address("@alice:.."));
         assert!(!super::is_address("@admin:example.com"));
         assert!(!super::is_address("plain-text"));
+    }
+
+    #[test]
+    fn remove_address_is_token_exact_for_overlapping_addresses() {
+        assert_eq!(
+            super::remove_address(
+                "ada@example.com, ada@example.com.au, @ada:notes.example.org",
+                "ada@example.com",
+            ),
+            "ada@example.com.au, @ada:notes.example.org"
+        );
+    }
+
+    #[test]
+    fn filter_members_matches_own_name_federated_handle_and_home_server() {
+        use crate::shared::manage::MemberItem;
+        use crate::shared::model::ItemId;
+
+        let owner_role = ItemId([1; 16]);
+        let editor_role = ItemId([2; 16]);
+        let you_id = ItemId([10; 16]);
+        let fed_id = ItemId([11; 16]);
+        let members = vec![
+            MemberItem {
+                account: you_id,
+                name: Some("Alice".into()),
+                email: Some("me@local.test".into()),
+                home_server: Some("local.test".into()),
+                role: owner_role,
+                role_name: "Owner".into(),
+                owner: true,
+                you: true,
+                added_by: None,
+                safety_number: None,
+                verified: true,
+            },
+            MemberItem {
+                account: fed_id,
+                name: Some("Bob".into()),
+                email: Some("@bob:notes.example.org".into()),
+                home_server: Some("notes.example.org".into()),
+                role: editor_role,
+                role_name: "Editor".into(),
+                owner: false,
+                you: false,
+                added_by: Some("Alice".into()),
+                safety_number: None,
+                verified: false,
+            },
+        ];
+
+        let own = super::filter_members(&members, &super::RoleFilter::All, "alice");
+        assert_eq!(own.len(), 1);
+        assert_eq!(own[0].1.account, you_id);
+
+        let by_server = super::filter_members(&members, &super::RoleFilter::All, "notes.example");
+        assert_eq!(by_server.len(), 1);
+        assert_eq!(by_server[0].1.account, fed_id);
+
+        let by_handle = super::filter_members(&members, &super::RoleFilter::All, "@bob:notes");
+        assert_eq!(by_handle.len(), 1);
+        assert_eq!(by_handle[0].1.account, fed_id);
+    }
+
+    #[test]
+    fn prune_role_filter_resets_when_no_members_remain() {
+        use crate::shared::manage::MemberItem;
+        use crate::shared::model::ItemId;
+
+        let owner_role = ItemId([1; 16]);
+        let editor_role = ItemId([2; 16]);
+        let mut members = vec![MemberItem {
+            account: ItemId([20; 16]),
+            name: Some("Bob".into()),
+            email: Some("bob@example.com".into()),
+            home_server: None,
+            role: editor_role,
+            role_name: "Editor".into(),
+            owner: false,
+            you: false,
+            added_by: None,
+            safety_number: None,
+            verified: false,
+        }];
+
+        let mut filter = super::RoleFilter::Unverified;
+        super::prune_role_filter(&mut filter, &members);
+        assert_eq!(filter, super::RoleFilter::Unverified);
+
+        members[0].verified = true;
+        super::prune_role_filter(&mut filter, &members);
+        assert_eq!(filter, super::RoleFilter::All);
+
+        let mut role_filter = super::RoleFilter::Role(owner_role);
+        super::prune_role_filter(&mut role_filter, &members);
+        assert_eq!(role_filter, super::RoleFilter::All);
     }
 }
