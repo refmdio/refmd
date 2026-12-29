@@ -49,7 +49,8 @@
   {% if entry.editing %}
   <form id="edit-form" data-keys="Ctrl+Enter Meta+Enter Escape">
     <div class="edit-time-row">
-      <input id="edit-time" type="text" value="{{ edit_time }}" placeholder="HH:MM" aria-label="{{ t('col-when') }}" />
+      <refmd-icon name="clock"></refmd-icon>
+      <input id="edit-time" class="edit-time-input" type="text" value="{{ edit_time }}" placeholder="HH:MM" aria-label="{{ t('col-when') }}" />
     </div>
     <textarea id="edit-text" rows="4" data-suggest="wikilinks" aria-label="{{ entry.label }}">{{ edit_text }}</textarea>
     <div class="edit-actions">

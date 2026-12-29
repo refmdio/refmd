@@ -863,8 +863,23 @@ impl PluginView {
                 math_pending: Some(self.math_pending.clone()),
             },
         );
+        let copy_prefix = SharedString::from(format!("plugin-md-code-copy-{key}"));
         let mut text_view = TextView::new(&state)
             .markdown_extensions(markdown_extensions)
+            .code_block_actions(move |block, _, _| {
+                let code = block.code();
+                let block_key = block.span.as_ref().map_or(0, |s| s.start as u64);
+                div()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        gpui_kit::component::clipboard::Clipboard::new(ElementId::NamedInteger(
+                            copy_prefix.clone(),
+                            block_key,
+                        ))
+                        .value(code)
+                        .accessibility_label(crate::i18n::tr("common.copy")),
+                    )
+            })
             .on_link_click(move |url, _, window, cx| {
                 if let Some(index) = url.strip_prefix(MARK_LINK) {
                     let Some(target) = target.clone() else {

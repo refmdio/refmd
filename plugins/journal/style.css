@@ -201,6 +201,8 @@
 .reply-delete:hover { color: var(--danger-background) }
 .reply-form { display: flex; flex-direction: column; row-gap: 6px; margin-top: 8px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--muted-background) }
 .reply-form textarea { border-width: 0; padding: 0; background: transparent; font-size: 13px; line-height: 20px }
+.edit-time-row { display: flex; align-items: center; column-gap: 6px; margin-bottom: 6px; color: var(--muted-foreground) }
+.edit-time-input { width: 88px; font-size: 12px; padding: 3px 8px }
 .edit-actions { display: flex; justify-content: flex-end; column-gap: 6px; margin-top: 8px }
 .trash-actions { display: flex; column-gap: 10px }
 

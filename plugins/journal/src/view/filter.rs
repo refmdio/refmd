@@ -141,7 +141,8 @@ pub fn collapse_entry_text(text: &str) -> (bool, String) {
     }
     let mut out = String::new();
     let mut chars_used = 0usize;
-    let mut in_fence = false;
+    let mut in_fence: Option<(u8, usize)> = None;
+    let mut in_math_block = false;
     for (idx, line) in text.lines().enumerate() {
         if idx >= COLLAPSE_MAX_LINES {
             break;
@@ -159,8 +160,21 @@ pub fn collapse_entry_text(text: &str) -> (bool, String) {
             out.push_str(line);
             chars_used += line_chars;
             let trimmed = line.trim_start();
-            if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-                in_fence = !in_fence;
+            let leading = line.len() - trimmed.len();
+            if let Some((ch, count)) = in_fence {
+                let run = trimmed.bytes().take_while(|&b| b == ch).count();
+                if leading <= 3 && run >= count && trimmed[run..].trim().is_empty() {
+                    in_fence = None;
+                }
+            } else if leading <= 3 && (trimmed.starts_with("```") || trimmed.starts_with("~~~")) {
+                let ch = trimmed.as_bytes()[0];
+                let run = trimmed.bytes().take_while(|&b| b == ch).count();
+                if run >= 3 && (ch != b'`' || !trimmed[run..].contains('`')) {
+                    in_fence = Some((ch, run));
+                    in_math_block = false;
+                }
+            } else if leading <= 3 && trimmed.trim_end() == "$$" {
+                in_math_block = !in_math_block;
             }
         } else {
             let taken: String = line.chars().take(remaining).collect();
@@ -169,10 +183,29 @@ pub fn collapse_entry_text(text: &str) -> (bool, String) {
         }
     }
     let mut preview = out.trim_end().to_owned();
-    if in_fence {
-        preview.push_str("\n```");
+    if let Some((ch, count)) = in_fence {
+        preview.push('\n');
+        for _ in 0..count {
+            preview.push(ch as char);
+        }
+        preview.push_str("\n…");
+    } else if in_math_block {
+        preview.push_str("\n$$\n…");
+    } else {
+        let last_trimmed = preview.lines().last().map_or("", str::trim);
+        let is_block_delimiter = last_trimmed.starts_with("```")
+            || last_trimmed.starts_with("~~~")
+            || last_trimmed.starts_with("$$")
+            || last_trimmed.starts_with("---")
+            || last_trimmed.starts_with("***")
+            || last_trimmed.starts_with("___")
+            || last_trimmed.starts_with('|');
+        if is_block_delimiter {
+            preview.push_str("\n…");
+        } else {
+            preview.push('…');
+        }
     }
-    preview.push('…');
     (true, preview)
 }
 

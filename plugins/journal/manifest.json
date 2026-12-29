@@ -19,7 +19,8 @@
       "panes": [
         {
           "id": "journal-pane",
-          "title": "$pane.journal"
+          "title": "$pane.journal",
+          "icon": "notebook-pen"
         }
       ]
     },

@@ -136,6 +136,25 @@ fn long_entries_collapse_and_task_progress_is_computed() {
     assert!(preview.ends_with('…'));
     assert!(!preview.contains("Line 7"));
 
+    // Closing fence on line 6 must stay on its own line (never "```…").
+    let closed_on_6 = "#command\nCPU\n\n```bash\nvmstat 1 5\n```\nmore";
+    let (is_long, preview) = collapse_entry_text(closed_on_6);
+    assert!(is_long);
+    assert!(preview.ends_with("\n```\n…"), "got: {preview:?}");
+
+    // Truncated tilde/4-backtick fences and display math close cleanly.
+    let tilde = "a\n~~~sh\necho 1\necho 2\necho 3\necho 4\necho 5\n~~~";
+    let (_, preview) = collapse_entry_text(tilde);
+    assert!(preview.ends_with("\n~~~\n…"), "got: {preview:?}");
+
+    let quad = "a\n````md\n```rs\nfn main() {}\n```\nmore\nextra\n````";
+    let (_, preview) = collapse_entry_text(quad);
+    assert!(preview.ends_with("\n````\n…"), "got: {preview:?}");
+
+    let math = "a\n$$\nx = 1\ny = 2\nz = 3\nw = 4\nv = 5\n$$";
+    let (_, preview) = collapse_entry_text(math);
+    assert!(preview.ends_with("\n$$\n…"), "got: {preview:?}");
+
     let (v, _) = data_with_meta(JOURNAL, &State::default(), &Meta::default(), today(), "en");
     let older = v["entries"]
         .as_array()
