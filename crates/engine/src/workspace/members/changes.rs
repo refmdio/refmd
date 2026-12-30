@@ -337,7 +337,7 @@ impl Engine {
                 active_keys_material.push((kid, k));
             }
         }
-        let v2_resource_heads = if can_rotate_resources {
+        let v2_resource_heads = if can_rotate_resources || self.is_full_device()? {
             self.collect_v2_resource_heads(workspace, &view)?
         } else {
             Vec::new()

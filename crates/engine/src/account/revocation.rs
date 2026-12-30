@@ -228,17 +228,26 @@ impl Engine {
                 Ok(())
             })?;
 
-        // Every workspace's keys, which the removed device held.
+        // Every workspace's keys, which the removed device held. Rotate all
+        // healthy workspaces instead of aborting the loop on a single failure
+        // (e.g., a forked or frozen legacy workspace).
+        let mut first_error = None;
         for workspace in self.workspace_ids() {
-            if self.permissions(workspace).is_some() {
-                self.change_members(
+            if self.permissions(workspace).is_some()
+                && let Err(err) = self.change_members(
                     workspace,
                     Intent::ReplaceKeys {
                         reason: KeyReplacementReason::DeviceRevoked,
                     },
                     created,
-                )?;
+                )
+                && first_error.is_none()
+            {
+                first_error = Some(err);
             }
+        }
+        if let Some(err) = first_error {
+            return Err(err);
         }
         Ok(())
     }
