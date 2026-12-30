@@ -443,19 +443,19 @@ pub(crate) fn search_in(
     });
 
     if let Some(fts_expr) = build_fts_match_expr(&fzf_query, true) {
-        for (workspace, resource, tags, body) in query_fts_candidates(connection, &fts_expr)? {
-            if visible_docs.contains_key(&(workspace, resource)) {
-                indexed_bodies.insert((workspace, resource), (tags, body));
-            }
+        for (workspace, resource, tags, body) in
+            query_fts_candidates(connection, &fts_expr, &visible_docs)?
+        {
+            indexed_bodies.insert((workspace, resource), (tags, body));
         }
         if indexed_bodies.is_empty()
             && let Some(or_expr) = build_fts_match_expr(&fzf_query, false)
             && or_expr != fts_expr
         {
-            for (workspace, resource, tags, body) in query_fts_candidates(connection, &or_expr)? {
-                if visible_docs.contains_key(&(workspace, resource)) {
-                    indexed_bodies.insert((workspace, resource), (tags, body));
-                }
+            for (workspace, resource, tags, body) in
+                query_fts_candidates(connection, &or_expr, &visible_docs)?
+            {
+                indexed_bodies.insert((workspace, resource), (tags, body));
             }
         }
     }
@@ -466,10 +466,10 @@ pub(crate) fn search_in(
     {
         let escaped = phrase.replace('"', "\"\"");
         let expr = format!("\"{escaped}\"");
-        for (workspace, resource, tags, body) in query_fts_candidates(connection, &expr)? {
-            if visible_docs.contains_key(&(workspace, resource)) {
-                indexed_bodies.insert((workspace, resource), (tags, body));
-            }
+        for (workspace, resource, tags, body) in
+            query_fts_candidates(connection, &expr, &visible_docs)?
+        {
+            indexed_bodies.insert((workspace, resource), (tags, body));
         }
     }
 
@@ -496,10 +496,10 @@ pub(crate) fn search_in(
     }
 
     // For small vaults (or when prop:/date:/regex requires inspecting bodies),
-    // scan indexed rows in `search` if no FTS/LIKE candidates were collected.
+    // scan indexed rows in `search` in one query rather than N+1 lookups.
     if indexed_bodies.is_empty() && (has_trigram_positive || needs_body_filter) {
         let scan_limit = if needs_body_filter {
-            FTS_CANDIDATE_LIMIT as i64 * 4
+            visible_docs.len().min(10_000) as i64
         } else {
             SMALL_VAULT_FUZZY_BODY_LIMIT
         };
@@ -520,11 +520,7 @@ pub(crate) fn search_in(
     let mut scored: Vec<(i32, SearchHit)> = Vec::new();
 
     for (&(workspace, resource), doc) in &visible_docs {
-        let mut loaded_pair = indexed_bodies.get(&(workspace, resource)).cloned();
-        if loaded_pair.is_none() && needs_body_filter {
-            let (tags, body) = load_indexed_text(connection, workspace, resource)?;
-            loaded_pair = Some((tags, body));
-        }
+        let loaded_pair = indexed_bodies.get(&(workspace, resource)).cloned();
 
         if let Some((tags, body)) = loaded_pair {
             if !matches_structured_body(&doc.title, &body, &parsed) {
@@ -953,14 +949,18 @@ fn build_fts_match_expr(query: &refmd_model::fuzzy::Query, join_and: bool) -> Op
     }
 }
 
-fn query_fts_candidates(
+fn query_fts_candidates<V>(
     connection: &rusqlite::Connection,
     fts_expr: &str,
+    visible_docs: &std::collections::BTreeMap<(Id, Id), V>,
 ) -> Result<Vec<(Id, Id, String, String)>, Error> {
+    // Scan up to 16x the candidate limit so trashed or out-of-scope docs in
+    // the global FTS table never starve visible results.
+    let raw_limit = (FTS_CANDIDATE_LIMIT * 16) as i64;
     let mut statement = connection.prepare(
         "SELECT workspace, resource, tags, body FROM search WHERE search MATCH ?1 LIMIT ?2",
     )?;
-    let rows = statement.query_map(params![fts_expr, FTS_CANDIDATE_LIMIT as i64], |row| {
+    let rows = statement.query_map(params![fts_expr, raw_limit], |row| {
         Ok((
             row.get::<_, Vec<u8>>(0)?,
             row.get::<_, Vec<u8>>(1)?,
@@ -972,7 +972,13 @@ fn query_fts_candidates(
     for row in rows {
         let (workspace, resource, tags, body) = row?;
         if let (Ok(workspace), Ok(resource)) = (workspace.try_into(), resource.try_into()) {
-            out.push((Id(workspace), Id(resource), tags, body));
+            let key = (Id(workspace), Id(resource));
+            if visible_docs.contains_key(&key) {
+                out.push((key.0, key.1, tags, body));
+                if out.len() >= FTS_CANDIDATE_LIMIT {
+                    break;
+                }
+            }
         }
     }
     Ok(out)
