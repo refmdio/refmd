@@ -304,8 +304,17 @@ pub const SCOPE_PUSH_EVENTS: [&str; 9] = [
 /// until bound on the server (section 11.1).
 pub fn scope_join_payload(scope: Scope, cursor: u64, full: bool, reset: bool) -> serde_json::Value {
     match scope {
-        Scope::Account(_) if reset => json!({ "after": cursor, "full": full, "reset": true }),
-        Scope::Account(_) => json!({ "after": cursor, "full": full }),
+        Scope::Account(_) if reset => json!({
+            "after": cursor,
+            "full": full,
+            "reset": true,
+            "capabilities": CLIENT_CAPABILITIES,
+        }),
+        Scope::Account(_) => json!({
+            "after": cursor,
+            "full": full,
+            "capabilities": CLIENT_CAPABILITIES,
+        }),
         Scope::Workspace(_) => json!({
             "after": cursor,
             "capabilities": CLIENT_CAPABILITIES,
@@ -668,4 +677,31 @@ pub async fn dismiss_invitation_on<C: ChannelRpc>(
         )
         .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scope_join_payload_includes_capabilities_for_account_and_workspace() {
+        let id = Id([7; 16]);
+        let expected_caps = json!(CLIENT_CAPABILITIES);
+
+        let account = scope_join_payload(Scope::Account(id), 12, false, false);
+        assert_eq!(account["after"], 12);
+        assert_eq!(account["full"], false);
+        assert!(account.get("reset").is_none());
+        assert_eq!(account["capabilities"], expected_caps);
+
+        let reset = scope_join_payload(Scope::Account(id), 0, true, true);
+        assert_eq!(reset["after"], 0);
+        assert_eq!(reset["full"], true);
+        assert_eq!(reset["reset"], true);
+        assert_eq!(reset["capabilities"], expected_caps);
+
+        let workspace = scope_join_payload(Scope::Workspace(id), 42, false, false);
+        assert_eq!(workspace["after"], 42);
+        assert_eq!(workspace["capabilities"], expected_caps);
+    }
 }
