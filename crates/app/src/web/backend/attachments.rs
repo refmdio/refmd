@@ -60,7 +60,7 @@ impl<T: Transport> AttachmentSource for WebAttachments<T> {
             Ok(backend) => backend,
             Err(error) => return Box::pin(futures::future::ready(Err(error))),
         };
-        let answer = backend.ask(
+        backend.ask(
             Call::Attachment {
                 workspace: workspace.encode(),
                 attachment: attachment.encode(),
@@ -69,15 +69,7 @@ impl<T: Transport> AttachmentSource for WebAttachments<T> {
                 Answer::Attachment { data } => Some(data),
                 _ => None,
             },
-        );
-        Box::pin(async move {
-            match answer.await? {
-                Some(data) => refmd_model::decode_bytes(&data)
-                    .map(Some)
-                    .ok_or_else(|| crate::i18n::tr("preview.attachment_unreadable").to_string()),
-                None => Ok(None),
-            }
-        })
+        )
     }
 }
 

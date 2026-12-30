@@ -42,17 +42,13 @@ impl<T: Transport> Transfer for WebBackend<T> {
             for file in files {
                 let name = file.path.last().cloned().unwrap_or_default();
                 if crate::shared::transfer::is_plugin_import_file(&name, &plugin_exts) {
-                    if let Some(bytes) = file.bytes() {
-                        if let Err(skip) = crate::shared::transfer::check_plugin_import_size(
-                            &name,
-                            bytes.len() as u64,
-                        ) {
-                            skipped_large.push(skip);
-                        } else {
-                            other_files.push((name, bytes));
-                        }
+                    let bytes = file.into_bytes();
+                    if let Err(skip) =
+                        crate::shared::transfer::check_plugin_import_size(&name, bytes.len() as u64)
+                    {
+                        skipped_large.push(skip);
                     } else {
-                        skipped_large.push((name, "invalid file encoding".into()));
+                        other_files.push((name, bytes));
                     }
                 } else {
                     engine_files.push(file);
@@ -115,7 +111,7 @@ impl<T: Transport> Transfer for WebBackend<T> {
             let call = Call::ImportFiles {
                 workspace: workspace.encode(),
                 parent: parent.map(|parent| parent.encode()),
-                files: vec![TransferFile::new(vec![name], &bytes)],
+                files: vec![TransferFile::from_vec(vec![name], bytes)],
             };
             let answer = self.ask(call, |answer| match answer {
                 Answer::Imported {
@@ -158,14 +154,10 @@ impl<T: Transport> Transfer for WebBackend<T> {
         });
         Box::pin(async move {
             let (files, skipped, missing) = answer.await?;
-            let entries = files
-                .iter()
-                .map(|file| {
-                    file.bytes()
-                        .map(|bytes| (file.path.join("/"), bytes))
-                        .ok_or_else(|| crate::i18n::tr("web.unexpected").to_string())
-                })
-                .collect::<Result<Vec<_>, String>>()?;
+            let entries: Vec<(String, Vec<u8>)> = files
+                .into_iter()
+                .map(|file| (file.path.join("/"), file.into_bytes()))
+                .collect();
             let archive = refmd_model::zip::write_stored(&entries)
                 .map_err(|_| crate::i18n::tr("transfer.archive_too_large").to_string())?;
             let file_name = format!("{}.zip", refmd_model::sanitize_export_name(&name));
@@ -218,9 +210,9 @@ pub(crate) mod picker {
                 .unwrap_or_default();
             let buffer = browser_io::wait(call(&file, "arrayBuffer", &[])?).await?;
             let bytes = Uint8Array::new(&buffer).to_vec();
-            files.push(TransferFile::new(
+            files.push(TransferFile::from_vec(
                 path.split('/').map(str::to_owned).collect(),
-                &bytes,
+                bytes,
             ));
         }
         Ok(Some(files))

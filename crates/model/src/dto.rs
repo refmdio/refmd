@@ -1,6 +1,5 @@
 //! Data transfer types shared between the engine, worker, and UI.
 
-use base64ct::Encoding as _;
 use serde::{Deserialize, Serialize};
 
 /// What a browser holds of an attachment.
@@ -540,20 +539,27 @@ pub struct GraphNode {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TransferFile {
     pub path: Vec<String>,
-    pub data: String,
+    pub data: Vec<u8>,
 }
 
 impl TransferFile {
     pub fn new(path: Vec<String>, bytes: &[u8]) -> Self {
         Self {
             path,
-            data: base64ct::Base64::encode_string(bytes),
+            data: bytes.to_vec(),
         }
     }
 
-    /// The file's bytes, if its data is valid base64.
-    pub fn bytes(&self) -> Option<Vec<u8>> {
-        base64ct::Base64::decode_vec(&self.data).ok()
+    pub fn from_vec(path: Vec<String>, data: Vec<u8>) -> Self {
+        Self { path, data }
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        &self.data
+    }
+
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.data
     }
 }
 

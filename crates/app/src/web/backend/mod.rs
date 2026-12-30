@@ -450,12 +450,7 @@ impl<T: Transport> WebBackend<T> {
                 });
                 drop(backend);
                 let rendered = match data.await {
-                    Ok(Some(data)) => match refmd_model::decode_bytes(&data) {
-                        Some(bytes) => crate::shared::preview::attached_image(bytes),
-                        None => Rendered::Failed(
-                            crate::i18n::tr("preview.attachment_unreadable").to_string(),
-                        ),
-                    },
+                    Ok(Some(bytes)) => crate::shared::preview::attached_image(bytes),
                     Ok(None) => {
                         Rendered::Failed(crate::i18n::tr("preview.attachment_missing").to_string())
                     }

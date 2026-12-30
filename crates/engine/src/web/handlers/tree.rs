@@ -67,8 +67,10 @@ pub(super) async fn handle(call: Call, tab_changes: &mut TabChanges) -> Result<R
                     .last()
                     .is_some_and(|name| crate::transfer::is_zip(name));
             let summary = if is_single_zip {
-                let bytes = files[0]
-                    .bytes()
+                let bytes = files
+                    .into_iter()
+                    .next()
+                    .map(refmd_model::TransferFile::into_bytes)
                     .ok_or_else(|| "invalid ZIP data".to_owned())?;
                 let mut zip = crate::transfer::zip::ZipSource::from_bytes(bytes)?;
                 with_engine(|engine| engine.import_tree(workspace, parent, &mut zip, false, now()))?
@@ -76,11 +78,9 @@ pub(super) async fn handle(call: Call, tab_changes: &mut TabChanges) -> Result<R
                 let mut tree = crate::transfer::MemoryTree {
                     files: files
                         .into_iter()
-                        .filter_map(|file| {
-                            Some(crate::transfer::TreeFile {
-                                bytes: file.bytes()?,
-                                path: file.path,
-                            })
+                        .map(|file| crate::transfer::TreeFile {
+                            path: file.path,
+                            bytes: file.data,
                         })
                         .collect(),
                 };
@@ -105,7 +105,7 @@ pub(super) async fn handle(call: Call, tab_changes: &mut TabChanges) -> Result<R
                 files: export
                     .files
                     .into_iter()
-                    .map(|file| refmd_model::TransferFile::new(file.path, &file.bytes))
+                    .map(|file| refmd_model::TransferFile::from_vec(file.path, file.bytes))
                     .collect(),
                 skipped: export.skipped.len() as u32,
                 missing_attachments: export.missing_attachments as u32,

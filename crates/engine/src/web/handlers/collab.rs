@@ -242,7 +242,7 @@ async fn attachment_data(workspace: Id, attachment: Id) -> Result<Reply, String>
         })?;
     }
     Ok(Reply::Attachment {
-        data: data.map(|data| super::messages::encode_bytes(&data)),
+        data: data.map(|mut data| std::mem::take(&mut *data)),
     })
 }
 

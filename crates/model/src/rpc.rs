@@ -932,8 +932,8 @@ pub enum Reply {
         text: Option<String>,
     },
     Attachment {
-        /// The contents in base64, or `None` if they can't be had now.
-        data: Option<String>,
+        /// Raw attachment bytes sent over binary wire IPC, or `None` if unavailable.
+        data: Option<Vec<u8>>,
     },
     Attached {
         id: String,

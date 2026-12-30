@@ -574,6 +574,6 @@ async fn guest_attachment_data(attachment: Id) -> Result<Reply, String> {
         Ok(data)
     })?;
     Ok(Reply::Attachment {
-        data: data.map(|bytes| super::messages::encode_bytes(&bytes)),
+        data: data.map(|mut bytes| std::mem::take(&mut *bytes)),
     })
 }

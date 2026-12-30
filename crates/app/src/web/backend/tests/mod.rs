@@ -296,7 +296,7 @@ impl Worker {
                 }),
             },
             Call::Attachment { .. } => Answer::Attachment {
-                data: Some(refmd_model::encode_bytes(b"hello")),
+                data: Some(b"hello".to_vec()),
             },
             Call::MemberDisplayName => Answer::MemberDisplayName {
                 name: self.requests.iter().rev().find_map(|call| match call {
@@ -2424,7 +2424,7 @@ fn web_images_retries_in_flight_missing_attachment_when_sync_arrives(cx: &mut Te
                         let svg =
                             br#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"></svg>"#;
                         Box::pin(futures::future::ready(Ok(Answer::Attachment {
-                            data: Some(refmd_model::encode_bytes(svg)),
+                            data: Some(svg.to_vec()),
                         })))
                     }
                 }
