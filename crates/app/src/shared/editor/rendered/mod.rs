@@ -371,10 +371,12 @@ pub struct RenderedEditor<B: Hooks> {
     /// Lowercased document title -> `ItemId` map for the current workspace so
     /// hovering `[[Title]]` wikilinks resolves synchronously for page previews.
     workspace_docs: Rc<std::cell::RefCell<HashMap<String, crate::shared::model::ItemId>>>,
-    /// Document-level undo/redo stacks `(text, caret_byte)` so undo survives
-    /// Enter, line switches, and table edits across the shared `TextareaState`.
-    undo_stack: Vec<(String, usize)>,
-    redo_stack: Vec<(String, usize)>,
+    /// Document-level delta undo/redo stacks so undo survives Enter, line
+    /// switches, and table edits without cloning full documents or clobbering
+    /// concurrent remote edits.
+    undo_stack: Vec<history::UndoEntry>,
+    redo_stack: Vec<history::UndoEntry>,
+    pending_undo: Option<history::PendingUndo>,
     last_undo_typing: Option<UndoTypingState>,
     /// When true, the next paint of the active line scrolls the viewport so
     /// the caret stays visible.
@@ -620,6 +622,7 @@ impl<B: Hooks> RenderedEditor<B> {
             workspace_docs: Rc::new(std::cell::RefCell::new(HashMap::new())),
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
+            pending_undo: None,
             last_undo_typing: None,
             scroll_to_caret: Rc::new(Cell::new(false)),
             find: None,
@@ -939,10 +942,22 @@ impl<B: Hooks> RenderedEditor<B> {
     }
 
     fn set_text_local(&mut self, text: String) {
-        if (!self.folded_starts.is_empty() || !self.callout_collapsed.is_empty())
+        let needs_splice = self.pending_undo.is_some()
+            || !self.folded_starts.is_empty()
+            || !self.callout_collapsed.is_empty();
+        if needs_splice
             && let Some((off, rem, ins)) = crate::shared::text::splice(&self.text, &text)
         {
-            self.shift_fold_offsets(off..(off + rem), ins);
+            if self.pending_undo.is_some() {
+                let deleted = self.text[off..off + rem].to_owned();
+                let inserted = ins.to_owned();
+                self.commit_pending_undo(off, &deleted, &inserted);
+            }
+            if !self.folded_starts.is_empty() || !self.callout_collapsed.is_empty() {
+                self.shift_fold_offsets(off..(off + rem), ins);
+            }
+        } else {
+            self.pending_undo = None;
         }
         self.text = text;
         self.resplit_units_in_place();

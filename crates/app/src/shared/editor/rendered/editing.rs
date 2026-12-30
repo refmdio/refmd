@@ -100,6 +100,8 @@ impl<B: Hooks> RenderedEditor<B> {
                         ),
                         None => (range.clone(), value.clone()),
                     };
+                let deleted = self.text[sub_range.clone()].to_owned();
+                self.commit_pending_undo(sub_range.start, &deleted, &sub_ins);
                 self.shift_fold_offsets(sub_range.clone(), &sub_ins);
                 self.text.replace_range(sub_range.clone(), &sub_ins);
                 let new_end = range.start + value.len();
@@ -133,6 +135,16 @@ impl<B: Hooks> RenderedEditor<B> {
                 });
             }
             self.active = Some(start..end);
+            if let Some((r_off, r_rem, r_ins)) = crate::shared::text::splice(&self.text, &current) {
+                self.rebase_history_for_remote_splice(r_off, r_rem, r_ins.len());
+            }
+            if let Some((l_off, l_rem, l_ins)) = crate::shared::text::splice(&current, &text) {
+                let deleted = current[l_off..l_off + l_rem].to_owned();
+                let inserted = l_ins.to_owned();
+                self.commit_pending_undo(l_off, &deleted, &inserted);
+            } else {
+                self.pending_undo = None;
+            }
             self.set_text_local(text);
             self.push_text_to_editor(None, window, cx);
             let nvim_non_insert =
@@ -184,6 +196,8 @@ impl<B: Hooks> RenderedEditor<B> {
             None => (range.clone(), value.to_owned()),
         };
         let delta = value.len() as isize - range.len() as isize;
+        let deleted = self.text[sub_range.clone()].to_owned();
+        self.commit_pending_undo(sub_range.start, &deleted, &sub_ins);
         self.shift_fold_offsets(sub_range.clone(), &sub_ins);
         self.text.replace_range(sub_range.clone(), &sub_ins);
         let new_end = range.start + value.len();
@@ -342,6 +356,10 @@ impl<B: Hooks> RenderedEditor<B> {
         });
         self.doc_selection = None;
         let was_empty = self.text.is_empty();
+        self.pending_undo = None;
+        if let Some((r_off, r_rem, r_ins)) = crate::shared::text::splice(&self.text, &current) {
+            self.rebase_history_for_remote_splice(r_off, r_rem, r_ins.len());
+        }
         self.set_text_local(current);
         if was_empty && !self.text.is_empty() {
             self.backend.prepare_document_fonts(&self.text, cx);
