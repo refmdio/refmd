@@ -33,10 +33,11 @@ const DEFAULT_ZOOM_INDEX: usize = 1;
 const MAX_DISPLAY_WIDTH: f32 = 720.0;
 const FIT_WIDTH_TARGET: f32 = 960.0;
 const MAX_RASTER_DIM: f32 = 1400.0;
-/// Sliding window of pages rendered around `start_page`, lifting the old hard
-/// 20-page limit while keeping memory bounded for arbitrarily long PDFs.
-const WINDOW_PAGES: usize = 10;
-const MAX_CACHED_PAGES: usize = 40;
+/// Sliding window of pages rendered around `start_page`, keeping per-call
+/// rasterization well inside the host's 2s CPU budget and 8 MiB response limit.
+const WINDOW_PAGES: usize = 3;
+const MAX_CACHED_PAGES: usize = 24;
+const MAX_RESPONSE_BYTES: usize = 5 * 1024 * 1024;
 
 #[derive(Default)]
 pub struct PdfViewer {
@@ -138,6 +139,7 @@ impl PdfViewState {
         let interpreter = InterpreterSettings::default();
         let render_settings = RenderSettings::default();
         let mut rendered = Vec::new();
+        let mut payload_bytes = 0usize;
         let skip = self.start_page.saturating_sub(1);
         let total = pdf.pages().len();
         let end = (skip + WINDOW_PAGES).min(total);
@@ -145,6 +147,11 @@ impl PdfViewState {
             let page_num = idx + 1;
             let cache_key = (page_num, self.zoom_index, self.fit_width);
             if let Some(cached) = self.page_cache.get(&cache_key) {
+                let entry_bytes = cached["image"].as_str().map_or(0, str::len);
+                if !rendered.is_empty() && payload_bytes + entry_bytes > MAX_RESPONSE_BYTES {
+                    break;
+                }
+                payload_bytes += entry_bytes;
                 rendered.push(cached.clone());
                 continue;
             }
@@ -190,6 +197,7 @@ impl PdfViewState {
                 "data:image/png;base64,{}",
                 Base64::encode_string(&png_bytes)
             );
+            let entry_bytes = data_url.len();
             let entry = json!({
                 "number": page_num,
                 "image": data_url,
@@ -200,6 +208,10 @@ impl PdfViewState {
                 self.page_cache.clear();
             }
             self.page_cache.insert(cache_key, entry.clone());
+            if !rendered.is_empty() && payload_bytes + entry_bytes > MAX_RESPONSE_BYTES {
+                break;
+            }
+            payload_bytes += entry_bytes;
             rendered.push(entry);
         }
         rendered
