@@ -12,11 +12,11 @@ use crate::model::{
     is_builtin_property,
 };
 
-#[derive(Default)]
 pub(crate) struct ViewState {
     pub document: String,
     pub workspace: Option<String>,
     pub editable: bool,
+    pub can_read_documents: bool,
     pub config: BaseConfig,
     pub view_ids: Vec<String>,
     pub crdt_baseline: Option<BasesCrdtSnapshot>,
@@ -24,6 +24,24 @@ pub(crate) struct ViewState {
     pub needs_grant: bool,
     pub ui: UiState,
     pub index: ComputedIndex,
+}
+
+impl Default for ViewState {
+    fn default() -> Self {
+        Self {
+            document: String::new(),
+            workspace: None,
+            editable: false,
+            can_read_documents: true,
+            config: BaseConfig::default(),
+            view_ids: Vec::new(),
+            crdt_baseline: None,
+            rows: Vec::new(),
+            needs_grant: false,
+            ui: UiState::default(),
+            index: ComputedIndex::default(),
+        }
+    }
 }
 
 impl ViewState {
@@ -98,6 +116,11 @@ impl ViewState {
     }
 
     pub(crate) fn query_workspace(&mut self, language: &str) {
+        if !self.can_read_documents {
+            self.needs_grant = true;
+            self.rows.clear();
+            return;
+        }
         let query = DocumentQuery {
             workspace: self.workspace.clone(),
             fields: Some(vec![

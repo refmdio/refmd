@@ -41,6 +41,7 @@ refmd_sdk::plugin!(crate::BasesPlugin);
 pub struct BasesPlugin {
     views: HashMap<String, ViewState>,
     language: String,
+    can_read_documents: Option<bool>,
 }
 
 impl Plugin for BasesPlugin {
@@ -50,7 +51,17 @@ impl Plugin for BasesPlugin {
         }
         let key = refmd_sdk::view_key(&params);
         match method {
-            "plugin.activate" | "plugin.deactivate" | "event" => Ok(Value::Null),
+            "plugin.activate" => {
+                if let Some(caps) = params["capabilities"].as_array() {
+                    let granted = caps.iter().any(|c| c.as_str() == Some("documents:read"));
+                    self.can_read_documents = Some(granted);
+                    for view in self.views.values_mut() {
+                        view.can_read_documents = granted;
+                    }
+                }
+                Ok(Value::Null)
+            }
+            "plugin.deactivate" | "event" => Ok(Value::Null),
             "command.run" if params["command"] == "new-base" => {
                 if let Some(ws) = params["workspace"].as_str() {
                     let title = crate::locale::t(&self.language, "untitled_base");
@@ -76,6 +87,7 @@ impl Plugin for BasesPlugin {
             }
             "view.open" | "view.update" => {
                 let state = self.views.entry(key).or_default();
+                state.can_read_documents = self.can_read_documents != Some(false);
                 if let Some(editable) = params["editable"].as_bool() {
                     state.editable = editable;
                 }

@@ -92,6 +92,7 @@ pub(crate) struct ViewState {
     pub(crate) pending_file_pos: Option<(f64, f64)>,
     pub(crate) note_filter: String,
     pub(crate) notes: Vec<WorkspaceNote>,
+    pub(crate) can_read_documents: bool,
     pub(crate) needs_read_grant: bool,
 }
 
@@ -122,6 +123,7 @@ impl Default for ViewState {
             pending_file_pos: None,
             note_filter: String::new(),
             notes: Vec::new(),
+            can_read_documents: true,
             needs_read_grant: false,
         }
     }
@@ -230,6 +232,11 @@ impl ViewState {
     }
 
     pub(crate) fn load_notes(&mut self, language: &str) {
+        if !self.can_read_documents {
+            self.needs_read_grant = true;
+            self.notes.clear();
+            return;
+        }
         let query = DocumentQuery {
             workspace: self.workspace.clone(),
             fields: Some(vec!["modified".into()]),
