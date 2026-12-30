@@ -23,7 +23,11 @@ defmodule Refmd.Sync.ScopeServer.Storage do
     with {:ok, state} <- hooks.ensure_view.(state),
          {:ok, account_views} <-
            submission_account_views(state, principal, objects, submission, hooks.account_view),
-         :ok <- ScopeStore.attachments_present(state, objects, origin_server) do
+         :ok <-
+           if(Keyword.get(opts, :attachments_verified, false),
+             do: :ok,
+             else: ScopeStore.attachments_present(state, objects, origin_server)
+           ) do
       case transaction(state, submission, objects, account_views, principal, origin_server, hooks) do
         {:ok, {positions, state, admitted}} ->
           state = hooks.track_accounts.(state, admitted)

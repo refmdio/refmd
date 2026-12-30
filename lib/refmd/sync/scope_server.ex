@@ -41,6 +41,28 @@ defmodule Refmd.Sync.ScopeServer do
   """
   @spec submit(:account | :workspace, binary(), binary(), binary() | nil) ::
           {:ok, [non_neg_integer()]} | {:error, map()}
+  def submit(:workspace, id, submission, principal) do
+    # Verify attachment chunk presence in the caller process so large (up to
+    # 100 MiB) chunk reads and hashing never block ScopeServer for other editors.
+    with {:ok, objects} <- Refmd.Sync.Codec.decode_submission(submission),
+         :not_found <- ScopeStore.existing_positions(%{kind: :workspace, id: id}, objects) do
+      case ScopeStore.attachments_present(%{kind: :workspace, id: id}, objects, nil) do
+        :ok ->
+          call(
+            :workspace,
+            id,
+            {:submit, submission, principal, nil, [attachments_verified: true]}
+          )
+
+        {:error, _} = error ->
+          error
+      end
+    else
+      {:existing, positions} -> {:ok, positions}
+      _ -> call(:workspace, id, {:submit, submission, principal, nil, []})
+    end
+  end
+
   def submit(kind, id, submission, principal) do
     call(kind, id, {:submit, submission, principal, nil, []})
   end

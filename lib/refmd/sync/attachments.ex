@@ -199,6 +199,7 @@ defmodule Refmd.Sync.Attachments do
   defp do_check_manifest(workspace, manifest, checker) do
     with {:ok, attachment, _resource, count, _} <- checker.(manifest, []),
          :ok <- if(count <= max_chunks(), do: :ok, else: :too_large),
+         true <- all_chunks_recorded?(workspace, attachment, count),
          {:ok, chunks} <- read_chunks(workspace, attachment, count),
          {:ok, _, _, _, true} <- checker.(manifest, chunks) do
       :ok
@@ -207,6 +208,21 @@ defmodule Refmd.Sync.Attachments do
       _ -> :pending
     end
   end
+
+  defp all_chunks_recorded?(workspace, attachment, count) when count > 0 do
+    recorded =
+      from(c in "attachment_chunks",
+        where:
+          c.workspace == ^workspace and c.attachment == ^attachment and c.index >= 0 and
+            c.index < ^count,
+        select: count()
+      )
+      |> Repo.one()
+
+    recorded == count
+  end
+
+  defp all_chunks_recorded?(_workspace, _attachment, _count), do: false
 
   defp read_chunks(workspace, attachment, count) do
     Enum.reduce_while(0..(count - 1)//1, {:ok, []}, fn index, {:ok, acc} ->
