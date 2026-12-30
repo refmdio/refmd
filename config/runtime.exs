@@ -193,6 +193,14 @@ if config_env() == :prod and
            You can generate one by calling: mix phx.gen.secret
            """)
 
+  allowed_login_methods = %{
+    "password" => :password,
+    "email_code" => :email_code,
+    "passkey" => :passkey,
+    "oidc" => :oidc,
+    "github" => :github
+  }
+
   login_methods =
     case System.get_env("REFMD_LOGIN_METHODS") do
       nil ->
@@ -202,7 +210,10 @@ if config_env() == :prod and
         value
         |> String.split(",", trim: true)
         |> Enum.map(&String.trim/1)
-        |> Enum.map(&String.to_existing_atom/1)
+        |> Enum.map(fn method ->
+          Map.get(allowed_login_methods, method) ||
+            raise "unknown REFMD_LOGIN_METHODS value: #{inspect(method)}"
+        end)
     end
 
   config :refmd, Refmd.Accounts,

@@ -47,6 +47,10 @@ defmodule Refmd.Release do
   def admin do
     Application.load(@app)
     require_configuration()
+    endpoint = Application.get_env(@app, RefmdWeb.Endpoint, [])
+    Application.put_env(@app, RefmdWeb.Endpoint, Keyword.put(endpoint, :server, false))
+    oban = Application.get_env(@app, Oban, [])
+    Application.put_env(@app, Oban, Keyword.merge(oban, queues: false, plugins: false))
     {:ok, _} = Application.ensure_all_started(@app)
     System.halt(Refmd.Admin.run(System.argv()))
   end
