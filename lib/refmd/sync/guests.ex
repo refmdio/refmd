@@ -183,10 +183,10 @@ defmodule Refmd.Sync.Guests do
     )
   end
 
-  @doc "Whether `link` in `workspace` currently exists and is not revoked."
+  @doc "Whether `link` in `workspace` currently exists, is not revoked, and has not expired."
   @spec link_active?(binary(), binary()) :: boolean()
   def link_active?(workspace, link) do
-    match?({:ok, %{revoked: false}}, find_link(workspace, link))
+    match?({:ok, _}, active_link(workspace, link))
   end
 
   @doc "The resources that the link keys of a link cover."
