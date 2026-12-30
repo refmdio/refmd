@@ -439,6 +439,9 @@ impl Engine {
         if !self.is_full_device()? {
             return Ok(0);
         }
+        if self.refuse_if_forked(Some(workspace), None).is_err() {
+            return Ok(0);
+        }
         let Some((wk_id, wk)) = self.active_workspace_key(workspace)? else {
             return Ok(0);
         };
@@ -494,6 +497,9 @@ impl Engine {
 
         let mut missing = Vec::new();
         for &member_id in view.current_state().members.keys() {
+            if self.is_forked(Scope::Account(member_id))? {
+                continue;
+            }
             if let Some(member_log) = view
                 .directory()
                 .accounts

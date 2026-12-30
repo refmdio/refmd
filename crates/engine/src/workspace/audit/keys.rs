@@ -341,6 +341,12 @@ impl Engine {
         signer: SignerV2,
         signing: &refmd_protocol::suite::signature::SigningKey,
     ) -> Result<Option<AuditKeyDeliveryV2>, Error> {
+        if self
+            .refuse_if_forked(Some(workspace), Some(recipient))
+            .is_err()
+        {
+            return Ok(None);
+        }
         let view = self.workspace(&workspace).ok_or(Error::NoWorkspace)?;
         let Some(key) = view
             .directory()

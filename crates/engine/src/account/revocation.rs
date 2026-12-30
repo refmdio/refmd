@@ -41,6 +41,7 @@ impl Engine {
         created: Timestamp,
     ) -> Result<(), Error> {
         let account = self.account()?.ok_or(Error::NoAccount)?;
+        self.refuse_if_forked(None, None)?;
         let this = self.device_keys_only()?.device;
         if device == this {
             return Err(Error::Refused("this device"));

@@ -109,6 +109,7 @@ impl Engine {
             created,
         } = params;
         let inviter_account = self.account()?.ok_or(Error::NoAccount)?;
+        self.refuse_if_forked(Some(workspace), Some(invitee_account))?;
         if invitee_log.account() != invitee_account {
             return Err(Error::Refused("account log mismatch"));
         }
