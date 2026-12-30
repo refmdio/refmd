@@ -599,10 +599,16 @@ mod federation_endpoints {
             return Ok(None);
         }
         let status = response.status;
-        let json = response
-            .json()
-            .filter(|_| status == 200)
-            .ok_or(ApiError::Server(status))?;
+        if status != 200 {
+            if let Some(code) = response
+                .json()
+                .and_then(|j| j["error"].as_str().map(str::to_owned))
+            {
+                return Err(ApiError::Code(code));
+            }
+            return Err(ApiError::Server(status));
+        }
+        let json = response.json().ok_or(ApiError::Server(status))?;
         let account = json["account"]
             .as_str()
             .and_then(decode_id)
@@ -777,8 +783,29 @@ mod federation_endpoints {
             return Err(crate::Error::Refused("home server mismatch").into());
         }
         engine.with_engine(|eng| {
-            ingest_account_log(eng, account, &batch)?;
-            let Some(log) = eng.account_log(&account) else {
+            // Verify the account log and home_server attestation in memory
+            // before persisting any records to SQLite.
+            let mut candidate = eng.account_log(&account).cloned();
+            for stored in &batch.objects {
+                if let Ok(refmd_protocol::sync::AnyObject::AccountRecord(record)) =
+                    stored.object.parse()
+                {
+                    match &mut candidate {
+                        None => {
+                            let log = refmd_protocol::account::AccountLog::first(&record)
+                                .map_err(|_| crate::Error::Refused("account log"))?;
+                            candidate = Some(log);
+                        }
+                        Some(log) => {
+                            if record.tbs.sequence > log.sequence() {
+                                log.apply(&record)
+                                    .map_err(|_| crate::Error::Refused("account log"))?;
+                            }
+                        }
+                    }
+                }
+            }
+            let Some(log) = candidate else {
                 return Err(crate::Error::Refused("account log"));
             };
             if log.account() != account
@@ -790,6 +817,7 @@ mod federation_endpoints {
                     "unverified home server in account log",
                 ));
             }
+            ingest_account_log(eng, account, &batch)?;
             Ok(())
         })?;
         Ok(Some((account, parsed.server_name)))

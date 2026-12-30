@@ -618,8 +618,15 @@ async fn upload_chunks<H: SyncHost>(
     }
     let mut manifests = BTreeSet::new();
     for chunk in chunks {
-        host.upload_chunk(chunk.workspace, chunk.attachment, chunk.index, &chunk.bytes)
-            .await?;
+        // Leave remaining chunks pending on transient HTTP errors instead of
+        // aborting flush_all and tearing down the live WebSocket session.
+        if host
+            .upload_chunk(chunk.workspace, chunk.attachment, chunk.index, &chunk.bytes)
+            .await
+            .is_err()
+        {
+            break;
+        }
         host.with_engine(|engine| {
             engine.chunk_uploaded(chunk.workspace, chunk.attachment, chunk.index, host.now())
         })?;
