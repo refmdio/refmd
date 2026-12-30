@@ -31,6 +31,11 @@
         "icon": "notebook-pen",
         "ribbon": true
       }
+    ],
+    "renderers": [
+      {
+        "language": "journal"
+      }
     ]
   }
 }
