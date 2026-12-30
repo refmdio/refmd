@@ -223,6 +223,11 @@ defmodule Refmd.Accounts.Deletion do
           fragment("lower(?::text) = lower(?)", i.email, ^email)
     )
     |> Repo.delete_all()
+
+    from(fi in "federated_invites",
+      where: fi.inviter_account == ^account or fi.invitee_account == ^account
+    )
+    |> Repo.delete_all()
   end
 
   defp cleanup_email_invitations(email) do

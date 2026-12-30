@@ -349,6 +349,9 @@ defmodule Refmd.Sync.Retention.Cleanup do
     from(p in "publications", where: p.workspace == ^workspace) |> Repo.delete_all()
     from(ps in "publication_sites", where: ps.workspace == ^workspace) |> Repo.delete_all()
     from(i in "invitations", where: i.workspace == ^workspace) |> Repo.delete_all()
+    from(fi in "federated_invites", where: fi.workspace == ^workspace) |> Repo.delete_all()
+    from(p in "workspace_federation_peers", where: p.workspace == ^workspace) |> Repo.delete_all()
+    from(o in "federation_outbox", where: o.workspace == ^workspace) |> Repo.delete_all()
     from(g in "guests", where: g.workspace == ^workspace) |> Repo.delete_all()
     from(t in "trashed_resources", where: t.workspace == ^workspace) |> Repo.delete_all()
   end
@@ -361,12 +364,15 @@ defmodule Refmd.Sync.Retention.Cleanup do
       )
       |> Repo.all()
 
-    Enum.each(chunks, fn {_, attachment, index} ->
-      Storage.delete(Storage.chunk_key(workspace, attachment, index))
-    end)
+    deleted_ids =
+      for {id, attachment, index} <- chunks,
+          Storage.delete(Storage.chunk_key(workspace, attachment, index)) == :ok,
+          do: id
 
-    from(c in "attachment_chunks", where: c.workspace == ^workspace)
-    |> Repo.delete_all()
+    if deleted_ids != [] do
+      from(c in "attachment_chunks", where: c.id in ^deleted_ids)
+      |> Repo.delete_all()
+    end
   end
 
   defp delete_chunks(workspace, attachment) do
@@ -377,11 +383,14 @@ defmodule Refmd.Sync.Retention.Cleanup do
       )
       |> Repo.all()
 
-    Enum.each(chunks, fn {_, index} ->
-      Storage.delete(Storage.chunk_key(workspace, attachment, index))
-    end)
+    deleted_ids =
+      for {id, index} <- chunks,
+          Storage.delete(Storage.chunk_key(workspace, attachment, index)) == :ok,
+          do: id
 
-    from(c in "attachment_chunks", where: c.id in ^Enum.map(chunks, &elem(&1, 0)))
-    |> Repo.delete_all()
+    if deleted_ids != [] do
+      from(c in "attachment_chunks", where: c.id in ^deleted_ids)
+      |> Repo.delete_all()
+    end
   end
 end

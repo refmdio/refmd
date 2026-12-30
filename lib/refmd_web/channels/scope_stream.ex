@@ -132,6 +132,15 @@ defmodule RefmdWeb.ScopeStream do
   def stored(%{assigns: %{catching_up: true}} = socket, _entries), do: socket
 
   def stored(socket, entries) do
+    if busy?(socket) do
+      Process.send_after(self(), :catch_up, 50)
+      assign(socket, :catching_up, true)
+    else
+      push_live(socket, entries)
+    end
+  end
+
+  defp push_live(socket, entries) do
     fresh =
       entries
       |> Enum.filter(&(&1.position > socket.assigns.position))

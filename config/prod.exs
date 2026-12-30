@@ -19,8 +19,9 @@ config :refmd, :secure_cookies, true
 # Configure Swoosh API Client
 config :swoosh, api_client: Swoosh.ApiClient.Req
 
-# Disable Swoosh Local Memory Storage
+# Disable Swoosh Local Memory Storage and fall back to Logger when SMTP is not configured
 config :swoosh, local: false
+config :refmd, Refmd.Mailer, adapter: Swoosh.Adapters.Logger
 
 # Do not print debug messages in production
 config :logger, level: :info
