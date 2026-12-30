@@ -11,7 +11,7 @@ defmodule Refmd.Federation.Outbox do
     excluding `origin_server` to prevent echo loops.
   """
 
-  use Oban.Worker, queue: :federation, max_attempts: 8
+  use Oban.Worker, queue: :federation, max_attempts: 20
 
   import Ecto.Query
 
@@ -173,6 +173,11 @@ defmodule Refmd.Federation.Outbox do
 
         err
     end
+  end
+
+  @impl Oban.Worker
+  def backoff(%Oban.Job{attempt: attempt}) do
+    min(3600, Integer.pow(2, min(attempt, 10)) * 5)
   end
 
   @doc "Synchronously attempts to deliver a single `federation_outbox` row (also used by tests)."

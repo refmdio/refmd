@@ -72,7 +72,8 @@ defmodule RefmdWeb.Plugs.RateLimit do
     s2s_invite: {{@minute, 30}, nil},
     s2s_presence: {{@minute, 2_400}, nil},
     s2s_general: {{@minute, 300}, nil},
-    git_relay: {{@minute, 30}, nil}
+    git_relay: {{@minute, 30}, nil},
+    attachment_upload: {{@minute, 240}, nil}
   }
 
   @impl true
@@ -107,6 +108,21 @@ defmodule RefmdWeb.Plugs.RateLimit do
   defp route_class("POST", "/login/continue", _segments) do
     if Refmd.Accounts.Config.enabled?(:password), do: {:ok, :sign_in}, else: {:ok, :mail}
   end
+
+  defp route_class("PUT", _path, ["api", "workspaces", _ws, "attachments", _att, "chunks", _idx]),
+    do: {:ok, :attachment_upload}
+
+  defp route_class("PUT", _path, [
+         "api",
+         "guests",
+         "workspaces",
+         _ws,
+         "attachments",
+         _att,
+         "chunks",
+         _idx
+       ]),
+       do: {:ok, :attachment_upload}
 
   defp route_class(method, path, _segments), do: Map.fetch(@routes, {method, path})
 

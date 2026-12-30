@@ -52,12 +52,28 @@ defmodule Refmd.Sync.Attachments do
 
       with :ok <- Refmd.Sync.Quotas.check(:workspace, workspace, byte_size(data)),
            :ok <- claim(workspace, attachment, index, digest, uploader, byte_size(data)) do
-        Storage.put(Storage.chunk_key(workspace, attachment, index), data)
+        case Storage.put(Storage.chunk_key(workspace, attachment, index), data) do
+          :ok ->
+            :ok
+
+          {:error, _} = err ->
+            release_unreferenced_claim(workspace, attachment, index, digest, uploader)
+            err
+        end
       end
     end
   end
 
   def put_chunk(_workspace, _attachment, _index, _data, _uploader), do: {:error, :too_large}
+
+  defp release_unreferenced_claim(workspace, attachment, index, digest, uploader) do
+    from(c in "attachment_chunks",
+      where:
+        c.workspace == ^workspace and c.attachment == ^attachment and c.index == ^index and
+          c.digest == ^digest and c.uploader == ^uploader and is_nil(c.manifest_position)
+    )
+    |> Repo.delete_all()
+  end
 
   # Records the chunk before its bytes are written, so that two uploads of
   # different bytes cannot both succeed.
