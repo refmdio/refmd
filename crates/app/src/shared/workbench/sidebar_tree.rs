@@ -28,6 +28,7 @@ pub struct TreeState {
     pub focus: FocusHandle,
     pub cursor: Option<ItemId>,
     pub open: BTreeSet<ItemId>,
+    pub scroll: UniformListScrollHandle,
 }
 
 impl TreeState {
@@ -36,6 +37,7 @@ impl TreeState {
             focus: cx.focus_handle().tab_stop(true),
             cursor: None,
             open: BTreeSet::new(),
+            scroll: UniformListScrollHandle::new(),
         }
     }
 }
@@ -328,6 +330,12 @@ impl KeyboardTree {
             match step {
                 Move::To(id) => state.update(cx, |state, cx| {
                     state.cursor = Some(id);
+                    if let Some(pos) = shown(&rows, &state.open)
+                        .iter()
+                        .position(|(idx, _)| rows[*idx].id == id)
+                    {
+                        state.scroll.scroll_to_item(pos, ScrollStrategy::Nearest);
+                    }
                     cx.notify();
                 }),
                 Move::Open(id) => state.update(cx, |state, cx| {
@@ -629,13 +637,14 @@ impl RenderOnce for KeyboardTree {
         // through the tree, not after a click.
         let focused = state.focus.contains_focused(window, cx) && window.last_input_was_keyboard();
         let open = state.open.clone();
+        let scroll = state.scroll.clone();
         let cursor = self.resolve_cursor(state);
         let focus = state.focus.clone();
-        let visible = shown(&self.rows, &open);
+        let visible = Rc::new(shown(&self.rows, &open));
         let count = visible.len();
         let rows = Rc::new(self.rows.clone());
         let typing = self.renaming.is_some();
-        let keys = self.build_key_handler(rows.clone(), open.clone(), cursor, typing);
+        let keys = self.build_key_handler(rows, open.clone(), cursor, typing);
         let metrics = TreeMetrics::for_touch(self.touch);
         // The menu of the row the keyboard's cursor is on, which a secondary
         // click on a row moves to it first; Shift+F10 opens it while the
@@ -650,52 +659,70 @@ impl RenderOnce for KeyboardTree {
                     }
                 }
             });
-        let row_ctx = RowRenderContext {
-            focused,
-            cursor,
-            open: &open,
-            metrics: &metrics,
-            count,
-        };
+        let id = self.id.clone();
+        let label = self.label.clone();
+        let theme = self.theme.clone();
+        let on_move = self.on_move.clone();
+        let on_import = self.on_import.clone();
         let tree = div()
-            .id(self.id.clone())
+            .id(id)
             .role(Role::Tree)
-            .aria_label(self.label.clone())
+            .aria_label(label)
             .test_support()
             .track_focus(&focus)
             .on_key_down(keys)
             .flex()
             .flex_col()
-            .themed(&self.theme, cx);
-        #[cfg(feature = "perf-harness")]
-        let tree = {
-            let mut painted_rows = 0usize;
-            let rendered_rows: Vec<Div> = visible
-                .into_iter()
-                .enumerate()
-                .map(|(position, (index, depth))| {
-                    painted_rows += 1;
-                    self.render_row(&rows[index], index, position, depth, &row_ctx, cx)
-                })
-                .collect();
-            crate::perf::track::record_tree_paint(count, painted_rows);
-            tree.children(rendered_rows)
+            .size_full()
+            .min_h_0()
+            .themed(&theme, cx);
+        let tree = if count == 0 {
+            #[cfg(feature = "perf-harness")]
+            crate::perf::track::record_tree_paint(0, 0);
+            tree
+        } else {
+            let this = Rc::new(self);
+            let open_rc = Rc::new(open);
+            let visible_rc = visible.clone();
+            tree.child(
+                uniform_list(
+                    "documents-tree-virtual",
+                    count,
+                    move |range, _window, cx| {
+                        #[cfg(feature = "perf-harness")]
+                        crate::perf::track::record_tree_paint(count, range.len());
+                        let row_ctx = RowRenderContext {
+                            focused,
+                            cursor,
+                            open: &open_rc,
+                            metrics: &metrics,
+                            count,
+                        };
+                        range
+                            .filter_map(|position| {
+                                let &(index, depth) = visible_rc.get(position)?;
+                                let row = this.rows.get(index)?;
+                                Some(
+                                    this.render_row(row, index, position, depth, &row_ctx, cx)
+                                        .into_any_element(),
+                                )
+                            })
+                            .collect()
+                    },
+                )
+                .track_scroll(&scroll)
+                .size_full(),
+            )
         };
-        #[cfg(not(feature = "perf-harness"))]
-        let tree = tree.children(visible.into_iter().enumerate().map(
-            |(position, (index, depth))| {
-                self.render_row(&rows[index], index, position, depth, &row_ctx, cx)
-            },
-        ));
         // Dropped on the tree's free space, a row moves to the top level,
         // and files from the system are imported there.
-        let tree = match self.on_move.clone() {
+        let tree = match on_move {
             Some(on_move) => tree.on_drop(move |dragged: &DraggedItem, window, cx| {
                 on_move(dragged.resource, None, window, cx);
             }),
             None => tree,
         };
-        let tree = match self.on_import.clone() {
+        let tree = match on_import {
             Some(on_import) => tree.on_drop(move |paths: &ExternalPaths, window, cx| {
                 on_import(paths.paths().to_vec(), None, window, cx);
             }),

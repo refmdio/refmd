@@ -218,8 +218,8 @@ impl<B: Hooks> Workbench<B> {
         let area = div()
             .id("files-empty-area")
             .test_support()
-            .flex_1()
-            .min_h(rems(4.));
+            .flex_none()
+            .h(rems(3.));
         let empty_area: AnyElement = if !editable {
             area.into_any_element()
         } else {
@@ -268,7 +268,7 @@ impl<B: Hooks> Workbench<B> {
             })
             .into_any_element()
         };
-        let scroll_list = div()
+        let scroll_list = v_flex()
             .id("files")
             .flex_1()
             .min_h_0()
@@ -276,8 +276,9 @@ impl<B: Hooks> Workbench<B> {
             // footer's buttons.
             .when(narrow, |this| this.px_3().pt_2().pb_2())
             .when(!narrow, |this| this.px_2().pb_2())
-            .overflow_y_scroll()
-            .child(v_flex().min_h_full().child(body).child(empty_area));
+            .overflow_hidden()
+            .child(div().flex_1().min_h_0().w_full().child(body))
+            .child(empty_area);
         if narrow {
             v_flex()
                 .size_full()
