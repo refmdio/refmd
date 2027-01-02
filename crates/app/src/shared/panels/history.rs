@@ -97,7 +97,9 @@ pub struct HistoryPanel<B: History> {
     text: Option<String>,
     previous_text: Option<String>,
     current_text: Option<String>,
-    diff: Option<TextDiff>,
+    diff: Option<Rc<TextDiff>>,
+    versions_scroll: UniformListScrollHandle,
+    diff_scroll: UniformListScrollHandle,
     loading_selected: bool,
     loading_previous: bool,
     loading_current: bool,
@@ -125,6 +127,8 @@ impl<B: History> HistoryPanel<B> {
             previous_text: None,
             current_text: None,
             diff: None,
+            versions_scroll: UniformListScrollHandle::new(),
+            diff_scroll: UniformListScrollHandle::new(),
             loading_selected: false,
             loading_previous: false,
             loading_current: false,
@@ -147,7 +151,7 @@ impl<B: History> HistoryPanel<B> {
 
     #[cfg(test)]
     pub fn shown_diff(&self) -> Option<&TextDiff> {
-        self.diff.as_ref()
+        self.diff.as_deref()
     }
 
     #[cfg(test)]
@@ -265,14 +269,15 @@ impl<B: History> HistoryPanel<B> {
         self.diff = match self.view_mode {
             HistoryViewMode::Full => None,
             HistoryViewMode::Changes => match (&self.previous_text, &self.text) {
-                (Some(prev), Some(curr)) => Some(diff_texts(prev, curr)),
+                (Some(prev), Some(curr)) => Some(Rc::new(diff_texts(prev, curr))),
                 _ => None,
             },
             HistoryViewMode::VsCurrent => match (&self.current_text, &self.text) {
-                (Some(latest), Some(selected)) => Some(diff_texts(latest, selected)),
+                (Some(latest), Some(selected)) => Some(Rc::new(diff_texts(latest, selected))),
                 _ => None,
             },
         };
+        self.diff_scroll.scroll_to_item(0, ScrollStrategy::Top);
     }
 
     fn is_loading_view(&self) -> bool {
@@ -416,7 +421,7 @@ fn render_diff_line(line: &DiffLine, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-fn render_diff_rows(diff: &TextDiff, cx: &App) -> AnyElement {
+fn render_diff_rows(diff: &Rc<TextDiff>, scroll: &UniformListScrollHandle, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let muted = theme.muted_foreground;
     if diff.is_empty() {
@@ -430,30 +435,56 @@ fn render_diff_rows(diff: &TextDiff, cx: &App) -> AnyElement {
             .into_any_element();
     }
 
-    v_flex()
+    let diff_rc = diff.clone();
+    let row_count = diff_rc.rows.len();
+    let list_height = px((row_count.clamp(1, 14) as f32) * 24.);
+    div()
         .w_full()
         .min_w_0()
         .font_family(theme.mono_font_family.clone())
         .text_sm()
-        .children(diff.rows.iter().map(|row| {
-            match row {
-                DiffRow::Line(line) => render_diff_line(line, cx),
-                DiffRow::Collapsed { count } => div()
-                    .w_full()
-                    .px_3()
-                    .py_1()
-                    .bg(theme.muted.opacity(0.45))
-                    .border_y_1()
-                    .border_color(theme.border.opacity(0.6))
-                    .text_xs()
-                    .text_color(muted)
-                    .child(tr_with(
-                        "history.unchanged_lines",
-                        &[("count", &count.to_string())],
-                    ))
-                    .into_any_element(),
-            }
-        }))
+        .child(
+            uniform_list(
+                "history-diff-virtual-list",
+                row_count,
+                move |range, _, cx| {
+                    let theme = cx.theme();
+                    let muted = theme.muted_foreground;
+                    range
+                        .filter_map(|idx| {
+                            let row = diff_rc.rows.get(idx)?;
+                            Some(match row {
+                                DiffRow::Line(line) => div()
+                                    .w_full()
+                                    .h(px(24.))
+                                    .overflow_hidden()
+                                    .child(render_diff_line(line, cx))
+                                    .into_any_element(),
+                                DiffRow::Collapsed { count } => div()
+                                    .w_full()
+                                    .h(px(24.))
+                                    .px_3()
+                                    .flex()
+                                    .items_center()
+                                    .bg(theme.muted.opacity(0.45))
+                                    .border_y_1()
+                                    .border_color(theme.border.opacity(0.6))
+                                    .text_xs()
+                                    .text_color(muted)
+                                    .child(tr_with(
+                                        "history.unchanged_lines",
+                                        &[("count", &count.to_string())],
+                                    ))
+                                    .into_any_element(),
+                            })
+                        })
+                        .collect()
+                },
+            )
+            .track_scroll(scroll)
+            .w_full()
+            .h(list_height),
+        )
         .into_any_element()
 }
 
@@ -481,34 +512,53 @@ impl<B: History> Render for HistoryPanel<B> {
                 this.child(Label::new(tr("history.none")).text_color(muted))
             })
             .when(!self.versions.is_empty(), |this| {
+                let versions = Rc::new(self.versions.clone());
+                let count = versions.len();
+                let selected_idx = self.selected;
+                let view = cx.entity().downgrade();
+                let list_height = px((count.clamp(1, 5) as f32) * 34.);
                 this.child(
-                    div()
-                        .id("history-version-list")
+                    div().id("history-version-list").w_full().child(
+                        uniform_list(
+                            "history-version-virtual-list",
+                            count,
+                            move |range, _, cx| {
+                                range
+                                    .filter_map(|index| {
+                                        let (version, email) = versions.get(index)?;
+                                        let view = view.clone();
+                                        Some(
+                                            div()
+                                                .w_full()
+                                                .h(px(34.))
+                                                .flex()
+                                                .items_center()
+                                                .child(
+                                                    crate::shared::workbench::list_row(
+                                                        ("version", index),
+                                                        None,
+                                                        label(version, email.as_ref()),
+                                                        None,
+                                                        cx,
+                                                    )
+                                                    .selected(selected_idx == Some(index))
+                                                    .toggled(selected_idx == Some(index))
+                                                    .on_click(move |_, _, cx| {
+                                                        let _ = view.update(cx, |this, cx| {
+                                                            this.select(index, cx)
+                                                        });
+                                                    }),
+                                                )
+                                                .into_any_element(),
+                                        )
+                                    })
+                                    .collect()
+                            },
+                        )
+                        .track_scroll(&self.versions_scroll)
                         .w_full()
-                        .max_h(px(180.))
-                        .overflow_y_scroll()
-                        .child(
-                            crate::shared::workbench::list_rows().gap_1().children(
-                                self.versions.iter().enumerate().map(
-                                    |(index, (version, email))| {
-                                        crate::shared::workbench::list_row(
-                                            ("version", index),
-                                            None,
-                                            label(version, email.as_ref()),
-                                            None,
-                                            cx,
-                                        )
-                                        .selected(self.selected == Some(index))
-                                        .toggled(self.selected == Some(index))
-                                        .on_click(
-                                            cx.listener(move |this, _, _, cx| {
-                                                this.select(index, cx)
-                                            }),
-                                        )
-                                    },
-                                ),
-                            ),
-                        ),
+                        .h(list_height),
+                    ),
                 )
             })
             .when(selected_any, |this| {
@@ -627,7 +677,7 @@ impl<B: History> Render for HistoryPanel<B> {
                                         .child(self.text.clone().unwrap_or_default())
                                         .into_any_element()
                                 } else if let Some(diff) = &self.diff {
-                                    render_diff_rows(diff, cx)
+                                    render_diff_rows(diff, &self.diff_scroll, cx)
                                 } else {
                                     div()
                                         .p_3()
