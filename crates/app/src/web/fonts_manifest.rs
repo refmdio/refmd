@@ -13,8 +13,8 @@ enum State {
 struct Subset {
     file: String,
     sha384: String,
-    /// The language whose interface messages it covers, if any.
-    language: Option<String>,
+    /// The languages whose interface messages use characters in this subset.
+    languages: Vec<String>,
     state: State,
 }
 
@@ -51,10 +51,24 @@ impl Fonts {
                     fonts.index.push((start, end, subset));
                 }
             }
+            let languages = entry["languages"]
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(str::to_owned))
+                        .collect::<Vec<_>>()
+                })
+                .filter(|list| !list.is_empty())
+                .unwrap_or_else(|| {
+                    entry["language"]
+                        .as_str()
+                        .map(|lang| vec![lang.to_owned()])
+                        .unwrap_or_default()
+                });
             fonts.subsets.push(Subset {
                 file: file.to_owned(),
                 sha384: sha384.to_ascii_lowercase(),
-                language: entry["language"].as_str().map(str::to_owned),
+                languages,
                 state: State::Absent,
             });
             fonts.absent += 1;
@@ -91,7 +105,8 @@ impl Fonts {
     pub fn wanted_for_language(&mut self, language: &str) -> Vec<usize> {
         let mut wanted = Vec::new();
         for (index, subset) in self.subsets.iter_mut().enumerate() {
-            if subset.state == State::Absent && subset.language.as_deref() == Some(language) {
+            if subset.state == State::Absent && subset.languages.iter().any(|lang| lang == language)
+            {
                 subset.state = State::Loading;
                 self.absent = self.absent.saturating_sub(1);
                 wanted.push(index);
@@ -181,8 +196,8 @@ mod tests {
         assert!(!fonts.has_absent());
 
         let mut fresh = Fonts::parse(
-            r#"{"subsets":[{"file":"a.otf","sha384":"aa","ranges":"3042","language":"ja"},
-                {"file":"b.otf","sha384":"bb","ranges":"4e00"}]}"#,
+            r#"{"subsets":[{"file":"a.otf","sha384":"aa","ranges":"3042","language":"ja","languages":["ja","zh-CN"]},
+                {"file":"b.otf","sha384":"bb","ranges":"4e00","languages":["zh-CN"]}]}"#,
         );
         assert!(fresh.wanted_for_language("en").is_empty());
         assert_eq!(fresh.wanted_for_language("ja"), vec![0]);
@@ -190,6 +205,7 @@ mod tests {
             fresh.wanted_for_language("ja").is_empty(),
             "already loading"
         );
+        assert_eq!(fresh.wanted_for_language("zh-CN"), vec![1]);
         assert!(!fresh.is_empty());
         assert!(Fonts::parse(r#"{"subsets":[]}"#).is_empty());
         assert!(Fonts::parse("not a manifest").is_empty());

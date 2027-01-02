@@ -1,0 +1,11 @@
+{
+  "manifest.name": "PDF 뷰어",
+  "manifest.description": "RefMD 내에서 PDF 첨부 파일을 렌더링하고 표시합니다.",
+  "viewer.pdf": "PDF",
+  "no_text": "이 PDF를 렌더링할 수 없습니다.",
+  "invalid": "유효한 PDF 문서가 아닙니다.",
+  "page_counter": "%{current} / %{total}",
+  "fit_width": "너비에 맞추기",
+  "jump_placeholder": "페이지 번호",
+  "go": "이동"
+}

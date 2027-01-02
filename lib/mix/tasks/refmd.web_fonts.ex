@@ -33,6 +33,12 @@ defmodule Mix.Tasks.Refmd.WebFonts do
 
   use Mix.Task
 
+  @cjk_license %{
+    name: "NotoSansCJK-LICENSE",
+    url: "https://github.com/notofonts/noto-cjk/raw/Sans2.004/LICENSE",
+    sha256: "6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2"
+  }
+
   @fonts [
     %{
       family: "Noto Sans JP",
@@ -43,13 +49,35 @@ defmodule Mix.Tasks.Refmd.WebFonts do
           "https://github.com/notofonts/noto-cjk/raw/Sans2.004/Sans/SubsetOTF/JP/NotoSansJP-Regular.otf",
         sha256: "dff723ba59d57d136764a04b9b2d03205544f7cd785a711442d6d2d085ac5073"
       },
-      license: %{
-        name: "NotoSansCJK-LICENSE",
-        url: "https://github.com/notofonts/noto-cjk/raw/Sans2.004/LICENSE",
-        sha256: "6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2"
-      },
+      license: @cjk_license,
       license_file: "OFL.txt",
       groups: ~w(interface symbols jis-level-1 jis-level-2 rest)
+    },
+    %{
+      family: "Noto Sans SC",
+      language: "zh-CN",
+      source: %{
+        name: "NotoSansSC-Regular.otf",
+        url:
+          "https://github.com/notofonts/noto-cjk/raw/Sans2.004/Sans/SubsetOTF/SC/NotoSansSC-Regular.otf",
+        sha256: "faa6c9df652116dde789d351359f3d7e5d2285a2b2a1f04a2d7244df706d5ea9"
+      },
+      license: @cjk_license,
+      license_file: "OFL.txt",
+      groups: ~w(interface symbols rest)
+    },
+    %{
+      family: "Noto Sans KR",
+      language: "ko",
+      source: %{
+        name: "NotoSansKR-Regular.otf",
+        url:
+          "https://github.com/notofonts/noto-cjk/raw/Sans2.004/Sans/SubsetOTF/KR/NotoSansKR-Regular.otf",
+        sha256: "69975a0ac8472717870aefeab0a4d52739308d90856b9955313b2ad5e0148d68"
+      },
+      license: @cjk_license,
+      license_file: "OFL.txt",
+      groups: ~w(interface symbols rest)
     }
   ]
   @latin "crates/app/assets/fonts/IBMPlexSans-Regular.ttf"

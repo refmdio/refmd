@@ -11,7 +11,7 @@ defmodule RefmdWeb.Views.Publication.HTML do
 
   @doc "Renders the 404 page in the visitor's locale."
   def not_published_page do
-    locale = Gettext.get_locale(Refmd.Gettext)
+    locale = RefmdWeb.Plugs.Locale.html_lang(Gettext.get_locale(Refmd.Gettext))
     message = gettext("This page is not published.")
 
     """
@@ -359,6 +359,11 @@ defmodule RefmdWeb.Views.Publication.HTML do
   defp og_locale(nil), do: nil
   defp og_locale("ja"), do: "ja_JP"
   defp og_locale("en"), do: "en_US"
+  defp og_locale("de"), do: "de_DE"
+  defp og_locale("fr"), do: "fr_FR"
+  defp og_locale("ko"), do: "ko_KR"
+  defp og_locale("zh-CN"), do: "zh_CN"
+  defp og_locale("zh_CN"), do: "zh_CN"
 
   defp og_locale(tag) when is_binary(tag) do
     case String.split(tag, "-", parts: 2) do

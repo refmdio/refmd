@@ -1,0 +1,11 @@
+{
+  "manifest.name": "Lecteur PDF",
+  "manifest.description": "Affiche et consulte les pièces jointes PDF dans RefMD.",
+  "viewer.pdf": "PDF",
+  "no_text": "Ce PDF n'a pas pu être affiché.",
+  "invalid": "Ce fichier n'est pas un document PDF valide.",
+  "page_counter": "%{current} sur %{total}",
+  "fit_width": "Ajuster à la largeur",
+  "jump_placeholder": "Page n°",
+  "go": "Aller"
+}

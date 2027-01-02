@@ -103,6 +103,12 @@ impl Language {
                 .find(|(_, catalog_region)| catalog_region.as_deref() == Some(wanted))
                 .map(|(catalog, _)| Self(catalog))
         };
+        // Do not cross the Simplified/Traditional Chinese script boundary when
+        // an explicit Traditional script or region is requested and no
+        // Traditional catalog is present; fall back to English instead.
+        let explicit_traditional_zh = language == "zh"
+            && (script.as_deref() == Some("hant")
+                || matches!(region.as_deref(), Some("tw" | "hk" | "mo")));
         region
             .as_deref()
             .and_then(with_region)
@@ -118,7 +124,11 @@ impl Language {
                     .find(|(_, catalog_region)| catalog_region.is_none())
                     .map(|(catalog, _)| Self(catalog))
             })
-            .or_else(|| same_language.first().map(|(catalog, _)| Self(catalog)))
+            .or_else(|| {
+                (!explicit_traditional_zh)
+                    .then(|| same_language.first().map(|(catalog, _)| Self(catalog)))
+                    .flatten()
+            })
     }
 
     /// The language's name in itself, as the language menu shows it.
@@ -301,10 +311,24 @@ mod tests {
         assert_eq!(language("ja_JP.UTF-8").tag(), "ja");
         assert_eq!(language("en-GB").tag(), "en");
         assert_eq!(language("EN").tag(), "en");
-        assert_eq!(Language::from_tag("fr-FR"), None);
+        assert_eq!(language("de-DE").tag(), "de");
+        assert_eq!(language("fr-FR").tag(), "fr");
+        assert_eq!(language("ko-KR").tag(), "ko");
+        assert_eq!(language("zh").tag(), "zh-CN");
+        assert_eq!(language("zh-CN").tag(), "zh-CN");
+        assert_eq!(language("zh-Hans").tag(), "zh-CN");
+        assert_eq!(language("zh-SG").tag(), "zh-CN");
+        assert_eq!(Language::from_tag("zh-TW"), None);
+        assert_eq!(Language::from_tag("zh-Hant"), None);
+        assert_eq!(Language::from_tag("zh-Hant-HK"), None);
+        assert_eq!(Language::from_tag("xx-XX"), None);
         assert_eq!(Language::from_tag(""), None);
         assert_eq!(Language::all()[0], Language::ENGLISH);
         assert_eq!(language("ja").name(), "日本語");
+        assert_eq!(language("de").name(), "Deutsch");
+        assert_eq!(language("fr").name(), "Français");
+        assert_eq!(language("ko").name(), "한국어");
+        assert_eq!(language("zh-CN").name(), "简体中文");
         assert_eq!(Language::ENGLISH.name(), "English");
     }
 

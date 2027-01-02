@@ -260,9 +260,9 @@ current browser on the same hardware, with a network round-trip time of at most
 ### 2.6 Internationalization
 
 - The interface of the desktop and web clients and the server's pages and
-  emails are available in English and Japanese, and further languages can be
-  added as translations. The command-line client and the MCP server are in
-  English only.
+  emails are available in English, Japanese, German, French, Korean, and
+  Simplified Chinese, and further languages can be added as translations. The
+  command-line client and the MCP server are in English only.
 - Content supports all of Unicode, and text input supports input method editors
   on every platform.
 - The web client loads fonts for Japanese and other large scripts on demand.

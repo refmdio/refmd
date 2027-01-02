@@ -23,13 +23,26 @@ defmodule RefmdWeb.Plugs.Locale do
   @skipped_prefixes ~w(_refmd .well-known healthz readyz)
 
   # Each language's name in that language.
-  @names %{"en" => "English", "ja" => "日本語"}
+  @names %{
+    "en" => "English",
+    "de" => "Deutsch",
+    "fr" => "Français",
+    "ja" => "日本語",
+    "ko" => "한국어",
+    "zh_CN" => "简体中文"
+  }
 
   @doc "The supported languages: those with translations, English first."
   def locales do
     known = Gettext.known_locales(Refmd.Gettext)
     ["en" | Enum.sort(known -- ["en"])]
   end
+
+  @doc "Formats a Gettext locale tag (e.g. `zh_CN`) as a BCP 47 HTML `lang` attribute (`zh-CN`)."
+  def html_lang(locale) when is_binary(locale) and locale != "",
+    do: String.replace(locale, "_", "-")
+
+  def html_lang(_), do: "en"
 
   @impl true
   def init(opts), do: opts
@@ -90,7 +103,10 @@ defmodule RefmdWeb.Plugs.Locale do
       lang: nil
     }
 
-    [system | Enum.map(locales(), &%{choice: &1, label: Map.get(@names, &1, &1), lang: &1})]
+    [
+      system
+      | Enum.map(locales(), &%{choice: &1, label: Map.get(@names, &1, &1), lang: html_lang(&1)})
+    ]
     |> Enum.map(fn language ->
       query = conn.query_params |> Map.put("locale", language.choice) |> URI.encode_query()
 
@@ -100,15 +116,29 @@ defmodule RefmdWeb.Plugs.Locale do
     end)
   end
 
-  # A supported language for a tag: the exact tag (`pt_BR` for `pt-BR`), or
-  # its primary language.
+  # A supported language for a tag: the exact tag (`zh_CN` for `zh-CN`),
+  # script-implied region (`zh-Hans` -> `zh_CN`), or its primary language.
   defp supported(tag) when is_binary(tag) do
     locales = locales()
     normalized = String.replace(tag, "-", "_")
-    primary = normalized |> String.split("_") |> hd() |> String.downcase()
+    parts = String.split(normalized, "_")
+    primary = parts |> hd() |> String.downcase()
 
     Enum.find(locales, &(String.downcase(&1) == String.downcase(normalized))) ||
-      Enum.find(locales, &(&1 == primary))
+      Enum.find(locales, &(&1 == primary)) ||
+      case {primary, Enum.map(parts, &String.downcase/1)} do
+        {"zh", ["zh", "hans" | _]} ->
+          Enum.find(locales, &(&1 == "zh_CN"))
+
+        {"zh", ["zh", region | _]} when region in ["cn", "sg", "my"] ->
+          Enum.find(locales, &(&1 == "zh_CN"))
+
+        {"zh", ["zh"]} ->
+          Enum.find(locales, &(&1 == "zh_CN"))
+
+        _ ->
+          nil
+      end
   end
 
   defp supported(_), do: nil

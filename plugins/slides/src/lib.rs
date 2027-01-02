@@ -18,6 +18,10 @@ refmd_sdk::manifest!(include_str!("../manifest.json"));
 refmd_sdk::locales! {
     "en" => include_str!("../locales/en.json"),
     "ja" => include_str!("../locales/ja.json"),
+    "de" => include_str!("../locales/de.json"),
+    "fr" => include_str!("../locales/fr.json"),
+    "ko" => include_str!("../locales/ko.json"),
+    "zh-CN" => include_str!("../locales/zh-CN.json"),
 }
 
 refmd_sdk::templates! {

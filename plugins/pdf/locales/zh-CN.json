@@ -1,0 +1,11 @@
+{
+  "manifest.name": "PDF 查看器",
+  "manifest.description": "在 RefMD 中渲染和查看 PDF 附件。",
+  "viewer.pdf": "PDF",
+  "no_text": "无法渲染此 PDF。",
+  "invalid": "此文件不是有效的 PDF 文档。",
+  "page_counter": "第 %{current} / %{total} 页",
+  "fit_width": "适合宽度",
+  "jump_placeholder": "页码",
+  "go": "跳转"
+}

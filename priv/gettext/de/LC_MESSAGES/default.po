@@ -1,0 +1,525 @@
+## "msgid"s in this file come from POT (.pot) files.
+###
+### Do not add, change, or remove "msgid"s manually here as
+### they're tied to the ones in the corresponding POT file
+### (with the same domain).
+###
+### Use "mix gettext.extract --merge" or "mix gettext.merge"
+### to merge POT files into PO files.
+msgid ""
+msgstr ""
+"Language: de\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#: lib/refmd_web/controllers/login_html/code.html.heex:17
+#, elixir-autogen, elixir-format
+msgid "Code"
+msgstr "Code"
+
+#: lib/refmd_web/controllers/login_html/register.html.heex:35
+#, elixir-autogen, elixir-format
+msgid "Confirm password"
+msgstr "Passwort bestätigen"
+
+#: lib/refmd_web/controllers/login_controller.ex:154
+#: lib/refmd_web/controllers/login_html/register.html.heex:41
+#, elixir-autogen, elixir-format
+msgid "Create account"
+msgstr "Konto erstellen"
+
+#: lib/refmd_web/controllers/login_html/new.html.heex:112
+#, elixir-autogen, elixir-format
+msgid "Create an account"
+msgstr "Konto erstellen"
+
+#: lib/refmd_web/controllers/login_html/new.html.heex:13
+#: lib/refmd_web/controllers/login_html/register.html.heex:14
+#: lib/refmd_web/controllers/login_html/register.html.heex:50
+#, elixir-autogen, elixir-format
+msgid "Email"
+msgstr "E-Mail"
+
+#: lib/refmd_web/controllers/login_controller.ex:191
+#, elixir-autogen, elixir-format
+msgid "If the address can sign in, a code is on its way."
+msgstr "Wenn sich diese Adresse anmelden kann, ist ein Code unterwegs."
+
+#: lib/refmd_web/components/layouts.ex:38
+#, elixir-autogen, elixir-format
+msgid "Language"
+msgstr "Sprache"
+
+#: lib/refmd_web/controllers/login_html/password.html.heex:28
+#: lib/refmd_web/controllers/login_html/register.html.heex:24
+#, elixir-autogen, elixir-format
+msgid "Password"
+msgstr "Passwort"
+
+#: lib/refmd_web/controllers/login_controller.ex:253
+#: lib/refmd_web/controllers/login_controller.ex:258
+#: lib/refmd_web/controllers/login_controller.ex:272
+#, elixir-autogen, elixir-format
+msgid "Registration failed."
+msgstr "Registrierung fehlgeschlagen."
+
+#: lib/refmd_web/controllers/login_controller.ex:169
+#, elixir-autogen, elixir-format
+msgid "Registration with a password is not available."
+msgstr "Die Registrierung mit Passwort ist nicht verfügbar."
+
+#: lib/refmd_web/controllers/login_controller.ex:25
+#: lib/refmd_web/controllers/login_html/code.html.heex:24
+#: lib/refmd_web/controllers/login_html/password.html.heex:34
+#: lib/refmd_web/controllers/login_html/register.html.heex:61
+#, elixir-autogen, elixir-format
+msgid "Sign in"
+msgstr "Anmelden"
+
+#: lib/refmd_web/controllers/login_html/new.html.heex:2
+#, elixir-autogen, elixir-format
+msgid "Sign in to RefMD"
+msgstr "Bei RefMD anmelden"
+
+#: lib/refmd_web/controllers/login_html/new.html.heex:48
+#, elixir-autogen, elixir-format
+msgid "Sign in with a passkey"
+msgstr "Mit Passkey anmelden"
+
+#: lib/refmd_web/controllers/login_html/new.html.heex:98
+#, elixir-autogen, elixir-format
+msgid "Sign in with your organization"
+msgstr "Über Ihre Organisation anmelden"
+
+#: lib/refmd_web/controllers/auth_controller.ex:176
+#, elixir-autogen, elixir-format
+msgid "Sign-in with your organization failed."
+msgstr "Anmeldung über Ihre Organisation fehlgeschlagen."
+
+#: lib/refmd_web/controllers/login_controller.ex:138
+#: lib/refmd_web/controllers/login_controller.ex:209
+#, elixir-autogen, elixir-format
+msgid "The code is not correct or has expired."
+msgstr "Der Code ist ungültig oder abgelaufen."
+
+#: lib/refmd_web/controllers/login_controller.ex:67
+#, elixir-autogen, elixir-format
+msgid "The email address or password is not correct."
+msgstr "Die E-Mail-Adresse oder das Passwort ist falsch."
+
+#: lib/refmd_web/session.ex:50
+#, elixir-autogen, elixir-format
+msgid "This account is disabled."
+msgstr "Dieses Konto ist deaktiviert."
+
+#: lib/refmd/accounts/email.ex:43
+#, elixir-autogen, elixir-format
+msgid "You are invited to a RefMD workspace"
+msgstr "Sie wurden zu einem RefMD-Arbeitsbereich eingeladen"
+
+#: lib/refmd/accounts/email.ex:15
+#, elixir-autogen, elixir-format
+msgid "Your RefMD login code"
+msgstr "Ihr RefMD-Anmeldecode"
+
+#: lib/refmd/accounts/email.ex:17
+#, elixir-autogen, elixir-format
+msgid "Your RefMD login code is %{code}.\n\nIt is valid for 15 minutes. If you did not ask for it, you can ignore this email.\n"
+msgstr "Ihr RefMD-Anmeldecode lautet %{code}.\n\nEr ist 15 Minuten lang gültig. Wenn Sie ihn nicht angefordert haben, können Sie diese E-Mail ignorieren.\n"
+
+#: lib/refmd/accounts/email.ex:29
+#, elixir-autogen, elixir-format
+msgid "Confirm your RefMD email address"
+msgstr "Bestätigen Sie Ihre RefMD-E-Mail-Adresse"
+
+#: lib/refmd_web/session.ex:54
+#, elixir-autogen, elixir-format
+msgid "Confirm your email address first."
+msgstr "Bestätigen Sie zuerst Ihre E-Mail-Adresse."
+
+#: lib/refmd_web/controllers/login_controller.ex:165
+#: lib/refmd_web/controllers/login_controller.ex:176
+#, elixir-autogen, elixir-format
+msgid "Enter the code we sent to confirm your email address."
+msgstr "Geben Sie den Code ein, den wir zur Bestätigung Ihrer E-Mail-Adresse gesendet haben."
+
+#: lib/refmd/accounts/email.ex:31
+#, elixir-autogen, elixir-format
+msgid "Your RefMD confirmation code is %{code}.\n\nEnter it within 15 minutes to finish creating your account. If you did not create an account, you can ignore this email.\n"
+msgstr "Ihr RefMD-Bestätigungscode lautet %{code}.\n\nGeben Sie ihn innerhalb von 15 Minuten ein, um Ihr Konto fertigzustellen. Wenn Sie kein Konto erstellt haben, können Sie diese E-Mail ignorieren.\n"
+
+#: lib/refmd_web/controllers/consent_html/ask.html.heex:9
+#, elixir-autogen, elixir-format
+msgid "%{client} on this computer asks to sign in to your RefMD account. Allow it only if you just started signing in there."
+msgstr "%{client} auf diesem Computer möchte sich bei Ihrem RefMD-Konto anmelden. Erlauben Sie dies nur, wenn Sie die Anmeldung dort gerade selbst gestartet haben."
+
+#: lib/refmd_web/controllers/consent_html/ask.html.heex:27
+#, elixir-autogen, elixir-format
+msgid "Allow"
+msgstr "Erlauben"
+
+#: lib/refmd_web/controllers/consent_html/ask.html.heex:2
+#, elixir-autogen, elixir-format
+msgid "Allow %{client} to use your account?"
+msgstr "%{client} Zugriff auf Ihr Konto erlauben?"
+
+#: lib/refmd_web/controllers/consent_html/ask.html.heex:33
+#, elixir-autogen, elixir-format
+msgid "Deny"
+msgstr "Ablehnen"
+
+#: lib/refmd_web/controllers/consent_html/ask.html.heex:20
+#, elixir-autogen, elixir-format
+msgid "It is waiting on local port %{port}."
+msgstr "Es wartet auf dem lokalen Port %{port}."
+
+#: lib/refmd/accounts/email.ex:56
+#, elixir-autogen, elixir-format
+msgid "A device was added to your RefMD account."
+msgstr "Ihrem RefMD-Konto wurde ein Gerät hinzugefügt."
+
+#: lib/refmd/accounts/email.ex:57
+#, elixir-autogen, elixir-format
+msgid "A device was removed from your RefMD account."
+msgstr "Ein Gerät wurde aus Ihrem RefMD-Konto entfernt."
+
+#: lib/refmd/accounts/email.ex:68
+#, elixir-autogen, elixir-format
+msgid "If you did not do this, sign in from a device you trust, remove the devices you do not recognize, and change how you sign in."
+msgstr "Wenn Sie dies nicht veranlasst haben, melden Sie sich von einem vertrauenswürdigen Gerät an, entfernen Sie unbekannte Geräte und ändern Sie Ihre Anmeldemethoden."
+
+#: lib/refmd/accounts/email.ex:64
+#, elixir-autogen, elixir-format
+msgid "Security notice for your RefMD account"
+msgstr "Sicherheitshinweis zu Ihrem RefMD-Konto"
+
+#: lib/refmd/accounts/email.ex:58
+#, elixir-autogen, elixir-format
+msgid "The identity key of your RefMD account was replaced."
+msgstr "Der Identitätsschlüssel Ihres RefMD-Kontos wurde ersetzt."
+
+#: lib/refmd_web/controllers/login_controller.ex:268
+#, elixir-autogen, elixir-format
+msgid "Registration on this server needs an invitation."
+msgstr "Für die Registrierung auf diesem Server ist eine Einladung erforderlich."
+
+#: lib/refmd_web/controllers/login_controller.ex:261
+#, elixir-autogen, elixir-format
+msgid "The password needs at least 12 characters."
+msgstr "Das Passwort muss mindestens 12 Zeichen lang sein."
+
+#: lib/refmd_web/controllers/login_controller.ex:264
+#, elixir-autogen, elixir-format
+msgid "The two passwords do not match."
+msgstr "Die beiden Passwörter stimmen nicht überein."
+
+#: lib/refmd_web/controllers/login_controller.ex:269
+#, elixir-autogen, elixir-format
+msgid "This email address cannot be registered."
+msgstr "Diese E-Mail-Adresse kann nicht registriert werden."
+
+#: lib/refmd_web/controllers/error_html.ex:47
+#, elixir-autogen, elixir-format
+msgid "Back to sign-in"
+msgstr "Zurück zur Anmeldung"
+
+#: lib/refmd_web/controllers/error_html.ex:15
+#, elixir-autogen, elixir-format
+msgid "This page has expired. Go back, reload the page, and try again."
+msgstr "Diese Seite ist abgelaufen. Gehen Sie zurück, laden Sie die Seite neu und versuchen Sie es erneut."
+
+#: lib/refmd_web/controllers/consent_controller.ex:41
+#, elixir-autogen, elixir-format
+msgid "Allow access"
+msgstr "Zugriff erlauben"
+
+#: lib/refmd_web/controllers/error_html.ex:20
+#, elixir-autogen, elixir-format
+msgid "Not found"
+msgstr "Nicht gefunden"
+
+#: lib/refmd_web/controllers/error_html.ex:14
+#, elixir-autogen, elixir-format
+msgid "Page expired"
+msgstr "Seite abgelaufen"
+
+#: lib/refmd_web/controllers/error_html.ex:26
+#, elixir-autogen, elixir-format
+msgid "Something went wrong. Try again in a moment."
+msgstr "Etwas ist schiefgelaufen. Versuchen Sie es gleich noch einmal."
+
+#: lib/refmd_web/controllers/error_html.ex:20
+#, elixir-autogen, elixir-format
+msgid "This page does not exist."
+msgstr "Diese Seite existiert nicht."
+
+#: lib/refmd_web/controllers/login_html/register.html.heex:28
+#, elixir-autogen, elixir-format
+msgid "At least 12 characters."
+msgstr "Mindestens 12 Zeichen."
+
+#: lib/refmd_web/controllers/login_html/register.html.heex:57
+#, elixir-autogen, elixir-format
+msgid "Email me a code"
+msgstr "Code per E-Mail senden"
+
+#: lib/refmd_web/controllers/login_html/new.html.heex:26
+#, elixir-autogen, elixir-format
+msgid "Other ways to sign in"
+msgstr "Andere Anmeldemethoden"
+
+#: lib/refmd_web/controllers/login_html/new.html.heex:29
+#, elixir-autogen, elixir-format
+msgid "or"
+msgstr "oder"
+
+#: lib/refmd_web/views/publication/html.ex:15
+#, elixir-autogen, elixir-format
+msgid "This page is not published."
+msgstr "Diese Seite ist nicht veröffentlicht."
+
+#: lib/refmd/accounts/email.ex:45
+#, elixir-autogen, elixir-format
+msgid "A member of a RefMD workspace invited you to join it.\n\nCreate your account at %{url}. Once you have created it, you are added to the workspace.\n"
+msgstr "Ein Mitglied eines RefMD-Arbeitsbereichs hat Sie eingeladen.\n\nErstellen Sie Ihr Konto unter %{url}. Sobald Ihr Konto erstellt ist, werden Sie dem Arbeitsbereich hinzugefügt.\n"
+
+#: lib/refmd_web/controllers/login_html/register.html.heex:61
+#, elixir-autogen, elixir-format
+msgid "Already have an account?"
+msgstr "Haben Sie bereits ein Konto?"
+
+#: lib/refmd_web/controllers/login_html/password.html.heex:8
+#: lib/refmd_web/controllers/login_html/reset_password.html.heex:8
+#, elixir-autogen, elixir-format
+msgid "Change"
+msgstr "Ändern"
+
+#: lib/refmd_web/controllers/login_html/new.html.heex:19
+#, elixir-autogen, elixir-format
+msgid "Continue"
+msgstr "Weiter"
+
+#: lib/refmd_web/controllers/login_html/register.html.heex:3
+#, elixir-autogen, elixir-format
+msgid "Create your RefMD account"
+msgstr "RefMD-Konto erstellen"
+
+#: lib/refmd_web/controllers/login_controller.ex:157
+#, elixir-autogen, elixir-format
+msgid "Creating an account is not available on this server."
+msgstr "Die Kontoerstellung ist auf diesem Server nicht verfügbar."
+
+#: lib/refmd_web/controllers/login_html/password.html.heex:48
+#, elixir-autogen, elixir-format
+msgid "Email me a sign-in code instead"
+msgstr "Stattdessen Anmeldecode per E-Mail senden"
+
+#: lib/refmd_web/controllers/login_controller.ex:49
+#: lib/refmd_web/controllers/login_html/password.html.heex:3
+#, elixir-autogen, elixir-format
+msgid "Enter your password"
+msgstr "Passwort eingeben"
+
+#: lib/refmd_web/controllers/login_controller.ex:196
+#: lib/refmd_web/controllers/login_html/code.html.heex:3
+#, elixir-autogen, elixir-format
+msgid "Enter your sign-in code"
+msgstr "Anmeldecode eingeben"
+
+#: lib/refmd_web/controllers/login_html/new.html.heex:112
+#, elixir-autogen, elixir-format
+msgid "New to RefMD?"
+msgstr "Neu bei RefMD?"
+
+#: lib/refmd_web/controllers/login_html/register.html.heex:5
+#, elixir-autogen, elixir-format
+msgid "On this server, only invited email addresses can create an account."
+msgstr "Auf diesem Server können nur eingeladene E-Mail-Adressen ein Konto erstellen."
+
+#: lib/refmd_web/controllers/login_html/code.html.heex:26
+#: lib/refmd_web/controllers/login_html/reset_password.html.heex:51
+#, elixir-autogen, elixir-format
+msgid "Send a new code"
+msgstr "Neuen Code senden"
+
+#: lib/refmd_web/controllers/login_controller.ex:38
+#, elixir-autogen, elixir-format
+msgid "Signing in with an email address is not available."
+msgstr "Die Anmeldung mit einer E-Mail-Adresse ist nicht verfügbar."
+
+#: lib/refmd_web/controllers/login_html/code.html.heex:31
+#, elixir-autogen, elixir-format
+msgid "Use another email address"
+msgstr "Andere E-Mail-Adresse verwenden"
+
+#: lib/refmd_web/controllers/login_html/register.html.heex:53
+#, elixir-autogen, elixir-format
+msgid "We email you a code that creates your account."
+msgstr "Wir senden Ihnen per E-Mail einen Code, mit dem Ihr Konto erstellt wird."
+
+#: lib/refmd_web/controllers/login_html/code.html.heex:6
+#, elixir-autogen, elixir-format
+msgid "We sent it to %{email}. It works for 15 minutes."
+msgstr "Wir haben ihn an %{email} gesendet. Er ist 15 Minuten gültig."
+
+#: lib/refmd_web/plugs/locale.ex:89
+#, elixir-autogen, elixir-format
+msgid "System"
+msgstr "System"
+
+#: lib/refmd_web/components/layouts/root.html.heex:42
+#, elixir-autogen, elixir-format
+msgid "Loading RefMD…"
+msgstr "RefMD wird geladen…"
+
+#: lib/refmd/accounts/email.ex:79
+#, elixir-autogen, elixir-format
+msgid "Confirm deleting your RefMD account"
+msgstr "Löschung Ihres RefMD-Kontos bestätigen"
+
+#: lib/refmd_web/controllers/login_html/reset_password.html.heex:39
+#, elixir-autogen, elixir-format
+msgid "Confirm new password"
+msgstr "Neues Passwort bestätigen"
+
+#: lib/refmd/accounts/email.ex:118
+#, elixir-autogen, elixir-format
+msgid "Confirm your new RefMD email address"
+msgstr "Neue RefMD-E-Mail-Adresse bestätigen"
+
+#: lib/refmd_web/views/publication/html.ex:232
+#, elixir-autogen, elixir-format
+msgid "Contents"
+msgstr "Inhalt"
+
+#: lib/refmd_web/controllers/auth_controller.ex:172
+#, elixir-autogen, elixir-format
+msgid "Could not link the external sign-in provider."
+msgstr "Der externe Anmeldeanbieter konnte nicht verknüpft werden."
+
+#: lib/refmd_web/controllers/login_html/password.html.heex:40
+#, elixir-autogen, elixir-format
+msgid "Forgot your password?"
+msgstr "Passwort vergessen?"
+
+#: lib/refmd_web/controllers/login_controller.ex:83
+#, elixir-autogen, elixir-format
+msgid "If an account exists for that address, a reset code is on its way."
+msgstr "Wenn für diese Adresse ein Konto existiert, ist ein Zurücksetzungscode unterwegs."
+
+#: lib/refmd_web/controllers/login_html/reset_password.html.heex:29
+#, elixir-autogen, elixir-format
+msgid "New password"
+msgstr "Neues Passwort"
+
+#: lib/refmd_web/controllers/login_html/reset_password.html.heex:45
+#, elixir-autogen, elixir-format
+msgid "Reset password"
+msgstr "Passwort zurücksetzen"
+
+#: lib/refmd/accounts/email.ex:104
+#, elixir-autogen, elixir-format
+msgid "Reset your RefMD password"
+msgstr "RefMD-Passwort zurücksetzen"
+
+#: lib/refmd_web/controllers/login_controller.ex:97
+#: lib/refmd_web/controllers/login_html/reset_password.html.heex:3
+#, elixir-autogen, elixir-format
+msgid "Reset your password"
+msgstr "Passwort zurücksetzen"
+
+#: lib/refmd_web/controllers/login_html/new.html.heex:96
+#, elixir-autogen, elixir-format
+msgid "Sign in with %{provider}"
+msgstr "Mit %{provider} anmelden"
+
+#: lib/refmd_web/controllers/login_html/new.html.heex:107
+#, elixir-autogen, elixir-format
+msgid "Sign in with GitHub"
+msgstr "Mit GitHub anmelden"
+
+#: lib/refmd_web/controllers/consent_html/ask.html.heex:37
+#, elixir-autogen, elixir-format
+msgid "Sign in with another account"
+msgstr "Mit einem anderen Konto anmelden"
+
+#: lib/refmd_web/controllers/consent_html/ask.html.heex:5
+#, elixir-autogen, elixir-format
+msgid "Signed in as %{email}."
+msgstr "Angemeldet als %{email}."
+
+#: lib/refmd_web/views/publication/html.ex:46
+#: lib/refmd_web/views/publication/html.ex:236
+#, elixir-autogen, elixir-format
+msgid "Skip to content"
+msgstr "Zum Inhalt springen"
+
+#: lib/refmd_web/controllers/consent_html/ask.html.heex:15
+#, elixir-autogen, elixir-format
+msgid "Step 1 of 2: allowing this connects the client to your account. If this is a new device, you will next approve sharing encryption keys from an existing RefMD desktop app or signed-in browser tab."
+msgstr "Schritt 1 von 2: Durch das Erlauben wird der Client mit Ihrem Konto verbunden. Wenn es sich um ein neues Gerät handelt, bestätigen Sie als Nächstes die Freigabe der Verschlüsselungsschlüssel in einer bestehenden RefMD-Desktop-App oder einem angemeldeten Browser-Tab."
+
+#: lib/refmd/accounts/email.ex:134
+#, elixir-autogen, elixir-format
+msgid "The email address on your RefMD account was changed to %{new_email}.\n\nIf you did not make this change, contact your server administrator immediately.\n"
+msgstr "Die E-Mail-Adresse Ihres RefMD-Kontos wurde in %{new_email} geändert.\n\nWenn Sie diese Änderung nicht vorgenommen haben, wenden Sie sich umgehend an Ihre Serveradministration.\n"
+
+#: lib/refmd_web/controllers/auth_controller.ex:69
+#: lib/refmd_web/controllers/auth_controller.ex:147
+#, elixir-autogen, elixir-format
+msgid "The external account email does not match your signed-in account."
+msgstr "Die E-Mail-Adresse des externen Kontos stimmt nicht mit Ihrem angemeldeten Konto überein."
+
+#: lib/refmd_web/controllers/login_controller.ex:131
+#, elixir-autogen, elixir-format
+msgid "The password confirmation does not match."
+msgstr "Die Passwortbestätigung stimmt nicht überein."
+
+#: lib/refmd_web/controllers/login_controller.ex:124
+#, elixir-autogen, elixir-format
+msgid "The password must be at least 12 characters."
+msgstr "Das Passwort muss mindestens 12 Zeichen lang sein."
+
+#: lib/refmd_web/views/publication/html.ex:397
+#, elixir-autogen, elixir-format
+msgid "Updated"
+msgstr "Aktualisiert"
+
+#: lib/refmd_web/controllers/login_html/reset_password.html.heex:18
+#, elixir-autogen, elixir-format
+msgid "Verification code"
+msgstr "Bestätigungscode"
+
+#: lib/refmd/accounts/email.ex:95
+#, elixir-autogen, elixir-format
+msgid "Your RefMD account and its personal workspaces have been permanently deleted.\n"
+msgstr "Ihr RefMD-Konto und die zugehörigen persönlichen Arbeitsbereiche wurden endgültig gelöscht.\n"
+
+#: lib/refmd/accounts/email.ex:81
+#, elixir-autogen, elixir-format
+msgid "Your RefMD account deletion confirmation code is %{code}.\n\nIt is valid for 15 minutes. If you did not request account deletion, ignore this email and secure your account.\n"
+msgstr "Ihr Bestätigungscode zum Löschen Ihres RefMD-Kontos lautet %{code}.\n\nEr ist 15 Minuten lang gültig. Wenn Sie keine Kontolöschung angefordert haben, ignorieren Sie diese E-Mail und sichern Sie Ihr Konto.\n"
+
+#: lib/refmd/accounts/email.ex:93
+#, elixir-autogen, elixir-format
+msgid "Your RefMD account has been deleted"
+msgstr "Ihr RefMD-Konto wurde gelöscht"
+
+#: lib/refmd/accounts/email.ex:132
+#, elixir-autogen, elixir-format
+msgid "Your RefMD email address was changed"
+msgstr "Ihre RefMD-E-Mail-Adresse wurde geändert"
+
+#: lib/refmd/accounts/email.ex:120
+#, elixir-autogen, elixir-format
+msgid "Your RefMD email change confirmation code is %{code}.\n\nEnter it within 15 minutes to update your account email address. If you did not request this, you can ignore this email.\n"
+msgstr "Ihr Bestätigungscode zum Ändern Ihrer RefMD-E-Mail-Adresse lautet %{code}.\n\nGeben Sie ihn innerhalb von 15 Minuten ein, um Ihre E-Mail-Adresse zu aktualisieren. Wenn Sie dies nicht angefordert haben, können Sie diese E-Mail ignorieren.\n"
+
+#: lib/refmd/accounts/email.ex:106
+#, elixir-autogen, elixir-format
+msgid "Your RefMD password reset code is %{code}.\n\nIt is valid for 15 minutes. If you did not request a password reset, you can ignore this email.\n"
+msgstr "Ihr Code zum Zurücksetzen Ihres RefMD-Passworts lautet %{code}.\n\nEr ist 15 Minuten lang gültig. Wenn Sie kein Zurücksetzen des Passworts angefordert haben, können Sie diese E-Mail ignorieren.\n"
+
+#: lib/refmd_web/controllers/login_controller.ex:118
+#, elixir-autogen, elixir-format
+msgid "Your password has been updated."
+msgstr "Ihr Passwort wurde aktualisiert."

@@ -76,86 +76,246 @@ fn run() -> Result<(), Failure> {
 
     std::fs::create_dir_all(&out)?;
     let mut files: BTreeSet<String> = ["manifest.json".to_owned()].into();
-    let mut entries = Vec::new();
-    let mut fonts = Vec::new();
-    let mut total = 0;
+
+    struct LoadedFont {
+        source: Vec<u8>,
+        family: String,
+        available: BTreeMap<u32, u16>,
+        language: Option<String>,
+        interface_points: BTreeSet<u32>,
+        groups: Vec<String>,
+        url: String,
+        sha256: String,
+        license: String,
+        license_file: String,
+    }
+
+    struct EmittedSubset {
+        file: String,
+        sha384: String,
+        size: usize,
+        points: Vec<u32>,
+        family: String,
+        language: Option<String>,
+        languages: BTreeSet<String>,
+    }
+
+    let mut loaded = Vec::new();
     for spec in plan["fonts"].as_array().ok_or("the plan has no fonts")? {
         let source = std::fs::read(text(spec, "source")?)?;
         let font = Font::read(&source)?;
         let family = font.family().unwrap_or(text(spec, "family")?);
         let available = font.mappings()?;
-        let mut remaining: BTreeSet<u32> = available
+        let language = spec["language"].as_str().map(str::to_owned);
+        let groups: Vec<String> = spec["groups"]
+            .as_array()
+            .ok_or("a font has no groups")?
+            .iter()
+            .map(|group| {
+                group
+                    .as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| "a group is not a name".into())
+            })
+            .collect::<Result<_, Failure>>()?;
+        let interface_points = if groups.iter().any(|g| g == "interface") {
+            let catalog = std::fs::read_to_string(text(spec, "catalog")?)?;
+            let lang = language
+                .as_deref()
+                .ok_or("the interface group needs a language")?;
+            interface_code_points(&catalog, lang).into_iter().collect()
+        } else {
+            BTreeSet::new()
+        };
+        loaded.push(LoadedFont {
+            source,
+            family,
+            available,
+            language,
+            interface_points,
+            groups,
+            url: text(spec, "url")?,
+            sha256: text(spec, "sha256")?,
+            license: text(spec, "license")?,
+            license_file: text(spec, "license_file")?,
+        });
+    }
+
+    let mut emitted: Vec<EmittedSubset> = Vec::new();
+    let mut fonts = Vec::new();
+    let mut total = 0;
+
+    let emit_subset = |font: &Font<'_>,
+                       available: &BTreeMap<u32, u16>,
+                       family: &str,
+                       group: &str,
+                       points: Vec<u32>,
+                       interface: Option<&str>,
+                       covered: &mut BTreeSet<u32>,
+                       files: &mut BTreeSet<String>,
+                       total: &mut usize,
+                       emitted: &mut Vec<EmittedSubset>|
+     -> Result<(), Failure> {
+        if points.is_empty() {
+            return Ok(());
+        }
+        let mut glyphs = vec![0u16];
+        for point in &points {
+            let glyph = available[point];
+            if !glyphs.contains(&glyph) {
+                glyphs.push(glyph);
+            }
+        }
+        let mut data = font.subset(&glyphs)?;
+        line.apply(&mut data)?;
+        let digest = Sha384::digest(&data);
+        let name = format!("{}.otf", hex(&digest[..16]));
+        write(&out.join(&name), &data)?;
+        gzip(&out.join(format!("{name}.gz")), &data)?;
+        files.extend([name.clone(), format!("{name}.gz")]);
+        eprintln!(
+            "{family} {group}: {name}, {} code points, {} KB",
+            points.len(),
+            data.len() / 1024
+        );
+        *total += data.len();
+        covered.extend(points.iter().copied());
+        let mut languages = BTreeSet::new();
+        if let Some(lang) = interface {
+            languages.insert(lang.to_owned());
+        }
+        emitted.push(EmittedSubset {
+            file: name,
+            sha384: hex(&digest),
+            size: data.len(),
+            points,
+            family: family.to_owned(),
+            language: interface.map(str::to_owned),
+            languages,
+        });
+        Ok(())
+    };
+
+    // Pass 1: emit every font's `interface` subset before any body groups so
+    // shared ideographs (e.g. between `ja` and `zh-CN`) stay in interface
+    // subsets rather than getting scattered across body chunks, while keeping
+    // all subset ranges strictly disjoint.
+    for item in &loaded {
+        if !item.groups.iter().any(|g| g == "interface") {
+            continue;
+        }
+        let font = Font::read(&item.source)?;
+        let mut remaining: BTreeSet<u32> = item
+            .available
             .keys()
             .copied()
             .filter(|point| !covered.contains(point))
             .collect();
-        let language = spec["language"].as_str();
-        for group in spec["groups"].as_array().ok_or("a font has no groups")? {
-            let group = group.as_str().ok_or("a group is not a name")?;
-            let (parts, interface) = match group {
-                "interface" => {
-                    let catalog = std::fs::read_to_string(text(spec, "catalog")?)?;
-                    let language = language.ok_or("the interface group needs a language")?;
-                    let points = take(&mut remaining, interface_code_points(&catalog, language));
-                    (vec![points], Some(language))
-                }
+        let points = take(&mut remaining, item.interface_points.iter().copied());
+        emit_subset(
+            &font,
+            &item.available,
+            &item.family,
+            "interface",
+            points,
+            item.language.as_deref(),
+            &mut covered,
+            &mut files,
+            &mut total,
+            &mut emitted,
+        )?;
+    }
+
+    // Tag every interface subset with every interface language whose catalog
+    // uses any of its code points, so `wanted_for_language` preloads 100% of
+    // that language's UI characters before first paint.
+    for item in &loaded {
+        let Some(lang) = item.language.as_deref() else {
+            continue;
+        };
+        if item.interface_points.is_empty() {
+            continue;
+        }
+        for subset in &mut emitted {
+            if subset
+                .points
+                .iter()
+                .any(|point| item.interface_points.contains(point))
+            {
+                subset.languages.insert(lang.to_owned());
+            }
+        }
+    }
+
+    // Pass 2: emit all remaining body groups in font order.
+    for item in &loaded {
+        let font = Font::read(&item.source)?;
+        let mut remaining: BTreeSet<u32> = item
+            .available
+            .keys()
+            .copied()
+            .filter(|point| !covered.contains(point))
+            .collect();
+        for group in &item.groups {
+            if group == "interface" {
+                continue;
+            }
+            let parts = match group.as_str() {
                 "symbols" => {
                     let points: Vec<u32> = remaining
                         .iter()
                         .copied()
                         .filter(|point| *point < 0x3400 || (0xFF00..=0xFFEF).contains(point))
                         .collect();
-                    (vec![take(&mut remaining, points)], None)
+                    vec![take(&mut remaining, points)]
                 }
-                "jis-level-1" => (chunks(&take(&mut remaining, jis_levels().0)), None),
-                "jis-level-2" => (chunks(&take(&mut remaining, jis_levels().1)), None),
+                "jis-level-1" => chunks(&take(&mut remaining, jis_levels().0)),
+                "jis-level-2" => chunks(&take(&mut remaining, jis_levels().1)),
                 "rest" => {
                     let points: Vec<u32> = remaining.iter().copied().collect();
-                    (chunks(&take(&mut remaining, points)), None)
+                    chunks(&take(&mut remaining, points))
                 }
                 other => return Err(format!("unknown group {other}").into()),
             };
-            for points in parts.into_iter().filter(|points| !points.is_empty()) {
-                let mut glyphs = vec![0u16];
-                for point in &points {
-                    let glyph = available[point];
-                    if !glyphs.contains(&glyph) {
-                        glyphs.push(glyph);
-                    }
-                }
-                let mut data = font.subset(&glyphs)?;
-                line.apply(&mut data)?;
-                let digest = Sha384::digest(&data);
-                let name = format!("{}.otf", hex(&digest[..16]));
-                write(&out.join(&name), &data)?;
-                gzip(&out.join(format!("{name}.gz")), &data)?;
-                files.extend([name.clone(), format!("{name}.gz")]);
-                eprintln!(
-                    "{family} {group}: {name}, {} code points, {} KB",
-                    points.len(),
-                    data.len() / 1024
-                );
-                total += data.len();
-                covered.extend(points.iter().copied());
-                entries.push(serde_json::json!({
-                    "file": name,
-                    "sha384": hex(&digest),
-                    "size": data.len(),
-                    "ranges": ranges(&points),
-                    "language": interface,
-                    "family": family,
-                }));
+            for points in parts {
+                emit_subset(
+                    &font,
+                    &item.available,
+                    &item.family,
+                    group,
+                    points,
+                    None,
+                    &mut covered,
+                    &mut files,
+                    &mut total,
+                    &mut emitted,
+                )?;
             }
         }
-        let license_file = text(spec, "license_file")?;
-        std::fs::copy(text(spec, "license")?, out.join(&license_file))?;
-        files.insert(license_file.clone());
+        std::fs::copy(&item.license, out.join(&item.license_file))?;
+        files.insert(item.license_file.clone());
         fonts.push(serde_json::json!({
-            "family": family,
-            "source": { "url": text(spec, "url")?, "sha256": text(spec, "sha256")? },
-            "license": license_file,
+            "family": item.family,
+            "source": { "url": item.url, "sha256": item.sha256 },
+            "license": item.license_file,
         }));
     }
+
+    let entries: Vec<Value> = emitted
+        .into_iter()
+        .map(|subset| {
+            let languages: Vec<String> = subset.languages.into_iter().collect();
+            serde_json::json!({
+                "file": subset.file,
+                "sha384": subset.sha384,
+                "size": subset.size,
+                "ranges": ranges(&subset.points),
+                "language": subset.language,
+                "languages": languages,
+                "family": subset.family,
+            })
+        })
+        .collect();
     let manifest = serde_json::json!({ "fonts": fonts, "subsets": entries });
     write(&out.join("manifest.json"), manifest.to_string().as_bytes())?;
     for entry in std::fs::read_dir(&out)? {

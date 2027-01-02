@@ -1,0 +1,14 @@
+{
+  "manifest.name": "文档转换器",
+  "manifest.description": "将文档导出为 HTML、PDF、Word (DOCX)、EPUB、LaTeX、Typst、ODT、reStructuredText 和纯文本，并支持将这些格式导入为 Markdown。",
+  "format.html": "HTML (.html)",
+  "format.pdf": "PDF (.pdf)",
+  "format.docx": "Word (.docx)",
+  "format.epub": "EPUB (.epub)",
+  "format.latex": "LaTeX (.tex)",
+  "format.typst": "Typst (.typ)",
+  "format.odt": "OpenDocument (.odt)",
+  "format.rst": "reStructuredText (.rst)",
+  "format.txt": "纯文本 (.txt)",
+  "format.import": "转换为 Markdown"
+}

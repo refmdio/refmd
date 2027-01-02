@@ -392,6 +392,29 @@ defmodule RefmdWeb.Plugs.PublicSurfaceTest do
       assert_email_sent(to: [{"", new_email}])
     end
 
+    test "Locale plug resolves supported languages and emits BCP 47 HTML lang attributes" do
+      for {header, expected_locale, expected_lang} <- [
+            {"de-DE,de;q=0.9", "de", "de"},
+            {"fr-FR,fr;q=0.9", "fr", "fr"},
+            {"ko-KR,ko;q=0.9", "ko", "ko"},
+            {"zh-CN,zh;q=0.9", "zh_CN", "zh-CN"},
+            {"zh-Hans-SG", "zh_CN", "zh-CN"},
+            {"zh-SG", "zh_CN", "zh-CN"},
+            {"zh-TW", "en", "en"},
+            {"zh-Hant-HK", "en", "en"}
+          ] do
+        conn =
+          build_conn()
+          |> put_req_header("accept-language", header)
+          |> get("/login")
+
+        assert conn.assigns.locale == expected_locale
+        assert conn.resp_body =~ ~r/<html[^>]*\blang="#{Regex.escape(expected_lang)}"/
+      end
+
+      assert RefmdWeb.Plugs.Locale.html_lang("zh_CN") == "zh-CN"
+    end
+
     test "GET /api/git-relay/connect rejects cross-origin browser upgrades" do
       cross_origin =
         build_conn()

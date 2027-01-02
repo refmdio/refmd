@@ -428,8 +428,14 @@ defmodule RefmdWeb.PublicationControllerTest do
         "https://refmd.io/p/toc-doc"
       )
 
-    assert html_nil =~ ~s(property="og:locale" content="fr")
+    assert html_nil =~ ~s(property="og:locale" content="fr_FR")
     assert html_nil =~ ~s(property="og:image" content="https://refmd.io/p/toc-doc/og.png")
+
+    html_zh = HTML.page(%{pub_base | language: "zh-CN"}, "https://refmd.io/p/toc-doc")
+    assert html_zh =~ ~s(property="og:locale" content="zh_CN")
+
+    html_other = HTML.page(%{pub_base | language: "es"}, "https://refmd.io/p/toc-doc")
+    assert html_other =~ ~s(property="og:locale" content="es")
 
     rss_nil =
       HTML.rss_feed(

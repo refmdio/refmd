@@ -1,0 +1,11 @@
+{
+  "manifest.name": "PDF-Betrachter",
+  "manifest.description": "Zeigt PDF-Anhänge direkt in RefMD an.",
+  "viewer.pdf": "PDF",
+  "no_text": "Dieses PDF konnte nicht dargestellt werden.",
+  "invalid": "Diese Datei ist kein gültiges PDF-Dokument.",
+  "page_counter": "%{current} von %{total}",
+  "fit_width": "An Breite anpassen",
+  "jump_placeholder": "Seite",
+  "go": "Öffnen"
+}
