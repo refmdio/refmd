@@ -894,8 +894,18 @@ fn rotate_resource_keys_if_needed(
         new_rk_rows.push((*res, item.key_id, new_rk));
         items.push(item);
     }
-    let batch = ResourceKeysV2::sign(workspace, wrap_wk_id, signer.clone(), items, signing)?;
-    objects.push(AnyObject::ResourceKeysV2(batch).to_object());
+    // Keep each ResourceKeysV2 object well below the 8 MiB MAX_STRUCTURE_SIZE
+    // wire limit even when rotating 10,000+ resources with multiple key parents.
+    const MAX_RESOURCE_KEYS_PER_BATCH: usize = 2_000;
+    let mut drain = items.into_iter();
+    loop {
+        let chunk: Vec<_> = drain.by_ref().take(MAX_RESOURCE_KEYS_PER_BATCH).collect();
+        if chunk.is_empty() {
+            break;
+        }
+        let batch = ResourceKeysV2::sign(workspace, wrap_wk_id, signer.clone(), chunk, signing)?;
+        objects.push(AnyObject::ResourceKeysV2(batch).to_object());
+    }
     Ok(())
 }
 

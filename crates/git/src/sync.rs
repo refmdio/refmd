@@ -526,6 +526,7 @@ async fn run(
             workspace,
             locals: &locals,
             remote_files: &remote_files,
+            previous_files: &state.files,
             pushed_to_remote,
         },
         plan.files,
@@ -747,6 +748,7 @@ struct ApplyPlanParams<'a> {
     workspace: &'a str,
     locals: &'a BTreeMap<String, Local>,
     remote_files: &'a BTreeMap<String, File>,
+    previous_files: &'a BTreeMap<String, FileState>,
     pushed_to_remote: bool,
 }
 
@@ -761,6 +763,7 @@ async fn apply_plan_to_workspace(
         workspace,
         locals,
         remote_files,
+        previous_files,
         pushed_to_remote,
     } = params;
     let mut created_documents = Vec::new();
@@ -806,6 +809,17 @@ async fn apply_plan_to_workspace(
                     location: planned.location,
                 },
             );
+        } else if let Some((old_path, old_state)) = previous_files
+            .iter()
+            .find(|(_, prev)| prev.document == document)
+            && remote_files.contains_key(old_path)
+        {
+            // A tracked document was renamed locally while push was held for
+            // conflicts: keep its previous remote path tracking so the next
+            // sync still sees a rename instead of importing a duplicate.
+            new_files
+                .entry(old_path.clone())
+                .or_insert_with(|| old_state.clone());
         }
     }
     if !created_documents.is_empty() {
