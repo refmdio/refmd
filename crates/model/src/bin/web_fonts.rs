@@ -1,5 +1,4 @@
-//! Builds the font subsets the web client loads on demand (docs/technology.md,
-//! section 3.2), from fonts already downloaded and checked
+//! Builds the font subsets the web client loads on demand, from fonts already downloaded and checked
 //! (`mix refmd.web_fonts`), as a plan lists them. Each font's code points
 //! that the bundled Latin font and the fonts before it do not cover are split
 //! into OpenType subsets with allsorts, by the font's groups, most needed

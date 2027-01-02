@@ -88,8 +88,7 @@ defmodule RefmdWeb.Router do
     post "/auth/user/:provider/callback", AuthController, :callback
   end
 
-  # Published pages: plaintext documents without scripts (docs/sync.md,
-  # section 8.4). Operators serve them from a separate origin.
+  # Published pages: plaintext documents without scripts. Operators serve them from a separate origin.
   scope "/p", RefmdWeb do
     get "/site/:site_slug", PublicationController, :site
     get "/site/:site_slug/feed.xml", PublicationController, :site_feed

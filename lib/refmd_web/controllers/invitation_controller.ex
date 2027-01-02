@@ -1,7 +1,6 @@
 defmodule RefmdWeb.InvitationController do
   @moduledoc """
-  Authenticated JSON endpoints for workspace invitations (`docs/sync.md`,
-  section 11.3): listing received/held invitations, declining, creating, and
+  Authenticated JSON endpoints for workspace invitations: listing received/held invitations, declining, creating, and
   resending invitation emails.
   """
 
@@ -39,7 +38,7 @@ defmodule RefmdWeb.InvitationController do
 
   @doc """
   The invitations the server holds for a workspace, for its members who may
-  add members (docs/sync.md, section 11.3). Clients check each signed
+  add members. Clients check each signed
   invitation themselves.
   """
   def index(conn, %{"workspace" => workspace}) do
@@ -67,8 +66,7 @@ defmodule RefmdWeb.InvitationController do
   def index(conn, _params), do: bad_request(conn)
 
   @doc """
-  Records an invitation that a device of a member who may add members signed
-  (docs/sync.md, section 11.3), and emails the address. If the address already
+  Records an invitation that a device of a member who may add members signed, and emails the address. If the address already
   belongs to an account, the managers' devices are told at once instead.
   """
   def create(conn, %{"workspace" => workspace, "invitation" => encoded})

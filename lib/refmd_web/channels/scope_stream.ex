@@ -1,7 +1,6 @@
 defmodule RefmdWeb.ScopeStream do
   @moduledoc """
-  Catch-up and live delivery of a scope's objects to one channel
-  (`docs/sync.md`, section 4.1).
+  Catch-up and live delivery of a scope's objects to one channel.
 
   Catch-up reads object metadata in pages and loads and pushes the bytes of
   the visible objects 4 MiB at a time, pausing while the connection is
@@ -213,8 +212,7 @@ defmodule RefmdWeb.ScopeStream do
     end
   end
 
-  # Notifications one sender may submit to one workspace (docs/sync.md,
-  # section 13): enough for mentioning every member of a large workspace
+  # Notifications one sender may submit to one workspace: enough for mentioning every member of a large workspace
   # several times, few enough that a member or guest cannot flood the others.
   @notification_limits [{:timer.minutes(1), 200}, {:timer.hours(1), 1_000}]
 

@@ -1,5 +1,4 @@
-//! Editor extensions and inline parts (docs/plugins.md, sections 6.4 and
-//! 6.5): block context detection for `editor.key`, edit application, paste
+//! Editor extensions and inline parts: block context detection for `editor.key`, edit application, paste
 //! MIME matching for `editor.paste`, `decoration.activate`, and inline
 //! pattern matching outside code blocks for `inline.render`.
 

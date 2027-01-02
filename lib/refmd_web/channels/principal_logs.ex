@@ -1,7 +1,7 @@
 defmodule RefmdWeb.PrincipalLogs do
   @moduledoc """
   The account log records of a workspace's principals, which its members and
-  guests need to verify signers (`docs/sync.md`, sections 4.3 and 9.3): served
+  guests need to verify signers: served
   on request, and pushed as `account_records` events when a log grows.
   """
 

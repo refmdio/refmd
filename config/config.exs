@@ -8,7 +8,7 @@
 import Config
 
 # The OAuth 2.0 authorization server for native and command-line clients
-# (docs/sync.md, section 2). The issuer, audience, and signing key are set per
+# . The issuer, audience, and signing key are set per
 # environment.
 config :attesto_phoenix, otp_app: :refmd, repo: Refmd.Repo
 
@@ -50,9 +50,7 @@ config :refmd, AttestoPhoenix.Config,
 config :phoenix,
   gzippable_exts: ~w(.js .map .css .txt .text .html .json .svg .eot .ttf .wasm)
 
-# The web client runs its engine in a dedicated worker (docs/storage.md,
-# section 3), and each plugin in a worker of its own (docs/plugins.md,
-# section 6).
+# The web client runs its engine in a dedicated worker, and each plugin in a worker of its own.
 config :refmd, Rekindle,
   plugin: Rekindle.Plugin.GPUI,
   targets: [
@@ -105,7 +103,7 @@ config :refmd, Rekindle,
     desktop: []
   ]
 
-# Login methods and the registration policy (docs/sync.md, section 11).
+# Login methods and the registration policy.
 # OpenID Connect also needs `config :refmd, :oidc, ...`.
 config :refmd, Refmd.Accounts,
   login_methods: [:password, :email_code, :passkey],
@@ -152,7 +150,7 @@ config :phoenix_live_view,
 # at the `config/runtime.exs`.
 config :refmd, Refmd.Mailer, adapter: Swoosh.Adapters.Local
 
-# Background jobs: retention runs daily (docs/sync.md, section 8.3),
+# Background jobs: retention runs daily,
 # federation outbox delivery runs concurrently on its own queue.
 config :refmd, Oban,
   repo: Refmd.Repo,

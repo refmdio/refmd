@@ -1,4 +1,4 @@
-//! Authorization (`docs/security/authorization.md`): permissions, roles, and the
+//! Authorization: permissions, roles, and the
 //! evaluation of workspace authorization logs.
 
 mod entry;

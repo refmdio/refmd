@@ -1,5 +1,5 @@
-# Checks the licenses of Mix dependencies against the dependency policy in
-# docs/technology.md. Run from the project root after `mix deps.get`.
+# Checks the licenses of Mix dependencies against the project's dependency
+# policy. Run from the project root after `mix deps.get`.
 
 allowed = MapSet.new(~w(0BSD Apache-2.0 BSD-2-Clause BSD-3-Clause ISC MIT Unicode-3.0 Zlib))
 

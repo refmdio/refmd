@@ -1,5 +1,4 @@
-//! Typed wrappers for every RefMD plugin host function (`docs/plugins.md`,
-//! sections 2.4, 2.5, 2.6, and 9.3), so a misspelled method name or parameter
+//! Typed wrappers for every RefMD plugin host function, so a misspelled method name or parameter
 //! fails to compile.
 
 use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
@@ -43,7 +42,7 @@ pub struct FolderSummary {
     pub parent: Option<String>,
 }
 
-/// Filter criteria for `documents.query` (`docs/plugins.md`, section 2.4).
+/// Filter criteria for `documents.query`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct DocumentFilter {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -56,7 +55,7 @@ pub struct DocumentFilter {
     pub front_matter: Option<serde_json::Map<String, Value>>,
 }
 
-/// Parameters for `documents.query` (`docs/plugins.md`, section 2.4).
+/// Parameters for `documents.query`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct DocumentQuery {
     #[serde(skip_serializing_if = "Option::is_none")]

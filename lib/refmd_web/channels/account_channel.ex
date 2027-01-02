@@ -1,6 +1,6 @@
 defmodule RefmdWeb.AccountChannel do
   @moduledoc """
-  The channel of an account's own scope (`docs/sync.md`, sections 4 and 11.1).
+  The channel of an account's own scope.
 
   A user joins the scope of the account bound to it. A user without a binding,
   or one that resets its account with `{"reset": true}`, may instead join the
@@ -182,7 +182,7 @@ defmodule RefmdWeb.AccountChannel do
     {:account, account} = socket.assigns.scope
     Enum.each(Invitations.accepted_for(account), &push_invitation(socket, &1))
     # The invitee's own devices learn how many invitations wait for it, and
-    # nothing about them (docs/sync.md, section 11.3).
+    # nothing about them.
     push(socket, "invitations_waiting", %{count: Invitations.waiting_count(account)})
     {:noreply, socket}
   end

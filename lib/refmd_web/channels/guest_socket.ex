@@ -1,6 +1,6 @@
 defmodule RefmdWeb.GuestSocket do
   @moduledoc """
-  The WebSocket of guests (`docs/sync.md`, sections 2 and 9). A connection is
+  The WebSocket of guests. A connection is
   authenticated by the guest token issued at registration.
   """
 

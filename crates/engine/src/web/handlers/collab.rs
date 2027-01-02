@@ -246,8 +246,7 @@ async fn attachment_data(workspace: Id, attachment: Id) -> Result<Reply, String>
     })
 }
 
-/// The size limit of this browser's attachment chunk cache (docs/storage.md,
-/// section 6): the device setting if one is set, else the smaller of 500 MiB
+/// The size limit of this browser's attachment chunk cache: the device setting if one is set, else the smaller of 500 MiB
 /// and a fifth of the storage the browser grants this origin.
 async fn cache_limit() -> u64 {
     const DEFAULT: u64 = 500 * 1024 * 1024;

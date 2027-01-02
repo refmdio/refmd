@@ -1,4 +1,4 @@
-//! Paths of workspaces, folders, and documents (docs/cli.md, section 3).
+//! Paths of workspaces, folders, and documents.
 //!
 //! A path is a workspace followed by the titles of folders and a document,
 //! separated by `/`. A segment may instead name an item by its identifier as

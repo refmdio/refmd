@@ -3,7 +3,7 @@
 //! version. Chunks are uploaded over HTTPS before the signed manifest is
 //! submitted, and downloaded on demand into the local chunk cache, whose
 //! least recently opened attachments are evicted beyond a size limit
-//! (docs/storage.md, section 6).
+//!.
 
 use refmd_protocol::acceptance::Context;
 use refmd_protocol::content::{
@@ -537,7 +537,7 @@ impl Engine {
     }
 
     /// Deletes the chunks of the least recently opened attachments until the
-    /// cache holds at most `limit` bytes (docs/storage.md, section 6). Chunks
+    /// cache holds at most `limit` bytes. Chunks
     /// not yet uploaded, attachments that wait for their upload, and the
     /// attachments in `keep`, such as those shown or being opened, stay.
     /// Returns the bytes freed.

@@ -1,4 +1,4 @@
-//! The RefMD command-line client (`docs/cli.md`).
+//! The RefMD command-line client.
 //!
 //! It is a device of its own, with its own database, keys, and sign-in. It
 //! reads and changes workspaces through the client engine, synchronizing with

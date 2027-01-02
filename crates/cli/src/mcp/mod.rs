@@ -1,5 +1,5 @@
 //! `refmd mcp`: a Model Context Protocol server over standard input and
-//! output (docs/mcp.md).
+//! output.
 //!
 //! It serves revision 2026-07-28 statelessly, with the protocol version in
 //! each request's `_meta`, and earlier revisions after an `initialize`

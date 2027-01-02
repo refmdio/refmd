@@ -1,5 +1,5 @@
 //! The web client's session: the synchronization loop of one account, which
-//! behaves like the native session's (docs/sync.md, sections 4 to 6), driven
+//! behaves like the native session's, driven
 //! by the browser's event loop in the engine's worker.
 
 use std::collections::{BTreeMap, BTreeSet};

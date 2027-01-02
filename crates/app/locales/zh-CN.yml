@@ -797,7 +797,7 @@ tags.copy_link: "复制此文档的链接"
 tags.link_copied: "链接已复制，可粘贴到其他文档中。"
 tags.loading: "正在加载…"
 
-# The interface's appearance and themes (docs/themes.md).
+# The interface's appearance and themes.
 appearance.label: "外观"
 appearance.mode: "色彩模式"
 appearance.system: "跟随系统"

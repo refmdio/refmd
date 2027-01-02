@@ -1,7 +1,6 @@
 defmodule RefmdWeb.SocketToken do
   @moduledoc """
-  Short-lived tokens that authenticate a WebSocket connection as a user
-  (`docs/sync.md`, section 2). They are issued over HTTPS to an authenticated
+  Short-lived tokens that authenticate a WebSocket connection as a user. They are issued over HTTPS to an authenticated
   session or access token, and name the user, not the account: the socket
   reads the user's account binding when it connects.
   """

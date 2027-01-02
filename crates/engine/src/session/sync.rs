@@ -1,4 +1,4 @@
-//! The synchronization loop of a session (docs/sync.md, sections 4 to 6).
+//! The synchronization loop of a session.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};

@@ -1,4 +1,4 @@
-//! Plugin views (docs/plugins.md, section 5): a plugin answers with data and
+//! Plugin views: a plugin answers with data and
 //! a template's name; the client fills the template (`template.rs`), reads
 //! the markup (`markup.rs`), styles it with the client's default
 //! stylesheet, the plugin's stylesheet, `style` attributes, and the theme,

@@ -26,7 +26,7 @@ impl PluginView {
         m.insert(key.to_owned(), bounds);
     }
 
-    /// Updates focus-driven `data-hover` popover state (`docs/plugins.md`, 5.7).
+    /// Updates focus-driven `data-hover` popover state.
     pub(super) fn update_focus_popover(&mut self, window: &Window, cx: &App) {
         let active_focus_hover: Option<(String, String, Bounds<Pixels>)> = {
             let focus_map = self.focus.borrow();

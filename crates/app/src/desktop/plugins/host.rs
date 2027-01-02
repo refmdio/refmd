@@ -1,5 +1,4 @@
-//! The host functions of plugins on the desktop (docs/plugins.md, section
-//! 2.4), performed with the engine after the dispatcher has checked the
+//! The host functions of plugins on the desktop, performed with the engine after the dispatcher has checked the
 //! plugin's grants. Workspaces and documents are named by the base64url
 //! form of their identifiers, `{workspace}` and `{workspace}.{resource}`,
 //! which are the same on every device.

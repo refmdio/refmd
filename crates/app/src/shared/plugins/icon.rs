@@ -1,4 +1,4 @@
-//! The icons of plugins' contributions (docs/plugins.md, section 4): one of
+//! The icons of plugins' contributions: one of
 //! the few the clients carry, by name, or the plugin's own SVG, which is
 //! sanitized as renderers' images are and drawn in the color of the text
 //! around it, as the clients' icons are. Plugins' SVG icons are served to

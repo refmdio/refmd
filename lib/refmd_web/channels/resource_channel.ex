@@ -1,7 +1,6 @@
 defmodule RefmdWeb.ResourceChannel do
   @moduledoc """
-  Relays presence messages among the clients that have a resource open
-  (`docs/sync.md`, section 10). Nothing is stored.
+  Relays presence messages among the clients that have a resource open. Nothing is stored.
 
   The channel follows the workspace's authorization log and closes when its
   principal loses access: a member removed, or a guest's link revoked.

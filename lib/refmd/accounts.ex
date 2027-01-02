@@ -1,6 +1,6 @@
 defmodule Refmd.Accounts do
   @moduledoc """
-  Server accounts and login (`docs/sync.md`, sections 2 and 11).
+  Server accounts and login.
 
   A user signs in with one of the login methods the operator enables, and is
   bound to the identifier of the protocol account that the user's first client

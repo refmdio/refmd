@@ -399,7 +399,7 @@ pub struct RenderedEditor<B: Hooks> {
     /// plugins' decorations of the block being edited.
     marks: Vec<crate::shared::comments::Mark>,
     plugin_marks: Vec<gpui_kit::component::input::TextDecoration>,
-    /// Evaluated plugin inline part renders for `inline_text` (docs/plugins.md 6.4).
+    /// Evaluated plugin inline part renders for `inline_text`.
     inline_renders: Vec<(
         Range<usize>,
         crate::shared::plugins::editor_ext::InlineRender,

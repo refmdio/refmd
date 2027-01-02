@@ -1,7 +1,6 @@
 defmodule Refmd.Sync.Attachments do
   @moduledoc """
-  Upload, download, and manifest checks of attachment chunks
-  (`docs/sync.md`, section 12).
+  Upload, download, and manifest checks of attachment chunks.
   """
 
   import Ecto.Query
@@ -17,7 +16,7 @@ defmodule Refmd.Sync.Attachments do
 
   def max_chunk, do: @max_chunk
 
-  # One attachment defaults to at most 100 MiB (docs/sync.md, section 13),
+  # One attachment defaults to at most 100 MiB,
   # configurable via `config :refmd, Refmd.Sync.Attachments, max_bytes: n`
   # (env: `REFMD_MAX_ATTACHMENT_MB`).
   @default_max_bytes 100 * 1024 * 1024

@@ -106,7 +106,7 @@ impl<B: Hooks> RenderedEditor<B> {
 
     /// Like [`Self::render_inline_for_unit`], also applying any plugin
     /// `inline.render` replacements whose document byte ranges fall within
-    /// `source_offset..source_offset + source.len()` (docs/plugins.md 6.4).
+    /// `source_offset..source_offset + source.len()`.
     pub(super) fn render_inline_for_unit_at(
         &self,
         id: ElementId,

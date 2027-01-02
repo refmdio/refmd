@@ -1,4 +1,4 @@
-//! The database schema (docs/storage.md, section 4).
+//! The database schema.
 
 use rusqlite::Connection;
 

@@ -797,7 +797,7 @@ tags.copy_link: "この文書へのリンクをコピー"
 tags.link_copied: "リンクをコピーしました。別の文書に貼り付けてください。"
 tags.loading: "読み込み中…"
 
-# The interface's appearance and themes (docs/themes.md).
+# The interface's appearance and themes.
 appearance.label: "外観"
 appearance.mode: "カラーモード"
 appearance.system: "システム設定に従う"

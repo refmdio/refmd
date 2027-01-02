@@ -134,7 +134,7 @@ defmodule Refmd.Sync.ScopeServer.Storage do
       case evaluate(state, submission, creator_views) do
         {:ok, admitted, state} ->
           # A content header that repeats a stored one with other bytes is a
-          # duplicate (docs/sync.md, section 6); checked before inserting, so
+          # duplicate; checked before inserting, so
           # the view is kept when only content was submitted.
           if index = ScopeStore.duplicate_index(state, objects, admitted),
             do:

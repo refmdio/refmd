@@ -1,4 +1,4 @@
-//! The markup of plugin views (docs/plugins.md, sections 5.3 and 5.9): a
+//! The markup of plugin views: a
 //! filled template read as browsers read HTML, kept as a tree of the
 //! elements the client draws, with what it left out reported, and changed by
 //! updates that name elements by their identifiers.

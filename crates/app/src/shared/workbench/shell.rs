@@ -39,7 +39,7 @@ pub enum LeftView {
     Files,
     Search,
     Bookmarks,
-    /// A view of a plugin's own (docs/plugins.md, section 6.10), named in
+    /// A view of a plugin's own, named in
     /// `left_plugin`.
     Plugin,
 }

@@ -1,4 +1,4 @@
-//! Plugins on the desktop (docs/plugins.md): the installed modules, the
+//! Plugins on the desktop: the installed modules, the
 //! capabilities granted to each on this device and the workspaces whose
 //! documents it may use, its settings, and one instance of each enabled
 //! plugin running on its own thread. Official plugins are installed when
@@ -29,7 +29,7 @@ pub use crate::shared::plugins::manager::{Installed, Registry, hash_hex};
 use crate::shared::plugins::manager::{Official, PluginStore, SETTING, module_setting};
 use host::{HostServices, Notice};
 
-/// The CPU time of a request (docs/plugins.md, section 7).
+/// The CPU time of a request.
 pub const TIME_LIMIT: Duration = Duration::from_secs(2);
 pub use crate::shared::plugins::manager::TASK_LIMIT;
 
@@ -435,7 +435,7 @@ impl PluginManager {
                         }
                     }
                     // An instance that trapped or ran out of time is
-                    // discarded (docs/plugins.md, section 2.7).
+                    // discarded.
                     if let Err(error) = &result
                         && (error.code == "limit"
                             || error.message.contains("wasm trap")
@@ -536,7 +536,7 @@ impl crate::shared::plugins::panel::PluginAdmin for DesktopAdmin {
     }
 }
 
-/// The shared interface runs plugins through the manager (docs/plugins.md).
+/// The shared interface runs plugins through the manager.
 impl crate::shared::plugins::PluginHost for PluginManager {
     fn installed(&self) -> Vec<crate::shared::plugins::PluginInfo> {
         self.registry.infos()

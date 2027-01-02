@@ -797,7 +797,7 @@ tags.copy_link: "이 문서의 링크 복사"
 tags.link_copied: "링크가 복사되었습니다. 다른 문서에 붙여넣으세요."
 tags.loading: "불러오는 중…"
 
-# The interface's appearance and themes (docs/themes.md).
+# The interface's appearance and themes.
 appearance.label: "모양"
 appearance.mode: "색상 모드"
 appearance.system: "시스템"

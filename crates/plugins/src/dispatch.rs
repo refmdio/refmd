@@ -1,6 +1,5 @@
 //! Host functions: every request a plugin makes is checked against its grants
-//! here before the client's services perform it (docs/plugins.md, sections 2
-//! and 3).
+//! here before the client's services perform it.
 
 use std::collections::BTreeSet;
 
@@ -9,7 +8,7 @@ use serde_json::{Value, json};
 use crate::PluginError;
 use crate::capability::{Capability, Grants};
 
-/// The most host calls during one request (docs/plugins.md, section 7).
+/// The most host calls during one request.
 pub const MAX_CALLS_PER_REQUEST: u32 = 10_000;
 
 /// The most notifications a plugin may show during one request.
@@ -170,7 +169,7 @@ pub trait Services {
 }
 
 /// Whether a request answers the user, in which a plugin opens documents and
-/// views and runs the client's commands (docs/plugins.md, section 2.4).
+/// views and runs the client's commands.
 pub fn answers_user(method: &str, params: &Value) -> bool {
     match method {
         "command.run" | "choice.chosen" | "view.event" | "decoration.activate" => true,

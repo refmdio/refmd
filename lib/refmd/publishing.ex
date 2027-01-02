@@ -1,7 +1,7 @@
 defmodule Refmd.Publishing do
   @moduledoc """
   Publishing and withdrawing documents as public web pages by members holding
-  `publish` (`docs/sync.md`, section 8.4).
+  `publish`.
   """
 
   import Ecto.Query

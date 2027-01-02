@@ -1,7 +1,6 @@
 defmodule RefmdWeb.AttachmentController do
   @moduledoc """
-  Uploads and downloads of attachment chunks by members and guests
-  (`docs/sync.md`, section 12).
+  Uploads and downloads of attachment chunks by members and guests.
   """
 
   use RefmdWeb, :controller

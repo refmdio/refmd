@@ -1,5 +1,4 @@
-# Dependency checks of the official plugins, under the dependency policy in
-# docs/technology.md.
+# Dependency checks for the official plugins under the project's dependency policy.
 
 [graph]
 all-features = false

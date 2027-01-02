@@ -21,7 +21,7 @@ pub const MAX_FETCH_BODY: usize = 64 * 1024 * 1024;
 const MAX_FETCH_HEAD: usize = 64 * 1024;
 /// How long one general [`fetch`] request may take in total.
 const FETCH_TIMEOUT: Duration = Duration::from_secs(300);
-/// Maximum duration of a single plugin `network.fetch` call (docs/plugins.md, §2.5).
+/// Maximum duration of a single plugin `network.fetch` call.
 pub const PLUGIN_FETCH_TIMEOUT: Duration = Duration::from_secs(30);
 /// Maximum duration to connect and receive response headers for `network.stream`.
 pub const STREAM_HEAD_TIMEOUT: Duration = Duration::from_secs(30);

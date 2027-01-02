@@ -1,4 +1,4 @@
-//! The encrypted local database (docs/storage.md).
+//! The encrypted local database.
 
 pub mod keystore;
 pub(crate) mod legacy_migration;

@@ -1,4 +1,4 @@
-//! The plugins of a device (docs/plugins.md, section 3): the installed
+//! The plugins of a device: the installed
 //! modules, the capabilities granted to each on this device, the workspaces
 //! whose documents it may use, and its settings, as both clients keep them.
 //! Each client gives the registry a [`PluginStore`], where the records and

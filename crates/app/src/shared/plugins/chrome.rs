@@ -1,5 +1,4 @@
-//! What plugins add to the workbench's chrome (docs/plugins.md, sections
-//! 6.13, 6.14, and 6.15): status bar items, document headers above Markdown
+//! What plugins add to the workbench's chrome: status bar items, document headers above Markdown
 //! documents, and decorations and folder clicks in the file tree and tabs.
 
 use std::collections::HashMap;

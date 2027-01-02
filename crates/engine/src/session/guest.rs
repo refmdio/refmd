@@ -1,4 +1,4 @@
-//! Native session for a share link guest (docs/sync.md, section 9).
+//! Native session for a share link guest.
 //!
 //! Opens or initializes an isolated [`GuestEngine`] store for one share link,
 //! registers or renews its guest token over HTTPS, connects to `/guest_socket`

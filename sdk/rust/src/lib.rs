@@ -1,4 +1,4 @@
-//! Writes RefMD plugins in Rust (`docs/plugins.md`).
+//! Writes RefMD plugins in Rust.
 //!
 //! A plugin implements [`Plugin`] and registers it with [`plugin!`], which
 //! exports the memory interface of section 2. The manifest is attached with
@@ -285,8 +285,7 @@ fn host(_request: &[u8]) -> Vec<u8> {
     br#"{"error":{"code":"failed","message":"no host outside WebAssembly"}}"#.to_vec()
 }
 
-/// Registers a plugin type and exports the interface of `docs/plugins.md`,
-/// section 2.1.
+/// Registers a plugin type and exports the WebAssembly plugin ABI.
 #[macro_export]
 macro_rules! plugin {
     ($plugin:ty) => {
@@ -350,7 +349,7 @@ macro_rules! manifest {
 }
 
 /// Attaches the stylesheet of the plugin's views, the module's `refmd-style`
-/// section (`docs/plugins.md`, section 5.6), as text or a file:
+/// section, as text or a file:
 /// `style!(include_str!("style.css"))`.
 #[macro_export]
 macro_rules! style {
@@ -365,7 +364,7 @@ macro_rules! style {
 }
 
 /// Attaches the templates of the plugin's views, the module's
-/// `refmd-templates` section (`docs/plugins.md`, section 5.2), each named and
+/// `refmd-templates` section, each named and
 /// given as text or a file:
 ///
 /// ```ignore
@@ -388,7 +387,7 @@ macro_rules! templates {
 }
 
 /// Attaches the plugin's message catalogs, the module's `refmd-locales`
-/// section (`docs/plugins.md`, section 4), each keyed by BCP 47 language tag
+/// section, each keyed by BCP 47 language tag
 /// and given as a JSON object of `key -> text` (typically loaded with
 /// `include_str!("../locales/<tag>.json")`):
 ///

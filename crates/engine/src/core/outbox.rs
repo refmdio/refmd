@@ -1,5 +1,4 @@
-//! Submissions that await the server's reply (docs/storage.md, sections 4
-//! and 5).
+//! Submissions that await the server's reply.
 
 use refmd_protocol::sync::{ObjectType, Submission};
 use refmd_protocol::wire::{Timestamp, decode, encode};

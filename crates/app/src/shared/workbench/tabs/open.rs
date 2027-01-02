@@ -344,7 +344,7 @@ impl<B: Hooks> Workbench<B> {
                 cx.observe(&editor, move |this, _, cx| this.follow_preview(key, cx)),
             ];
             // Typed `[[`, the documents to link to are suggested, alongside
-            // enabled plugins' completion providers (docs/plugins.md, 6.6).
+            // enabled plugins' completion providers.
             let this = cx.entity().downgrade();
             let this_slash = cx.entity().downgrade();
             crate::shared::suggestions::Suggestions::install_with_plugins(

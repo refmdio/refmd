@@ -1,7 +1,6 @@
 defmodule Refmd.Accounts.Invitations do
   @moduledoc """
-  Invitations of email addresses without an account (`docs/sync.md`, section
-  11.3). The server holds each signed invitation until the address belongs to
+  Invitations of email addresses without an account. The server holds each signed invitation until the address belongs to
   an account, then tells the devices of every member who may add members to
   the workspace, so that whichever is online adds the account. It forgets an
   invitation once its account is a member, or when such a member dismisses

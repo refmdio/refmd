@@ -1,6 +1,6 @@
 defmodule RefmdWeb.UserSocket do
   @moduledoc """
-  The WebSocket of users (`docs/sync.md`, section 2). A connection is
+  The WebSocket of users. A connection is
   authenticated by a socket token, sent as the Phoenix authentication
   subprotocol of the WebSocket handshake, so that it never appears in URLs or
   access logs. The socket carries the user and the account bound to the user

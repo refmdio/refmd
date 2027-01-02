@@ -1,7 +1,6 @@
 defmodule RefmdWeb.WorkspaceChannel do
   @moduledoc """
-  The channel of a workspace for the devices of its members
-  (`docs/sync.md`, sections 4 and 5).
+  The channel of a workspace for the devices of its members.
   """
 
   use Phoenix.Channel
@@ -57,7 +56,7 @@ defmodule RefmdWeb.WorkspaceChannel do
 
   # A device of a former member learns the entries up to the one that
   # removed its account, from its cursor, if its account was a member there
-  # (`docs/sync.md`, section 4.1); anyone else is refused without more.
+  # ; anyone else is refused without more.
   # Also serves 30-day removal proofs when the last local member left and the
   # workspace's local objects were hard-deleted.
   defp refusal(workspace, account, cursor) do
@@ -100,8 +99,7 @@ defmodule RefmdWeb.WorkspaceChannel do
   end
 
   @doc """
-  Whether a member's device receives a stored object (`docs/sync.md`, section
-  5): everything but what is addressed to other accounts or to guests. Guest
+  Whether a member's device receives a stored object: everything but what is addressed to other accounts or to guests. Guest
   certificates name their guest, but every member needs them to verify the
   guests' changes and to send them keys.
   """
@@ -152,7 +150,7 @@ defmodule RefmdWeb.WorkspaceChannel do
     end
   end
 
-  # Trash state for the trash retention period (docs/sync.md, section 8.4),
+  # Trash state for the trash retention period,
   # changed only by requests signed by a device holding the permission.
   def handle_in(event, {:binary, request}, socket) when event in ["trash", "restore", "purge"] do
     {:workspace, workspace} = socket.assigns.scope
@@ -177,7 +175,7 @@ defmodule RefmdWeb.WorkspaceChannel do
 
   # Members see every trash marker, with the account that set it, so that
   # their clients restore resources whose signed metadata is not in the
-  # trash (docs/sync.md, section 8.4).
+  # trash.
   defp push_trash_state(socket) do
     {:workspace, workspace} = socket.assigns.scope
     encode = &Base.url_encode64(&1, padding: false)

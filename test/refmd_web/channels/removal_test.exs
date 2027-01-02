@@ -1,7 +1,7 @@
 defmodule RefmdWeb.RemovalTest do
   @moduledoc """
   A former member's device that joins the workspace learns the entries up to
-  its removal; nobody else learns anything (`docs/sync.md`, section 4.1).
+  its removal; nobody else learns anything.
   The submissions come from `write_removal_scenario` in the engine's tests.
   """
   use RefmdWeb.ChannelCase, async: false

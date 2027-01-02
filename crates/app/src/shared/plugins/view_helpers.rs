@@ -680,7 +680,7 @@ pub(super) fn list_item_key(item: &Value, key_field: &str, index: usize) -> Stri
 }
 
 /// Converts GPUI keyboard/mouse [`Modifiers`] to the canonical lowercase list
-/// sent in `event.modifiers` (`docs/plugins.md`, section 5.4).
+/// sent in `event.modifiers`.
 pub(super) fn modifiers_list(modifiers: &Modifiers) -> Vec<String> {
     let mut out = Vec::with_capacity(4);
     if modifiers.shift {

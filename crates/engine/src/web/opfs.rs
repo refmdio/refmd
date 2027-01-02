@@ -1,5 +1,5 @@
 //! The database files of the web client, in the origin private file system
-//! (docs/storage.md, sections 1 and 3).
+//!.
 //!
 //! Synchronous access handles are available only in dedicated workers, so the
 //! store and the engine run in one.

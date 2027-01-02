@@ -13,7 +13,7 @@ use serde_json::json;
 use crate::{Changes, Engine, Error, Scope};
 
 /// Rejection reasons after which the same submission may be accepted later
-/// (`docs/sync.md`, section 6).
+///.
 pub const RETRYABLE: [&str; 3] = ["pending", "quota", "rate_limited"];
 
 /// The rejection of an authorization entry that no longer follows the last
@@ -94,26 +94,26 @@ pub enum ScopeEvent {
     CaughtUp,
     /// The scope channel disconnected or errored and will rejoin from its cursor.
     Reconnecting,
-    /// The account's workspaces, from the account channel (`docs/sync.md`, section 4.2).
+    /// The account's workspaces, from the account channel.
     Workspaces(Vec<Id>),
     /// Account log records of a workspace's principals were added.
     AccountRecords(Changes),
     /// The server closed the channel, for example after a removal.
     Closed,
-    /// The server's trash marks of the workspace, as `(resource, account)` (`docs/sync.md`, section 8.4).
+    /// The server's trash marks of the workspace, as `(resource, account)`.
     TrashState(Vec<(Id, Id)>),
-    /// An invited email address belongs to an account now (`docs/sync.md`, section 11.3).
+    /// An invited email address belongs to an account now.
     InvitationAccepted {
         email: String,
         account: Id,
         workspace: Id,
         invitation: Option<refmd_protocol::sync::Invitation>,
     },
-    /// A request to join the account expired (`docs/sync.md`, section 11.2).
+    /// A request to join the account expired.
     EnrollmentExpired,
-    /// How many full devices of the account are connected (`docs/sync.md`, section 11.2).
+    /// How many full devices of the account are connected.
     DevicesOnline(u32),
-    /// How many invitations wait for this account to be added (`docs/sync.md`, section 11.3).
+    /// How many invitations wait for this account to be added.
     InvitationsWaiting(u32),
     /// A federated Stage-1 workspace invitation arrived for this account.
     FederatedInviteReceived(Id),
@@ -300,7 +300,7 @@ pub const SCOPE_PUSH_EVENTS: [&str; 9] = [
 /// Builds the JSON join payload for an account or workspace scope channel.
 ///
 /// The account channel counts full devices connected for enrollment waiting
-/// (`docs/sync.md`, section 11.2), and marks replaced accounts with `"reset"`
+///, and marks replaced accounts with `"reset"`
 /// until bound on the server (section 11.1).
 pub fn scope_join_payload(scope: Scope, cursor: u64, full: bool, reset: bool) -> serde_json::Value {
     match scope {
@@ -323,7 +323,7 @@ pub fn scope_join_payload(scope: Scope, cursor: u64, full: bool, reset: bool) ->
 }
 
 /// Classifies a rejected scope channel join response, handling `"upgrade_required"`
-/// and signed workspace removal refusals (`docs/sync.md`, section 4.1).
+/// and signed workspace removal refusals.
 pub fn handle_join_rejection(
     scope: Scope,
     response: &Payload,

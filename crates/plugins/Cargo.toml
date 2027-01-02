@@ -14,7 +14,7 @@ serde_json.workspace = true
 wasmparser = { version = "0.264.0", default-features = false, features = ["std"] }
 
 # Desktop clients run plugins in Wasmtime; the web client uses the browser's
-# WebAssembly engine (docs/plugins.md, section 6).
+# WebAssembly engine.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 getrandom = { workspace = true, optional = true }
 wasmtime = { workspace = true, features = ["cache", "cranelift", "parallel-compilation", "runtime", "std"], optional = true }

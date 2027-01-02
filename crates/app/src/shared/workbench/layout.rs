@@ -67,8 +67,7 @@ pub struct Tab {
     /// The document shown, with the title shown until its current title is
     /// known; `None` in a new tab.
     pub page: Option<Visit>,
-    /// Or a view of a plugin's own, not of a document (docs/plugins.md,
-    /// section 5.8).
+    /// Or a view of a plugin's own, not of a document.
     pub plugin_view: Option<PluginTab>,
     pub mode: Mode,
     /// The documents the tab showed before, the latest last, and those it

@@ -1,5 +1,5 @@
 //! References to workspaces, folders, and documents: resource URIs and paths
-//! (docs/mcp.md, section 3).
+//!.
 
 use refmd_engine::document::{KIND_FOLDER, KIND_MARKDOWN};
 use refmd_engine::session::auth::{decode_id, encode_id};

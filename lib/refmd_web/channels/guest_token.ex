@@ -1,7 +1,7 @@
 defmodule RefmdWeb.GuestToken do
   @moduledoc """
   Tokens that authenticate a guest's WebSocket connection, issued at guest
-  registration (`docs/sync.md`, section 9.1).
+  registration.
   """
 
   @salt "guest socket"

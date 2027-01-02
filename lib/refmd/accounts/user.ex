@@ -1,7 +1,7 @@
 defmodule Refmd.Accounts.User do
   @moduledoc """
   A registered user. `account_id` is the identifier of the protocol account
-  bound to the user (`docs/sync.md`, section 11.1).
+  bound to the user.
 
   A user's email address is confirmed once someone proves they receive mail
   there: by a confirmation code after password registration, an email login

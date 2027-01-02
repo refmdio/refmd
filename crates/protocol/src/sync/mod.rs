@@ -1,4 +1,4 @@
-//! Synchronization (`docs/sync.md`): the objects that clients and the server
+//! Synchronization: the objects that clients and the server
 //! exchange, and the messages that carry them.
 
 mod account;

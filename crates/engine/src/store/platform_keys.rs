@@ -1,6 +1,6 @@
 //! Database keys in the platform credential store: the Keychain on macOS, the
 //! Credential Manager on Windows, and the Secret Service on Linux
-//! (docs/storage.md, section 2).
+//!.
 //!
 //! On a system without a credential store, such as Linux without a Secret
 //! Service, keys are kept in files readable only by the user. When a

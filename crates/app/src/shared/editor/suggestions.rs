@@ -62,7 +62,7 @@ impl Suggestions {
     }
 
     /// Gives `editor` suggestions from `triggers` and enabled plugins'
-    /// completion providers (docs/plugins.md, section 6.6).
+    /// completion providers.
     pub fn install_with_plugins(
         triggers: Vec<Trigger>,
         host: Option<crate::shared::plugins::Host>,

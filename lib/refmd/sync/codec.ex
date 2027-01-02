@@ -1,14 +1,13 @@
 defmodule Refmd.Sync.Codec do
   @moduledoc """
-  The encodings of `Submission`, `Object`, and `ObjectBatch` (`docs/sync.md`,
-  section 3.1). The protocol core decodes and verifies the structures that
+  The encodings of `Submission`, `Object`, and `ObjectBatch`. The protocol core decodes and verifies the structures that
   objects carry; this module only frames them.
   """
 
   @max_object 8 * 1024 * 1024
   @max_submission 16 * 1024 * 1024
 
-  @doc "The largest object and submission (`docs/sync.md`, section 13)."
+  @doc "The largest object and submission."
   def max_object, do: @max_object
   def max_submission, do: @max_submission
 

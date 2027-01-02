@@ -1,6 +1,6 @@
 defmodule RefmdWeb.ServerController do
   @moduledoc """
-  Server information for clients (`docs/sync.md`, section 2.2).
+  Server information for clients.
   """
 
   use RefmdWeb, :controller

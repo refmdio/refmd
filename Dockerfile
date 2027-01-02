@@ -3,7 +3,6 @@
 # the web client built to WebAssembly.
 #
 # Build:  docker build -t refmd .
-# Run:    see docs/operations.md.
 #
 # Debian trixie provides OpenSSL 3.5, which the access token signatures
 # (ML-DSA-87) require.

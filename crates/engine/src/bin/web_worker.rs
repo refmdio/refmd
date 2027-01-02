@@ -1,4 +1,4 @@
-//! The web client's engine worker (docs/storage.md, section 3). The page
+//! The web client's engine worker. The page
 //! starts it as a module worker; it answers the user interface's requests.
 #![cfg_attr(target_arch = "wasm32", no_main)]
 

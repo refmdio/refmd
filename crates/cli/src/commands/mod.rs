@@ -1,4 +1,4 @@
-//! The commands that read and change workspaces (docs/cli.md, section 2).
+//! The commands that read and change workspaces.
 //! They work on the local engine; synchronizing before and after them is the
 //! caller's choice.
 

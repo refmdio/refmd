@@ -1,6 +1,6 @@
 //! The web client: the user interface on the page's main thread, and the
 //! engine in a dedicated worker that holds the local store and synchronizes
-//! it (docs/storage.md, section 3).
+//! it.
 //!
 //! The browser signs in with the server's pages, which set the session
 //! cookie; the worker obtains socket tokens with it.

@@ -1,4 +1,4 @@
-//! The cryptographic suites of `docs/crypto/algorithms.md`.
+//! Cryptographic suites for the protocol core.
 //!
 //! Every other part of the core reaches cryptographic libraries only through
 //! this module, so that a library can be replaced without changing protocol

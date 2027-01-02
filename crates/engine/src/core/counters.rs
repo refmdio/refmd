@@ -1,5 +1,5 @@
 //! Sender counters and header sequence numbers, persisted before use
-//! (docs/storage.md, section 5).
+//!.
 
 use refmd_protocol::policy::reserve_counter_batch;
 use rusqlite::{Connection, OptionalExtension, params};

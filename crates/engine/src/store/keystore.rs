@@ -1,5 +1,4 @@
-//! Storage of the database key outside the database (docs/storage.md,
-//! section 2).
+//! Storage of the database key outside the database.
 //!
 //! Each platform provides an implementation: the credential store on native
 //! targets, a file on systems without one, and a WebCrypto-wrapped key in the

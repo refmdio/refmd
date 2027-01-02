@@ -1,6 +1,6 @@
 defmodule RefmdWeb.ApiController do
   @moduledoc """
-  Core authenticated HTTPS endpoints of `docs/sync.md`, sections 2 and 11:
+  Core authenticated HTTPS endpoints:
   socket tokens, global sign-out, storage usage, and account lookup.
 
   Account security actions live in `RefmdWeb.AccountSecurityController` and
@@ -25,7 +25,7 @@ defmodule RefmdWeb.ApiController do
     })
   end
 
-  @doc "Ends every session and token of the user (docs/sync.md, section 2)."
+  @doc "Ends every session and token of the user."
   def sign_out_everywhere(conn, _params) do
     {:ok, _user} = Accounts.SignOut.everywhere(conn.assigns.current_user)
     send_resp(conn, 204, "")

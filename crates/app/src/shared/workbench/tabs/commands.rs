@@ -194,7 +194,7 @@ impl<B: Hooks> Workbench<B> {
             self.run_command(command, window, cx);
             return true;
         }
-        // Plugin editor.key interceptors in the Markdown editor (docs/plugins.md 6.5).
+        // Plugin editor.key interceptors in the Markdown editor.
         if self.mode() == Some(Mode::Source)
             && let Some(open) = self.active_tab()
             && open.view.is_none()
@@ -319,7 +319,7 @@ impl<B: Hooks> Workbench<B> {
         let initial_focus = std::cell::Cell::new(true);
         let this = cx.entity().downgrade();
         // The workbench's commands, then those of the client and plugins
-        // (docs/plugins.md, section 5), matched in the active language and any
+        //, matched in the active language and any
         // other interface language (e.g. searching "daily" in Japanese or
         // "デイリー" in English).
         let entries: Vec<PaletteEntry<B>> = self

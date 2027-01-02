@@ -1,4 +1,4 @@
-//! One browser tab at a time opens the store (docs/storage.md, section 3).
+//! One browser tab at a time opens the store.
 //!
 //! Synchronous access handles are exclusive, so the worker holds an exclusive
 //! Web Lock while the store is open. A worker of another tab can ask the

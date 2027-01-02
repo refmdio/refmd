@@ -1,6 +1,6 @@
 //! A signed-in session on native targets: the local store of one account on
 //! one server, its credentials, and a background loop that keeps the store
-//! synchronized (docs/sync.md, docs/storage.md).
+//! synchronized.
 //!
 //! The session runs on its own thread with its own asynchronous runtime, so
 //! that an application's user interface only locks the engine for reads and
@@ -961,7 +961,7 @@ impl Session {
     }
 
     /// Stops synchronizing, deletes this device's data and database key, and
-    /// forgets the profile (docs/storage.md, section 7).
+    /// forgets the profile.
     pub fn sign_out(mut self) -> Result<(), SessionError> {
         self.stop_thread();
         let path = self.options.paths.database(&self.server, &self.account);

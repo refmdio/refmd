@@ -1,6 +1,6 @@
 defmodule Refmd.Sync.Enrollments do
   @moduledoc """
-  Requests to join an account (`docs/sync.md`, section 11.2).
+  Requests to join an account.
 
   The server checks that a request's creation time is within five minutes of
   its clock and limits how many requests an account receives. A stored

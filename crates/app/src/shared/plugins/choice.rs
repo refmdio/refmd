@@ -1,4 +1,4 @@
-//! Choices a plugin shows in a dialog (docs/plugins.md, section 6.2): the
+//! Choices a plugin shows in a dialog: the
 //! user types to narrow a list (or asks the plugin with `choice.query` when
 //! `search` is `dynamic`) and chooses an item, which sends `choice.chosen`
 //! and may open another choice or a view.

@@ -7,7 +7,7 @@ defmodule Refmd.Release do
       bin/refmd eval 'Refmd.Release.admin()' users
 
   `gen_oauth_key/0` needs no configuration; the other commands need the
-  deployment's environment (`docs/operations.md`).
+  deployment's environment.
   """
 
   @app :refmd

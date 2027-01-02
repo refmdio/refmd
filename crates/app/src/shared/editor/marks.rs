@@ -112,8 +112,7 @@ impl<B: Backend> DocumentEditor<B> {
         (!range.is_empty()).then_some(range)
     }
 
-    /// Places the caret where a plugin opened the document (docs/plugins.md,
-    /// section 2.4), selecting what it asked, and scrolls it into view.
+    /// Places the caret where a plugin opened the document, selecting what it asked, and scrolls it into view.
     pub fn reveal_position(
         &mut self,
         position: &crate::shared::plugins::Position,

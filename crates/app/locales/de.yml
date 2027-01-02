@@ -799,7 +799,7 @@ tags.copy_link: "Link zu diesem Dokument kopieren"
 tags.link_copied: "Link kopiert. Fügen Sie ihn in ein anderes Dokument ein."
 tags.loading: "Wird geladen…"
 
-# Erscheinungsbild und Designs der Oberfläche (docs/themes.md).
+# Erscheinungsbild und Designs der Oberfläche.
 appearance.label: "Erscheinungsbild"
 appearance.mode: "Farbmodus"
 appearance.system: "System"

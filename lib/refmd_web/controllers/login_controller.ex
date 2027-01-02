@@ -1,8 +1,7 @@
 defmodule RefmdWeb.LoginController do
   @moduledoc """
   Server-rendered login and registration pages, used by the web client and by
-  the system browser during the OAuth flow of native and command-line clients
-  (`docs/sync.md`, section 2).
+  the system browser during the OAuth flow of native and command-line clients.
   """
 
   use RefmdWeb, :controller

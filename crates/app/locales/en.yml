@@ -799,7 +799,7 @@ tags.copy_link: "Copy link to this document"
 tags.link_copied: "Link copied. Paste it into another document."
 tags.loading: "Loading…"
 
-# The interface's appearance and themes (docs/themes.md).
+# The interface's appearance and themes.
 appearance.label: "Appearance"
 appearance.mode: "Color mode"
 appearance.system: "System"

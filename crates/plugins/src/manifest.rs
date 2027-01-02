@@ -1,7 +1,6 @@
 //! The manifest in a plugin module's `refmd-plugin` custom section, with
 //! the templates, stylesheet, and message catalogs of its views in
-//! `refmd-templates`, `refmd-style`, and `refmd-locales` (docs/plugins.md,
-//! sections 1 and 4).
+//! `refmd-templates`, `refmd-style`, and `refmd-locales`.
 
 use std::collections::BTreeMap;
 
@@ -33,7 +32,7 @@ pub const MAX_SCRIPT_SIZE: usize = 4 * 1024 * 1024;
 /// The version of views and contributions this client knows (section 4).
 pub const FORMAT: u32 = 1;
 
-/// Where a plugin may be installed and managed (docs/plugins.md, section 4).
+/// Where a plugin may be installed and managed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Scope {
@@ -89,7 +88,7 @@ pub struct Manifest {
     /// The templates of the plugin's views, from `refmd-templates`.
     #[serde(skip)]
     pub templates: BTreeMap<String, String>,
-    /// The stylesheet of the plugin's views (docs/themes.md, section 10),
+    /// The stylesheet of the plugin's views,
     /// from `refmd-style`, which themes override.
     #[serde(skip)]
     pub style: Option<String>,
@@ -99,7 +98,7 @@ pub struct Manifest {
     pub script: Option<String>,
 }
 
-/// The contributions a plugin declares (docs/plugins.md, section 6).
+/// The contributions a plugin declares.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 pub struct Contributions {
     #[serde(default)]

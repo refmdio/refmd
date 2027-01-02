@@ -1,6 +1,6 @@
 defmodule Refmd.Sync.Memberships do
   @moduledoc """
-  The workspaces an account is a member of (`docs/sync.md`, section 4.2).
+  The workspaces an account is a member of.
 
   Candidates are the workspaces whose authorization entries name the account;
   each is confirmed against the workspace's latest verified state.

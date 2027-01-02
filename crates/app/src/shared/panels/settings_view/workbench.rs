@@ -335,7 +335,7 @@ impl<B: Hooks> Workbench<B> {
     }
 
     /// Builds a [`SettingsPage`] backed by a plugin's `"settings"` view
-    /// (docs/plugins.md, section 6.16), framed with client-owned permission
+    ///, framed with client-owned permission
     /// and user-server grant bars when capabilities are still missing.
     fn plugin_settings_page(
         &mut self,

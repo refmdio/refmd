@@ -8,8 +8,7 @@ defmodule RefmdWeb.Plugs.AppSecurity do
 
   `connect-src` allows `https:` so the web client can install and update
   plugins/themes from HTTPS URLs and run plugin `network.fetch` calls to
-  CORS-enabled external origins under the capability model (`docs/plugins.md`,
-  threat model C10).
+  CORS-enabled external origins under the capability model.
 
   With code reloading in development, Rekindle's development runtime, which
   uses inline styles, is allowed as well.

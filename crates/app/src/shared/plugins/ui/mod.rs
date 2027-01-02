@@ -1,4 +1,4 @@
-//! What plugins add to the workbench (docs/plugins.md, section 6): their
+//! What plugins add to the workbench: their
 //! commands and processors in the command palette and the document menu,
 //! documents of their types in tabs, panes beside the editor, decorations
 //! over its text, and the caret after text they insert.

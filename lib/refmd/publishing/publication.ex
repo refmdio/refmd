@@ -1,6 +1,6 @@
 defmodule Refmd.Publishing.Publication do
   @moduledoc """
-  A document published as a public web page (`docs/sync.md`, section 8.4).
+  A document published as a public web page.
   Publication stores the document's plaintext by design (threat model, N10).
   `listed` says whether search engines may list the page, and `language` is
   the publisher's interface language, which the page states.

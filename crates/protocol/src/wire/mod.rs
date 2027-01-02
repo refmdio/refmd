@@ -1,4 +1,4 @@
-//! The wire format of `docs/crypto/wire-format.md`: the encoding of every
+//! Canonical wire format: the encoding of every
 //! structure, the labels, and the cryptographic operations over encoded
 //! structures.
 

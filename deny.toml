@@ -1,4 +1,4 @@
-# Dependency checks required by the dependency policy in docs/technology.md.
+# Dependency checks required by the project's dependency policy.
 
 [graph]
 all-features = false

@@ -1,4 +1,4 @@
-//! What the MCP server may see and change (docs/mcp.md, section 5).
+//! What the MCP server may see and change.
 //!
 //! Every tool and resource passes through [`Access::check`], the one place
 //! where the server's scope is enforced. The scope combines the options

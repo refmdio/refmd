@@ -1,6 +1,6 @@
 defmodule Refmd.Sync.Quotas do
   @moduledoc """
-  Storage quotas per workspace and per account (`docs/sync.md`, section 13).
+  Storage quotas per workspace and per account.
 
   A workspace's usage is the bytes of its retained objects and attachment
   chunks. An account's usage is that of its account scope and of every

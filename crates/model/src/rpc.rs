@@ -77,8 +77,7 @@ pub enum Call {
         resource: String,
         title: String,
     },
-    /// Deletes this browser's data of the account (docs/storage.md, section
-    /// 7).
+    /// Deletes this browser's data of the account.
     /// Signs out and removes this browser's local database and keys for the
     /// active account.
     SignOut,
@@ -697,8 +696,7 @@ pub enum Call {
         workspace: String,
         value: String,
     },
-    /// A plugin's host function that uses the engine (docs/plugins.md,
-    /// section 2.4), after the plugin's grants were checked; answered with
+    /// A plugin's host function that uses the engine, after the plugin's grants were checked; answered with
     /// [`Reply::PluginHost`].
     PluginHost {
         plugin: String,

@@ -1,6 +1,6 @@
 defmodule RefmdWeb.LinkChannel do
   @moduledoc """
-  The channel of a share link for its guests (`docs/sync.md`, section 9.3).
+  The channel of a share link for its guests.
 
   A guest receives the authorization log, the link keys of its link and of
   every link that covers the same resources, excerpts of the resource key

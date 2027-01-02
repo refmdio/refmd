@@ -1,5 +1,4 @@
-//! The user interface's connection to the engine worker (docs/storage.md,
-//! section 3): requests answered by the worker, and the worker's reports of
+//! The user interface's connection to the engine worker: requests answered by the worker, and the worker's reports of
 //! the connection state and changes.
 
 use std::cell::{Cell, RefCell};
@@ -705,8 +704,7 @@ pub fn origin() -> String {
 }
 
 /// Asks the browser to keep this origin's storage, which holds the device's
-/// keys and unsent changes, when it runs low on space (docs/storage.md,
-/// section 3). Returns whether the storage is persistent, or `None` if the
+/// keys and unsent changes, when it runs low on space. Returns whether the storage is persistent, or `None` if the
 /// browser cannot tell.
 pub async fn request_persistence() -> Option<bool> {
     let storage = js_sys::Reflect::get(&web_sys::window()?.navigator(), &"storage".into()).ok()?;

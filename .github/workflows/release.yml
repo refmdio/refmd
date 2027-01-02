@@ -1,6 +1,6 @@
 name: Release
 
-# Builds, signs, and publishes a release from a version tag (docs/release.md).
+# Builds, signs, and publishes a release from a version tag.
 # Signing credentials come from the repository's secret store; a release is
 # published only when every artifact is signed.
 on:

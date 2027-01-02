@@ -2,8 +2,7 @@ defmodule RefmdWeb.Plugs.Isolation do
   @moduledoc """
   Makes the web client's origin cross-origin isolated, which the browser
   requires before it gives the client `SharedArrayBuffer`: plugin workers
-  wait on shared memory while the page answers their host calls
-  (`docs/plugins.md`). Every response, including the client's scripts,
+  wait on shared memory while the page answers their host calls. Every response, including the client's scripts,
   workers, WebAssembly, and fonts, embeds only same-origin resources
   (`Cross-Origin-Embedder-Policy: require-corp`) and may be loaded only by
   this origin (`Cross-Origin-Resource-Policy: same-origin`).

@@ -40,7 +40,7 @@ thread_local! {
 }
 
 /// Bounded per-plugin diagnostic reports (template failures, markup drops,
-/// stylesheet issues) surfaced in the Plugins settings panel (`docs/plugins.md`).
+/// stylesheet issues) surfaced in the Plugins settings panel.
 static PLUGIN_REPORTS: LazyLock<Mutex<HashMap<String, Vec<String>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 

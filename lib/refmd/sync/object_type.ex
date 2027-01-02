@@ -1,6 +1,6 @@
 defmodule Refmd.Sync.ObjectType do
   @moduledoc """
-  Wire object type numbers (`docs/sync.md`, section 3.1).
+  Wire object type numbers.
 
   Single source of truth shared by sync persistence, retention, channels,
   federation, and controllers. Macros allow use in pattern matches and guards.

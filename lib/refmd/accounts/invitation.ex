@@ -1,7 +1,7 @@
 defmodule Refmd.Accounts.Invitation do
   @moduledoc """
   An invitation of an email address to a workspace, held by the server until
-  the invitee's account is a member (`docs/sync.md`, section 11.3). `grant` is
+  the invitee's account is a member. `grant` is
   the invitation as the inviting device signed it, naming the address and the
   role; clients check it before they add the account.
   """

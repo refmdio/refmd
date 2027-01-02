@@ -1,6 +1,6 @@
 defmodule Refmd.Sync.Guests do
   @moduledoc """
-  Registration of guests through share links (`docs/sync.md`, section 9.1).
+  Registration of guests through share links.
   The server checks the link's access token, revocation, expiry, and guest
   limit, which clients cannot verify (threat model, N16).
   """
@@ -49,7 +49,7 @@ defmodule Refmd.Sync.Guests do
 
   @doc """
   The level and expiry of a link, which a guest's certificate states, for the
-  holder of its access token (`docs/sync.md`, section 9.1).
+  holder of its access token.
   """
   @spec link(binary(), binary(), binary()) ::
           {:ok, %{level: String.t(), expires: integer() | nil}}

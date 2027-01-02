@@ -89,7 +89,7 @@ pub struct RunPluginCommand {
 pub type MenuCommands = Rc<dyn Fn(&App) -> Vec<(String, String, SharedString, &'static str)>>;
 
 /// Intercepts clipboard paste in the plain Markdown editor for plugins
-/// declaring `editor.paste` (docs/plugins.md, section 6.5).
+/// declaring `editor.paste`.
 pub type PasteHandler = Rc<dyn Fn(&ClipboardItem, &mut Window, &mut App) -> bool>;
 
 /// Resolves a Neovim display-line motion (`gj`, `gk`, `g0`, `g^`, `g$`, `gm`)

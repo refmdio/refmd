@@ -1,6 +1,6 @@
 defmodule RefmdWeb.EnrollmentTest do
   @moduledoc """
-  Requests to join an account (`docs/sync.md`, section 11.2): they reach the
+  Requests to join an account: they reach the
   account's connected devices at once, are delivered to devices that join
   later, are withdrawn when they expire, and are limited per account.
   """

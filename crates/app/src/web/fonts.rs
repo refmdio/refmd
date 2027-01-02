@@ -1,4 +1,4 @@
-//! Fonts loaded on demand (docs/technology.md, section 3.2): the page starts
+//! Fonts loaded on demand: the page starts
 //! with a Latin font only. When text needs characters no loaded font has,
 //! GPUI reports them; the subsets of the manifest that cover them are fetched
 //! from this origin, checked against their SHA-384 hashes, and added to the

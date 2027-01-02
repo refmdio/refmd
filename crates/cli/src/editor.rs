@@ -1,4 +1,4 @@
-//! `refmd edit`: the document in the user's editor (docs/cli.md, section 7).
+//! `refmd edit`: the document in the user's editor.
 //!
 //! The text is written to a file readable only by the user, in a directory
 //! with a random name in the per-user runtime or cache directory, and both

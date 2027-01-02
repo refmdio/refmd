@@ -1,6 +1,6 @@
 defmodule Refmd.Sync.Retention do
   @moduledoc """
-  Deletion under the retention rules of `docs/sync.md`, section 8.3, and of
+  Deletion under the configured retention rules, and of
   resources that are purged or have been in the trash for longer than the
   trash retention period.
 

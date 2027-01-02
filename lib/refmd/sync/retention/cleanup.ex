@@ -113,7 +113,7 @@ defmodule Refmd.Sync.Retention.Cleanup do
   end
 
   # Enrollment messages and notifications are deleted 30 days after they are
-  # stored (docs/sync.md, section 3.2).
+  # stored.
   # Literal list `in [3, 4, 5, 30, 45]` matches `objects_ephemeral_stored_at_index`
   # partial predicate in both custom and cached generic PostgreSQL plans.
   if Enum.sort(ObjectType.ephemeral_message_types()) != [3, 4, 5, 30, 45] do

@@ -1,5 +1,4 @@
-//! Decorations plugins draw over the editor's text (docs/plugins.md,
-//! section 6.5): ranges of the active document, each with a style from a
+//! Decorations plugins draw over the editor's text: ranges of the active document, each with a style from a
 //! fixed set, which the client draws with its own colors. Decorations change
 //! only how text is drawn, never the text, its layout, or what can be
 //! selected.

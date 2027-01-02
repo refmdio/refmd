@@ -205,7 +205,7 @@ pub trait Backend: 'static {
         true
     }
 
-    /// The plugins of this client, if it runs them (docs/plugins.md).
+    /// The plugins of this client, if it runs them.
     fn plugin_host(&self) -> Option<super::plugins::Host> {
         None
     }

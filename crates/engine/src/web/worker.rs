@@ -1263,7 +1263,7 @@ async fn remove_local_data(account: Id) -> Result<(), String> {
 }
 
 /// Stops synchronizing and deletes this browser's data and key of the
-/// account (docs/storage.md, section 7).
+/// account.
 ///
 /// Retains `"refmd-store"` leadership until the caller shuts down its bridge
 /// after clearing the server session cookie so sibling candidate workers cannot

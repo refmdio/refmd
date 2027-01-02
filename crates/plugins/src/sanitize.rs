@@ -1,5 +1,4 @@
-//! Sanitizing of images from content and plugins (docs/plugins.md, section
-//! 5.8): SVG without scripts, event handlers, foreign objects, or references to
+//! Sanitizing of images from content and plugins: SVG without scripts, event handlers, foreign objects, or references to
 //! anything outside the image, at a bounded size; and raster images whose
 //! size is known and bounded before they are decoded.
 

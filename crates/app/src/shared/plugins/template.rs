@@ -1,5 +1,4 @@
-//! Filling a plugin's templates with its data (docs/plugins.md, section
-//! 5.2): Jinja syntax, every value escaped as text, so that markup comes only
+//! Filling a plugin's templates with its data: Jinja syntax, every value escaped as text, so that markup comes only
 //! from the plugin's templates, with Jinja's filters and tests but `safe`,
 //! Jinja's `range`, the client's `date` filter and `t` function, and a
 //! budget of steps and nesting.

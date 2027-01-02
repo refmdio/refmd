@@ -4,7 +4,7 @@ defmodule Refmd.Protocol do
 
   Functions in this module are implemented in Rust by the `refmd_nif` NIF in
   `native/refmd_nif`, which exposes the `refmd-protocol` crate shared with the
-  clients. They evaluate encoded submissions (see `docs/sync.md`) against the
+  clients. They evaluate encoded submissions against the
   verified state of an account or a workspace.
 
   A submission is admitted with `{:ok, admitted}`, a list with one map per

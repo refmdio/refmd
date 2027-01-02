@@ -1,4 +1,4 @@
-//! Failures and exit statuses (docs/cli.md, section 5).
+//! Failures and exit statuses.
 
 use std::process::ExitCode;
 

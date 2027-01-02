@@ -1,4 +1,4 @@
-//! Capabilities that users grant to plugins (docs/plugins.md, section 3).
+//! Capabilities that users grant to plugins.
 
 use std::collections::BTreeSet;
 

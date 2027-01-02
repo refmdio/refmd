@@ -1,5 +1,4 @@
-//! Synchronization with the server around a command (docs/cli.md,
-//! section 4).
+//! Synchronization with the server around a command.
 
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};

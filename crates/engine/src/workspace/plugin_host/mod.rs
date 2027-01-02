@@ -1,5 +1,4 @@
-//! The host functions of plugins that use the engine (docs/plugins.md,
-//! section 2.4): documents, folders, their metadata, search, attachments,
+//! The host functions of plugins that use the engine: documents, folders, their metadata, search, attachments,
 //! plugin data, plugin secrets, and opening documents and views. The engine
 //! checks every rule here, once for both clients, after the dispatcher of
 //! the plugin crate has checked the plugin's grants. The desktop calls them
@@ -27,8 +26,7 @@ use crate::transfer::markdown::{Link, rewrite_links};
 use crate::{DocumentSummary, Engine, Error};
 
 /// The prefix that marks a document given in a request as one the plugin
-/// may also change, as its preview's document (docs/plugins.md, section
-/// 6.12): the client names it in the request's documents both as itself and
+/// may also change, as its preview's document: the client names it in the request's documents both as itself and
 /// with this prefix.
 pub(crate) const EDITABLE: &str = "editable:";
 
@@ -76,7 +74,7 @@ pub struct PluginScope {
 
 /// What a plugin opened in answer to the user, which the client shows once
 /// the request is answered: a document, at a position, or one of the
-/// plugin's views, and where (docs/plugins.md, section 2.4).
+/// plugin's views, and where.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Opening {
     Document {

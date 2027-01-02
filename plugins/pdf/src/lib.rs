@@ -1,4 +1,4 @@
-//! The official PDF viewer plugin (docs/plugins.md, section 6.19): reads a
+//! The official PDF viewer plugin: reads a
 //! PDF attachment with `attachment.get` and renders its pages as images
 //! inside RefMD (both in dedicated viewer tabs and inline embeds).
 

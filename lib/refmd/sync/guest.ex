@@ -1,6 +1,6 @@
 defmodule Refmd.Sync.Guest do
   @moduledoc """
-  A guest registered through a share link (`docs/sync.md`, section 9.1).
+  A guest registered through a share link.
   """
 
   use Ecto.Schema

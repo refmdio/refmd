@@ -1,5 +1,5 @@
 //! The host functions the client's interface performs for plugins
-//! (docs/plugins.md, section 2.4): `view.update`, `workspace.tabs`,
+//!: `view.update`, `workspace.tabs`,
 //! `commands.list`, `commands.run`, `settings.get`, and `settings.set`.
 //! Plugins call them while the interface is busy elsewhere, from their own
 //! threads on the desktop and from the page between their requests on the

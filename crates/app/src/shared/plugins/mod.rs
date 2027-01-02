@@ -1,4 +1,4 @@
-//! What both clients do with plugins (docs/plugins.md), apart from running
+//! What both clients do with plugins, apart from running
 //! them: the contributions plugins declare, their views, documents of their
 //! types, panes and decorations beside and over the editor, and the
 //! processing of documents. Each client runs plugins its own way, the desktop
@@ -534,7 +534,7 @@ fn hex(color: gpui_kit::Hsla) -> String {
 }
 
 /// The theme in use as plugins receive it in `view.open`, `view.event`,
-/// `view.theme`, and `render` (docs/plugins.md, section 5.12): its mode, key
+/// `view.theme`, and `render`: its mode, key
 /// colors, and fonts, so that their drawings follow it.
 pub fn view_theme(cx: &gpui_kit::App) -> Value {
     use gpui_kit::component::ActiveTheme as _;

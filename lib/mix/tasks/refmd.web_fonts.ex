@@ -4,7 +4,7 @@ defmodule Mix.Tasks.Refmd.WebFonts do
   @moduledoc """
   Copies the clients' bundled IBM Plex Sans to `priv/static/fonts` for the
   server's own pages, and builds the font subsets the web client loads on
-  demand (docs/technology.md, section 3.2) into `priv/static/fonts/web`:
+  demand into `priv/static/fonts/web`:
 
       mix refmd.web_fonts [--require]
 

@@ -1,5 +1,5 @@
 //! The official mathematics renderer: turns ```math code blocks and `$…$`
-//! formulas into SVG with RaTeX (docs/plugins.md, section 6.3). Glyphs are
+//! formulas into SVG with RaTeX. Glyphs are
 //! outlined from the embedded KaTeX fonts, so the image needs no fonts. It
 //! needs no capability.
 
@@ -38,7 +38,7 @@ pub struct Math {
 #[derive(Deserialize)]
 struct RenderParams {
     source: String,
-    /// The client's theme (docs/plugins.md, section 5.12), or the mode alone
+    /// The client's theme, or the mode alone
     /// as clients before it sent it.
     #[serde(default)]
     theme: Value,

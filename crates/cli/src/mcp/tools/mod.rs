@@ -1,4 +1,4 @@
-//! The tools of the MCP server (docs/mcp.md, section 2).
+//! The tools of the MCP server.
 
 mod collaboration;
 mod documents;
@@ -26,7 +26,7 @@ pub struct Tool {
     pub action: Action,
     pub destructive: bool,
     pub idempotent: bool,
-    /// Whether the user must confirm each call (docs/mcp.md, section 2).
+    /// Whether the user must confirm each call.
     pub confirm: bool,
     pub input: fn() -> Value,
 }

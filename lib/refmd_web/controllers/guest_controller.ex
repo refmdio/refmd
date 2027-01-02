@@ -1,7 +1,7 @@
 defmodule RefmdWeb.GuestController do
   @moduledoc """
   Registers guests that open share links, and tells them the level and
-  expiry their certificates state (`docs/sync.md`, section 9.1).
+  expiry their certificates state.
   """
 
   use RefmdWeb, :controller

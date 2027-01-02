@@ -1,7 +1,6 @@
 defmodule RefmdWeb.PublicationController do
   @moduledoc """
-  Publishing documents and serving published pages (`docs/sync.md`,
-  section 8.4). Published pages are served without scripts, from the origin
+  Publishing documents and serving published pages. Published pages are served without scripts, from the origin
   configured for publications when one is set.
   """
 

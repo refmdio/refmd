@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://app.refmd.io/schemas/plugin-manifest-v1.json",
   "title": "RefMD Plugin Manifest",
-  "description": "Manifest embedded in the `refmd-plugin` custom section of a RefMD WebAssembly plugin (docs/plugins.md, section 4).",
+  "description": "Manifest embedded in the `refmd-plugin` custom section of a RefMD WebAssembly plugin.",
   "type": "object",
   "additionalProperties": false,
   "required": ["id", "name", "version", "publisher", "format"],

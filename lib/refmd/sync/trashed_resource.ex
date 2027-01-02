@@ -1,6 +1,6 @@
 defmodule Refmd.Sync.TrashedResource do
   @moduledoc """
-  A resource that a member moved to the trash (`docs/sync.md`, section 8.4).
+  A resource that a member moved to the trash.
   """
 
   use Ecto.Schema

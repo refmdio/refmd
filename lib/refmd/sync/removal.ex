@@ -1,11 +1,10 @@
 defmodule Refmd.Sync.Removal do
   @moduledoc """
   What a former member's device learns when it joins a workspace it was
-  removed from (`docs/sync.md`, section 4.1): the authorization log entries
+  removed from: the authorization log entries
   from its cursor up to and including the entry that removed its account,
   and the records of the accounts those entries name, so that the device can
-  verify the removal from the state it holds and delete its data
-  (`docs/storage.md`, section 7).
+  verify the removal from the state it holds and delete its data.
 
   Nothing is returned unless the account was a member in the state after the
   device's cursor: a device that was never a member, or that asks from a

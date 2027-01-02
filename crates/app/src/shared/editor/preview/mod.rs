@@ -1,6 +1,5 @@
 //! The preview of a document's text: Markdown with fenced blocks that
-//! renderer plugins draw, such as ```mermaid and ```math (docs/plugins.md,
-//! section 5.2), and images embedded from attachments. Each client provides
+//! renderer plugins draw, such as ```mermaid and ```math, and images embedded from attachments. Each client provides
 //! the renderings and the images: the desktop from Wasmtime and its engine,
 //! the web client from its plugin workers. Plugin output is sanitized SVG.
 //! The Markdown view may draw on other threads, so both are shared there.

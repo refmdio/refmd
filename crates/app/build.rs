@@ -4,8 +4,8 @@
 //! with no bundled plugins and looks up `REFMD_PLUGIN_DIR` at run time.
 //!
 //! Also embeds the manifest of the web client's font subsets when
-//! `REFMD_WEB_FONTS` is set (`mix refmd.web_fonts`, docs/technology.md,
-//! section 3.2). Without it the web client shows Latin text only. Likewise
+//! `REFMD_WEB_FONTS` is set (`mix refmd.web_fonts`). Without it the web client
+//! shows Latin text only. Likewise
 //! the manifest of the official plugins the web client fetches
 //! (`mix refmd.web_plugins`) when `REFMD_WEB_PLUGINS` is set.
 

@@ -1,7 +1,6 @@
 defmodule Refmd.Sync.Trash do
   @moduledoc """
-  Workspace trash markers and retention-period purge operations (`docs/sync.md`,
-  section 8.4).
+  Workspace trash markers and retention-period purge operations.
   """
 
   import Ecto.Query

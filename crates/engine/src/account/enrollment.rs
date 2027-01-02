@@ -201,7 +201,7 @@ impl Engine {
     }
 
     /// Whether this device has been revoked in the account log
-    /// (docs/storage.md, section 7).
+    ///.
     pub(crate) fn is_this_device_revoked(&self) -> Result<bool, Error> {
         let Some(account) = self.account()? else {
             return Ok(false);

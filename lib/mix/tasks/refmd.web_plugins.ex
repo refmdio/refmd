@@ -2,8 +2,7 @@ defmodule Mix.Tasks.Refmd.WebPlugins do
   @shortdoc "Publishes the official plugins the web client runs"
 
   @moduledoc """
-  Publishes the official plugins the web client runs (docs/plugins.md,
-  section 7) into `priv/static/plugins/web`:
+  Publishes the official plugins the web client runs into `priv/static/plugins/web`:
 
       mix refmd.web_plugins [--require]
 

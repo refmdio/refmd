@@ -1,7 +1,6 @@
 defmodule Refmd.Cluster do
   @moduledoc """
-  Erlang distribution for a redundant deployment (`docs/operations.md`,
-  section 4). Releases start without distribution, so that no cookie,
+  Erlang distribution for a redundant deployment. Releases start without distribution, so that no cookie,
   including one built into an image, grants access to a node. When
   `DNS_CLUSTER_QUERY` or `REFMD_CLUSTER_STRATEGY=postgres` is configured,
   each node starts distribution here, named by its address, with the

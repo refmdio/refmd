@@ -1,4 +1,4 @@
-//! The plugin host (`docs/plugins.md`): manifests, capabilities, the dispatch
+//! The plugin host: manifests, capabilities, the dispatch
 //! of host functions, sanitizing of rendered SVG, the preparation of modules
 //! for the browser, and, on native targets, the Wasmtime runtime.
 //!

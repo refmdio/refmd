@@ -1,7 +1,7 @@
 defmodule RefmdWeb.Views.Publication.HTML do
   @moduledoc """
   HTML and stylesheet rendering for published documents and the 404
-  not-published page (`docs/sync.md`, section 8.4).
+  not-published page.
   """
 
   use Gettext, backend: Refmd.Gettext

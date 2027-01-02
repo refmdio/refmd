@@ -1,5 +1,5 @@
 //! What a document's Markdown is made of, as plugins query it
-//! (docs/plugins.md, section 2.6): its headings and its task list items,
+//!: its headings and its task list items,
 //! read line by line outside code blocks and front matter, as the clients'
 //! outline reads headings.
 

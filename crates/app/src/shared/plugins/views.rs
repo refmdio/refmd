@@ -1,5 +1,4 @@
-//! Views of plugins' own, not of a document (docs/plugins.md, section
-//! 6.10), in tabs and in the right sidebar, and what plugins open in answer
+//! Views of plugins' own, not of a document, in tabs and in the right sidebar, and what plugins open in answer
 //! to the user with `workspace.open` (section 2.4): a document, in the
 //! focused tab, a new one, or a pane to the right, or one of their views.
 
@@ -391,7 +390,7 @@ impl<B: Hooks> Workbench<B> {
     }
 
     /// Compact header bar showing a plugin view's dynamic `title` (when
-    /// `show_title` is true) and/or `actions` buttons (`docs/plugins.md`, 5.1),
+    /// `show_title` is true) and/or `actions` buttons,
     /// with an optional trailing control (such as the fullscreen close button).
     pub(crate) fn render_plugin_view_header_with_trailing(
         view: &Entity<PluginView>,
@@ -456,7 +455,7 @@ impl<B: Hooks> Workbench<B> {
     }
 
     /// Compact header bar showing a plugin view's dynamic `title` (when
-    /// `show_title` is true) and/or `actions` buttons (`docs/plugins.md`, 5.1).
+    /// `show_title` is true) and/or `actions` buttons.
     pub(crate) fn render_plugin_view_header(
         view: &Entity<PluginView>,
         show_title: bool,

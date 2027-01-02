@@ -1,5 +1,5 @@
 //! Runs the `refmd` binary for what does not need a server: status, errors,
-//! JSON output, and exit statuses (docs/cli.md, section 5).
+//! JSON output, and exit statuses.
 
 use std::process::{Command, Output};
 

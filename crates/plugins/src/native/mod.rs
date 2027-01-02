@@ -1,5 +1,4 @@
-//! Running plugins in Wasmtime on native targets (docs/plugins.md, sections 2
-//! and 7).
+//! Running plugins in Wasmtime on native targets.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -169,7 +168,7 @@ impl<S: Services + 'static> Instance<S> {
                  length: i32|
                  -> wasmtime::Result<i64> {
                     // Time spent in host functions does not count against the
-                    // CPU time limit (docs/plugins.md, section 7), but the
+                    // CPU time limit, but the
                     // whole request still has a 60 s wall-clock deadline and
                     // cumulative host-call byte quota.
                     let (remaining, wall_remaining) = {

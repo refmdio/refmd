@@ -43,7 +43,7 @@ pub(crate) type TabKey = (PaneId, ItemId, ItemId);
 pub struct OpenTab<B: Hooks> {
     pub editor: Entity<DocumentEditor<B>>,
     /// For a document of a plugin-defined type, its type, and the plugin's
-    /// view of it when the plugin is turned on (docs/plugins.md, 5.3).
+    /// view of it when the plugin is turned on.
     pub kind: Option<String>,
     pub view: Option<Entity<crate::shared::plugins::view::PluginView>>,
     /// Whether such a document shows its text as Markdown instead, as when
