@@ -20,8 +20,14 @@ defmodule Refmd.Accounts.SignOut do
   def everywhere(user) do
     {:ok, user} = Accounts.sign_out_everywhere(user)
 
-    # Stored session tokens and DBSC bindings are revoked as well, so browser sessions end.
+    # Stored session tokens, DBSC bindings, and OAuth refresh families are
+    # revoked as well so browser and OAuth sessions end immediately.
     Tokens.revoke_all_for_user(user.id)
+
+    {:ok, _} =
+      AttestoPhoenix.Store.EctoRefreshStore.revoke_families(
+        subject: Refmd.OAuth.PrincipalStore.subject(user.id)
+      )
 
     topic = user_topic(user.id)
 

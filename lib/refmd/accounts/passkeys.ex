@@ -140,11 +140,11 @@ defmodule Refmd.Accounts.Passkeys do
              {credential_id, cose_key}
            ]),
          :ok <- check_counter(passkey, verified.sign_count),
+         {:ok, user} <- Accounts.get_active_user(passkey.user_id),
          {:ok, _} <-
            passkey
            |> change(sign_count: verified.sign_count, last_used_at: DateTime.utc_now())
-           |> Repo.update(),
-         {:ok, user} <- Accounts.get_user(passkey.user_id) do
+           |> Repo.update() do
       {:ok, user}
     else
       _ -> :error

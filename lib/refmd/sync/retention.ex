@@ -102,6 +102,14 @@ defmodule Refmd.Sync.Retention do
     Cleanup.delete_messages(now)
     Refmd.Federation.State.delete_expired_records(now)
     Refmd.Accounts.purge_unconfirmed_users(DateTime.add(now, -@day_ms, :millisecond))
+    prune_expired_auth_rows(now)
+    :ok
+  end
+
+  defp prune_expired_auth_rows(now) do
+    from(t in "tokens", where: t.expires_at <= ^now) |> Repo.delete_all()
+    from(s in "dbsc_sessions", where: s.expires_at <= ^now) |> Repo.delete_all()
+    from(c in "login_codes", where: c.expires_at <= ^now) |> Repo.delete_all()
     :ok
   end
 

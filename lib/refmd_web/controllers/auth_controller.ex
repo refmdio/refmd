@@ -32,13 +32,26 @@ defmodule RefmdWeb.AuthController do
 
   def callback(conn, %{"provider" => provider} = params) do
     stored = get_session(conn, :oauth_session_params)
+    linking_user_id = get_session(conn, :linking_user_id)
     conn = delete_session(conn, :oauth_session_params)
 
     with {:ok, strategy, canonical} <- enabled_strategy(provider),
          {:ok, session_params} <- extract_session_params(stored, canonical),
-         {:ok, user} <- ExternalAuth.callback(strategy, params, session_params) do
+         {:ok, user} <-
+           ExternalAuth.callback(strategy, params, session_params,
+             linking_user_id: linking_user_id
+           ) do
       complete_sign_in(conn, user)
     else
+      {:error, :email_mismatch} ->
+        conn
+        |> delete_session(:linking_user_id)
+        |> put_flash(
+          :error,
+          "Could not link provider: the provider's email does not match your account."
+        )
+        |> redirect(to: "/settings/account")
+
       {:error, :not_found} ->
         conn |> send_resp(404, "Not found") |> halt()
 

@@ -25,19 +25,23 @@ defmodule Refmd.Accounts.ExternalAuth do
   Completes the OAuth/OIDC callback, requires a verified email address, checks
   registration policy, and upserts the `User` and `UserIdentity`.
   """
-  @spec callback(provider(), map(), map()) :: {:ok, User.t()} | {:error, term()}
-  def callback(provider, params, session_params)
+  @spec callback(provider(), map(), map(), keyword()) :: {:ok, User.t()} | {:error, term()}
+  def callback(provider, params, session_params, opts \\ [])
+
+  def callback(provider, params, session_params, opts)
       when is_map(params) and is_map(session_params) do
+    linking_user_id = Keyword.get(opts, :linking_user_id)
+
     with {:ok, strategy, config} <- strategy_config(provider),
          config = Keyword.put(config, :session_params, session_params),
-         {:ok, %{user: user_info, token: token}} <- strategy.callback(config, params),
+         {:ok, %{user: user_info}} <- strategy.callback(config, params),
          {:ok, email} <- verified_email(user_info),
          {:ok, uid} <- extract_uid(user_info) do
-      upsert_user_and_identity(identity_strategy(provider), uid, email, token)
+      upsert_user_and_identity(identity_strategy(provider), uid, email, linking_user_id)
     end
   end
 
-  def callback(_provider, _params, _session_params), do: {:error, :invalid_callback}
+  def callback(_provider, _params, _session_params, _opts), do: {:error, :invalid_callback}
 
   defp identity_strategy(:oidc), do: "oidc"
   defp identity_strategy(:github), do: "github"
@@ -94,21 +98,41 @@ defmodule Refmd.Accounts.ExternalAuth do
   defp extract_uid(%{"sub" => sub}) when is_integer(sub), do: {:ok, Integer.to_string(sub)}
   defp extract_uid(_), do: {:error, :missing_uid}
 
-  defp upsert_user_and_identity(strategy_name, uid, email, token) do
+  defp upsert_user_and_identity(strategy_name, uid, email, linking_user_id) do
     Repo.transaction(fn ->
       user =
-        case find_user_by_identity(strategy_name, uid) do
-          %User{} = existing ->
+        case {linking_user_id, find_user_by_identity(strategy_name, uid)} do
+          {expected_id, %User{id: found_id}}
+          when is_binary(expected_id) and found_id != expected_id ->
+            Repo.rollback(:email_mismatch)
+
+          {expected_id, %User{} = existing} when is_binary(expected_id) ->
             existing
 
-          nil ->
+          {expected_id, nil} when is_binary(expected_id) ->
+            case Accounts.get_active_user(expected_id) do
+              {:ok, %User{} = target} ->
+                if String.downcase(to_string(target.email)) == String.downcase(email) do
+                  target
+                else
+                  Repo.rollback(:email_mismatch)
+                end
+
+              _ ->
+                Repo.rollback(:email_mismatch)
+            end
+
+          {nil, %User{} = existing} ->
+            existing
+
+          {nil, nil} ->
             case Accounts.register_without_password(email) do
               {:ok, user} -> user
               {:error, reason} -> Repo.rollback(reason)
             end
         end
 
-      upsert_identity(user.id, strategy_name, uid, token)
+      upsert_identity(user.id, strategy_name, uid)
       user
     end)
   end
@@ -122,23 +146,16 @@ defmodule Refmd.Accounts.ExternalAuth do
     |> Repo.one()
   end
 
-  defp upsert_identity(user_id, strategy_name, uid, token) do
-    expires_at =
-      case token["expires_in"] do
-        seconds when is_integer(seconds) and seconds > 0 ->
-          DateTime.add(DateTime.utc_now(), seconds, :second)
-
-        _ ->
-          nil
-      end
-
+  # RefMD never calls external provider APIs after sign-in, so provider OAuth
+  # access/refresh tokens are not persisted in plaintext.
+  defp upsert_identity(user_id, strategy_name, uid) do
     identity = %UserIdentity{
       user_id: user_id,
       strategy: strategy_name,
       uid: uid,
-      access_token: token["access_token"],
-      access_token_expires_at: expires_at,
-      refresh_token: token["refresh_token"]
+      access_token: nil,
+      access_token_expires_at: nil,
+      refresh_token: nil
     }
 
     Repo.insert!(
@@ -146,9 +163,9 @@ defmodule Refmd.Accounts.ExternalAuth do
       on_conflict: [
         set: [
           user_id: user_id,
-          access_token: token["access_token"],
-          access_token_expires_at: expires_at,
-          refresh_token: token["refresh_token"]
+          access_token: nil,
+          access_token_expires_at: nil,
+          refresh_token: nil
         ]
       ],
       conflict_target: [:strategy, :uid]
