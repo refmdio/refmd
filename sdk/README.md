@@ -42,7 +42,7 @@ refmd plugin inspect path/to/your-plugin.wasm
 ```
 
 For full protocol, capability, view, and Micro-WASI specifications, see
-[`docs/plugins.md`](../docs/plugins.md) and run `refmd plugin schema` for the
+[`docs/developers/plugin-api.md`](../docs/developers/plugin-api.md) and run `refmd plugin schema` for the
 canonical manifest JSON Schema.
 
 ## Parity Check

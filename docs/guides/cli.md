@@ -2,9 +2,9 @@
 
 `refmd` reads and changes workspaces from a terminal or a script. It is a
 client like the desktop application: it keeps an encrypted local copy of the
-account's workspaces ([Local Storage](storage.md)), encrypts and signs every
+account's workspaces ([Local Storage](../architecture/local-storage.md)), encrypts and signs every
 change on the device, and synchronizes with the server
-([Synchronization and Server API](sync.md)). The server never receives
+([Synchronization and Server API](../architecture/sync-protocol.md)). The server never receives
 plaintext from it, except for documents published with `refmd publish`.
 
 ## 1. Setup
@@ -40,7 +40,7 @@ its first device and prints the recovery key once.
 
 `refmd login` signs in to an existing account. If the command-line client is
 not yet one of the account's devices, it is added in one of two ways
-([Key Hierarchy](crypto/key-hierarchy.md), section 2.5):
+([Key Hierarchy](../architecture/crypto/key-hierarchy.md), section 2.5):
 
 - **From another device.** `refmd login` asks to join the account, and every
   full device of the account that is online shows the request with seven
@@ -54,7 +54,7 @@ not yet one of the account's devices, it is added in one of two ways
 The other device chooses whether to give the new device full access or limited
 access to some workspaces. A device with limited access holds the keys of
 those workspaces only, and every command works only within them; it suits
-automation and AI tools ([Model Context Protocol Server](mcp.md)).
+automation and AI tools ([Model Context Protocol Server](ai-agents.md)).
 `refmd login --restricted` tells the user to choose limited access.
 
 ### Global options
@@ -122,8 +122,8 @@ automation and AI tools ([Model Context Protocol Server](mcp.md)).
 | `refmd config <list\|get\|set\|unset>` | Inspects and changes end-to-end encrypted account UI settings. |
 | `refmd theme <list\|install\|use\|remove>` | Manages end-to-end encrypted `.refmd-theme` packages and the active theme. |
 | `refmd skill <install [--project \| --dir DIR] [--force] \| print>` | Installs or prints the bundled AI coding agent skill (`SKILL.md`). |
-| `refmd plugin <init\|pack\|inspect\|schema>` | Scaffolds, packs, inspects, and prints the schema for RefMD WebAssembly plugins ([Plugins](plugins.md)). |
-| `refmd mcp [OPTIONS]` | Serves the account's documents to AI tools over stdio or Streamable HTTP ([Model Context Protocol Server](mcp.md)). |
+| `refmd plugin <init\|pack\|inspect\|schema>` | Scaffolds, packs, inspects, and prints the schema for RefMD WebAssembly plugins ([Plugins](../developers/plugin-api.md)). |
+| `refmd mcp [OPTIONS]` | Serves the account's documents to AI tools over stdio or Streamable HTTP ([Model Context Protocol Server](ai-agents.md)). |
 
 `refmd help COMMAND` describes each command's options.
 
@@ -242,7 +242,7 @@ unless `--overwrite` is given; folders with the same title are merged.
 ## 7. Security
 
 - `refmd export` and `refmd cat` write plaintext outside the encrypted
-  database, as any export does ([Threat Model](security/threat-model.md), N10).
+  database, as any export does ([Threat Model](../architecture/security/threat-model.md), N10).
 - `refmd edit` writes the document to a file readable only by the user, in a
   directory with a random name that only the user can open, inside the
   per-user runtime directory (`$XDG_RUNTIME_DIR` on Linux) or else the user's

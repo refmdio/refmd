@@ -1276,7 +1276,7 @@ Sections 6–8 above define the legacy v1 linear-log wire structures (still
 decoded for read-only migration of legacy workspaces). All newly created
 workspaces use the **v2 federated content-addressed key DAG**
 (`crates/protocol/src/federation/`), whose object types (`10` and `32..48` in
-[Synchronization](../sync.md), section 3.1) and labels (`refmd.v2.*` and
+[Synchronization](../sync-protocol.md), section 3.1) and labels (`refmd.v2.*` and
 `refmd.v1.s2s-*`/`server-keys` above) differ from v1 as follows:
 
 - **DAG authorization (`AuthorizationEntryContentV2`, `version = 2`):**

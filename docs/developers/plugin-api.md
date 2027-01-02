@@ -4,8 +4,8 @@ This document specifies how plugins extend RefMD clients: the module format,
 the interface between a plugin and the client, the capabilities a user grants,
 the views plugins show, what plugins can contribute, and how they are
 installed. The requirements are F-EXT-1 to F-EXT-8 in
-[Requirements](requirements.md). The confinement claims are C10 and C11 in the
-[threat model](security/threat-model.md), and what a plugin can still do is in
+[Requirements](../architecture/requirements.md). The confinement claims are C10 and C11 in the
+[threat model](../architecture/security/threat-model.md), and what a plugin can still do is in
 N13 and N20.
 
 ## 1. Module
@@ -1014,7 +1014,7 @@ outside the client, as for built-in export.
 ### 6.8 Plugin data
 
 A plugin stores data in the three places of the
-[key hierarchy](crypto/key-hierarchy.md), section 6.8:
+[key hierarchy](../architecture/crypto/key-hierarchy.md), section 6.8:
 
 - data attached to a document, in the document's collaborative state under the
   plugin's identifier;
@@ -1310,7 +1310,7 @@ offers to save it or open it in another application.
   outgoing links, outline, hover page preview, front-matter properties,
   bookmarks, daily notes, temporary notes, note composer, slash commands,
   templates, workspace presets, Neovim mode, and Git repository
-  synchronization; [Git](git-sync.md)) in **Settings → Features**. The
+  synchronization; [Git](../guides/git-sync.md)) in **Settings → Features**. The
   desktop client embeds the modules built in `plugins/` (`cargo build --release
   --target wasm32-wasip1`) when present at build time, or loads them at run
   time from `REFMD_PLUGIN_DIR`.
@@ -1338,11 +1338,11 @@ offers to save it or open it in another application.
   offered to install missing shared plugins as their own installations; any
   module whose hash differs from the recorded SHA-384 is refused.
 - **Trust.** Installing a plugin is the user's decision to trust its publisher:
-  views render inside the client window ([Threat Model](security/threat-model.md),
+  views render inside the client window ([Threat Model](../architecture/security/threat-model.md),
   N20), and actions taken with granted capabilities are the plugin's own (N13).
 
 Installed modules, grants, and settings are device-local
-([Local Storage](storage.md), section 4).
+([Local Storage](../architecture/local-storage.md), section 4).
 
 Both desktop and web hosts share the same engine host-function implementation
 (`refmd_engine::plugin_host`) and capability dispatcher:
@@ -1395,7 +1395,7 @@ and scaffold starters with `refmd plugin init`).
 
 ## 10. Scope Boundaries
 
-Plugins cannot break confinement ([Threat Model](security/threat-model.md), C10):
+Plugins cannot break confinement ([Threat Model](../architecture/security/threat-model.md), C10):
 they cannot spawn local processes, open listening sockets (use `refmd` CLI /
 `refmd mcp` instead), embed external web pages, or register custom URL schemes.
 End-to-end encrypted synchronization and backup belong to the client, and
@@ -1407,7 +1407,7 @@ Companion** browser extension (`extension/`, zero-knowledge direct browser
 `fetch` with cookies omitted) or using the desktop client enables non-CORS
 HTTPS APIs. Background tasks run only while the workbench tab is open. Built-in
 Git synchronization is unaffected because it uses RefMD's native transport and
-zero-knowledge relay ([Git](git-sync.md)).
+zero-knowledge relay ([Git](../guides/git-sync.md)).
 
 ## 11. Rationale
 

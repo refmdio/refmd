@@ -3,7 +3,7 @@
 This document specifies how a client stores data on its device: the encrypted
 database, its key, what it contains, and how it stays consistent with the
 server. The data it holds is received and sent as specified in
-[Synchronization and Server API](sync.md).
+[Synchronization and Server API](sync-protocol.md).
 
 ## 1. Database
 
@@ -82,7 +82,7 @@ and unsent changes.
 
 | Group | Contents |
 | --- | --- |
-| Secrets | Device signing and encryption key seeds; the account secrets with their generations; v2 content-addressed `workspace_keys_v2` and `resource_keys_v2` (keyed by `key_id`, with `poisoned` quarantine flags) and legacy v1 keys by epoch/version; secrets of share links the user created; audit key seeds; for a guest, its keys and the link secret; for a native client, its OAuth refresh token, stored as soon as the server issues it ([Synchronization](sync.md), section 2.1) |
+| Secrets | Device signing and encryption key seeds; the account secrets with their generations; v2 content-addressed `workspace_keys_v2` and `resource_keys_v2` (keyed by `key_id`, with `poisoned` quarantine flags) and legacy v1 keys by epoch/version; secrets of share links the user created; audit key seeds; for a guest, its keys and the link secret; for a native client, its OAuth refresh token, stored as soon as the server issues it ([Synchronization](sync-protocol.md), section 2.1) |
 | Counters | The sender counter of each base key and label ([Wire Format](crypto/wire-format.md), section 3.2); the next header sequence number of each resource |
 | Logs | The verified records of every account log and authorization log, in their raw encodings (evaluated states are rebuilt in memory at startup; section 5) |
 | Objects | Every object received, in its encoding, with its scope, position, type, resource, acceptance result and the reason for it, and whether its content waits for a key or could not be read; plus pending `requests`, `federation_warnings`, `opened_notifications`, and audit metadata (`audit_titles`, `audit_renames`, `audit_deliveries`) |
@@ -100,7 +100,7 @@ Choices that apply before sign-in are also cached outside the database: the
 interface language and the appearance, with the installed themes' records and
 settings, isolated per account under the application data directory on desktop
 and in the browser's local storage on the web, and the theme packages, by hash,
-beside them or in a per-account browser cache storage ([Themes](themes.md),
+beside them or in a per-account browser cache storage ([Themes](../developers/themes.md),
 section 9). When signed out, the client resets to the default theme so no
 account's appearance leaks to the sign-in screen or to another account. Once
 signed in on a full device, `appearance` (`mode`, `theme`, `enforce_contrast`,
@@ -145,7 +145,7 @@ device-local. None of them is content of a workspace.
   transaction before anything is sent, so a crash never reuses a sequence
   number or counter value.
 - **Sending.** A submission leaves the outbox only when the server replies. A
-  rejected submission is evaluated again, as in [Synchronization](sync.md),
+  rejected submission is evaluated again, as in [Synchronization](sync-protocol.md),
   section 6.
 - **Conflicts.** A submission of authorization log entries is queued with its
   intent: the change the user asked for, such as adding an account with a
@@ -193,7 +193,7 @@ chunks from the local store. Everything else is kept until deleted on purpose.
   lists. A device that was offline when its account was removed learns it
   when it next joins the workspace: the server refuses the join with the
   entries up to the removal, which the device verifies
-  ([Synchronization](sync.md), section 4.1).
+  ([Synchronization](sync-protocol.md), section 4.1).
   It keeps its sender counters and header sequence numbers, which
   must not repeat if the account is added again, and the workspace's name,
   to tell the user once. A device added again catches up from the start.

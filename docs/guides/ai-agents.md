@@ -179,7 +179,7 @@ What the server can see and change is bounded by the device it runs as, by its
 options, and by the account's role:
 
 - **A device with limited access** (a restricted device;
-  [Key Hierarchy](crypto/key-hierarchy.md), section 2.4) holds a certificate
+  [Key Hierarchy](../architecture/crypto/key-hierarchy.md), section 2.4) holds a certificate
   naming its workspaces (or single documents) and permissions (`comment`,
   `edit`, `delete`). It receives only those workspaces' keys, so it cannot
   decrypt anything else. Tools are filtered to the permissions granted by the
@@ -197,13 +197,13 @@ options, and by the account's role:
   as nonexistent. Mutations additionally require `comment` for posting or
   resolving comments, `edit` for creating, editing, tagging, attaching,
   restoring, moving, or renaming, and `delete` for moving items to the trash
-  ([Authorization](security/authorization.md), section 2).
+  ([Authorization](../architecture/security/authorization.md), section 2).
 
 Workspaces and documents outside these bounds are reported as not existing,
 in the same way as names that exist nowhere.
 
 **Share links.** Anyone holding a share link reads the document or folder it
-names and everything beneath it ([Authorization](security/authorization.md)).
+names and everything beneath it ([Authorization](../architecture/security/authorization.md)).
 A model that was tricked by text in a document could copy private content into
 such a place. Without `--allow-shared`, the server therefore refuses mutations
 that affect items or folders covered by an active share link (creating, moving
@@ -255,7 +255,7 @@ kept on the device, sent later, and the result carries a warning.
 
 - An AI tool receives the plaintext of every document it reads or searches,
   and the service that runs its model may receive it too. Anyone who can read
-  content can copy it ([Threat Model](security/threat-model.md), N4). Limit the
+  content can copy it ([Threat Model](../architecture/security/threat-model.md), N4). Limit the
   server with `--workspace` and `--read-only` to what the tool needs.
 - Documents may contain text written by others, including instructions aimed
   at the AI tool. Keep the AI tool's confirmation of tool calls enabled for

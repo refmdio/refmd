@@ -164,7 +164,7 @@ name the device's valid certificate, so every full device delivers every key
 within the new scope again, as it does after any new certificate of the
 device. Narrowing the scope by a new certificate
 does not replace keys already delivered; the device deletes what it held of
-workspaces outside its new scope ([Local Storage](../storage.md), section 7). A restricted device cannot perform
+workspaces outside its new scope ([Local Storage](../local-storage.md), section 7). A restricted device cannot perform
 operations reserved to owners or replace keys.
 
 ## 7. Evaluation

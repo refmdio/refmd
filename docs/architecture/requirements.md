@@ -139,7 +139,7 @@ product does and the qualities it must have.
 - **F-EXT-2** A plugin's network access is an explicit transfer of plaintext
   outside end-to-end encryption and requires the user's grant for each origin.
 - **F-EXT-3** Synchronization with Git repositories over HTTPS and SSH is
-  provided as a built-in client feature ([Git Synchronization](git-sync.md)).
+  provided as a built-in client feature ([Git Synchronization](../guides/git-sync.md)).
 - **F-EXT-4** AI tools integrate through the Model Context Protocol with the
   command-line client, which acts as a server for them as a device with
   restricted permissions (F-EXT-5).
@@ -152,9 +152,9 @@ product does and the qualities it must have.
 - **F-EXT-7** Eight official plugins are preinstalled and enabled by default
   (personal-scope: `mermaid`, `math`, `pdf`, `converter`; workspace-scope:
   `journal`, `slides`, `bases`, `canvas`), running under the same sandbox and
-  capability rules as third-party plugins ([Plugins](plugins.md), section 8).
+  capability rules as third-party plugins ([Plugins](../developers/plugin-api.md), section 8).
 - **F-EXT-8** The plugin interface is sufficient for the kinds of plugins
-  people use in note-taking applications, as [Plugins](plugins.md), section
+  people use in note-taking applications, as [Plugins](../developers/plugin-api.md), section
   10, lists them, except those that would leave the plugins' confinement,
   such as running programs on the device.
 
@@ -188,14 +188,14 @@ product does and the qualities it must have.
 - **F-APP-4** Themes are installed from a file, URL, or CLI (`refmd theme`)
   and updated like plugins. Appearance preferences, per-theme custom settings,
   and active custom `.refmd-theme` packages up to 2 MiB synchronize end-to-end
-  encrypted across the account's full devices ([Themes](themes.md), section 9).
+  encrypted across the account's full devices ([Themes](../developers/themes.md), section 9).
 - **F-APP-5** Themes cannot hide or disguise security warnings,
   verification codes, permission prompts, or warnings before content leaves
   its encryption. A theme can always be turned off, even when it makes the
   interface hard to use, and users can make any theme meet the contrast of
   section 2.5.
 
-The theme format is specified in [Themes](themes.md).
+The theme format is specified in [Themes](../developers/themes.md).
 
 ## 2. Non-Functional Requirements
 
@@ -291,7 +291,7 @@ current browser on the same hardware, with a network round-trip time of at most
 - The software is licensed under MIT or Apache-2.0, at the user's option.
 
 The technology stack, dependency policy, and verification suites are specified
-in [Technology](technology.md).
+in [Technology](overview.md).
 
 ## 3. Status
 

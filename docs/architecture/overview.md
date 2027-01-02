@@ -84,9 +84,9 @@ terminates the virtual machine.
 | Build and packaging | Rekindle, from the Mix project, building GPUI Kit with the stable toolchain |
 
 The local database is encrypted as a whole, including search indexes, with a
-key held in the device key storage ([Local Storage](storage.md)). Clients and
+key held in the device key storage ([Local Storage](local-storage.md)). Clients and
 the server exchange data as specified in
-[Synchronization and Server API](sync.md).
+[Synchronization and Server API](sync-protocol.md).
 
 In the web client, the accessibility tree that GPUI builds for platform
 accessibility adapters is to be mirrored into hidden DOM elements that carry
@@ -112,7 +112,7 @@ Web Share Target (`POST /_share-target` → `/#refmd_share=...` fragment, keepin
 shared plaintext off the server), and displays Web Push notifications. The web
 client uses four dedicated workers (`store`, `plugin`, `nvim`, and `git`) and
 requests persistent storage so browsers do not evict device keys or unsent
-changes ([Local Storage](storage.md), section 3).
+changes ([Local Storage](local-storage.md), section 3).
 
 Documents open in tabs, in panes that split the window side by side or one
 above the other; each tab shows its document as Markdown source, in rendered
@@ -125,14 +125,14 @@ and zoom remain device-local, while personal preferences (`bookmarks`,
 settings, `theme_package` up to 2 MiB, `git_credentials`, and `language`)
 synchronize end-to-end encrypted across the account's full devices. The carets
 and selections of others who have a document open are drawn in their colors,
-from encrypted presence messages ([Synchronization and Server API](sync.md),
+from encrypted presence messages ([Synchronization and Server API](sync-protocol.md),
 section 10).
 
 ### 3.1 Plugins
 
 A plugin is one WebAssembly module, which runs unchanged on every platform. Its
 interface, capabilities, contributions, and limits are specified in
-[Plugins](plugins.md).
+[Plugins](../developers/plugin-api.md).
 Each plugin instance has its own memory and reaches the client only through
 host functions, and each host function checks the grant of the plugin that
 calls it. The checks are implemented once in the client engine, independently
@@ -472,8 +472,8 @@ harness (`test/perf/`) verify the scale and latency targets of
 workspaces, sub-50 ms trigram search, sub-10 ms cached document open, and
 50-member concurrent editing). Key mechanisms—incremental document compaction,
 lazy FTS5 indexing, batched object transactions, and snapshot-based catch-up—are
-detailed in [Local Storage](storage.md), section 5, and
-[Synchronization](sync.md), section 8.2.
+detailed in [Local Storage](local-storage.md), section 5, and
+[Synchronization](sync-protocol.md), section 8.2.
 
 *Known web graphics caveat:* in headless Chromium with SwiftShader,
 `gpui-fast-web` 0.1.23 may lose its WebGPU device immediately after creation;

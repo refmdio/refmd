@@ -14,7 +14,7 @@ depends on the order in which the server delivers it.
   assigns each a position, relays it to the clients entitled to it, and deletes
   it when its retention ends. It never decrypts protected content.
 - Clients keep a complete local copy of every workspace they belong to
-  ([Local Storage](storage.md)), so that they can work offline and search on
+  ([Local Storage](local-storage.md)), so that they can work offline and search on
   the device. They catch up from the last position they have seen and receive
   new objects as they are stored.
 - Offline, documents open, change, and are created on the device, and their
@@ -323,7 +323,7 @@ keys, content, or deliveries. `accounts` holds the account log records of the
 accounts those entries name, which the device needs to verify them. The
 device verifies the entries from the state it holds, without moving its
 cursor, and deletes the workspace's data only if the verified log shows the
-account removed ([Local Storage](storage.md), section 7). A device that joins
+account removed ([Local Storage](local-storage.md), section 7). A device that joins
 from position 0, or from a position where its account was not a member, and
 an account that never was one, learn nothing beyond the refusal. On
 federated workspaces where the last local member has left, the server
@@ -362,7 +362,7 @@ When an authorization log entry removes the principal of a workspace or link
 channel, or revokes the link, the server pushes a `removed` event with the
 payload `{}` and closes the channel. For members, the client verifies the
 removal and deletes local workspace data as in section 4.1
-([Local Storage](storage.md), section 7); for guests on a revoked share link,
+([Local Storage](local-storage.md), section 7); for guests on a revoked share link,
 the client stops syncing the workspace.
 
 ## 5. Delivery to Recipients

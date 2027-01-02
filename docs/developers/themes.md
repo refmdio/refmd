@@ -4,7 +4,7 @@ This document specifies how the desktop and web clients can be themed:
 the theme package, the names of the interface's parts that themes can style,
 the stylesheet language, and the rules that keep themed clients usable and
 safe. The requirements are F-APP-1 to F-APP-5 of
-[Requirements](requirements.md).
+[Requirements](../architecture/requirements.md).
 
 ## 1. Overview
 
@@ -405,14 +405,14 @@ client with `--default-theme`, or opening the web client with
 
 ## 9. Installation
 
-Themes are installed like plugins ([Plugins](plugins.md), section 8):
+Themes are installed like plugins ([Plugins](plugin-api.md), section 8):
 
 - from a file, or from an HTTPS address (or loopback `http://localhost` /
   `127.0.0.1` / `[::1]` during local development), whose package is recorded
   with its SHA-384 hash; the web client downloads without credentials, so the
   address must allow the client's origin to read it (CORS);
 - from the command line via `refmd theme <list|install|use|remove>`
-  ([Command-Line Client](cli.md), section 2);
+  ([Command-Line Client](../guides/cli.md), section 2);
 - an update is offered when the package at the recorded address changes;
 - a package from another source that claims an installed theme's `id` is not
   an update: the client offers to replace the installed theme, which resets
@@ -423,7 +423,7 @@ When signed in on a full device, the user's appearance preferences (selected
 theme, light/dark/system mode, contrast enforcement, ribbon visibility, and
 per-theme custom settings) and the active custom `.refmd-theme` package (up to
 2 MiB) synchronize end-to-end encrypted across the account's full devices via
-`AccountPreferences` ([Local storage](storage.md), section 4), automatically
+`AccountPreferences` ([Local storage](../architecture/local-storage.md), section 4), automatically
 installing and applying the theme on other full devices. Larger local packages
 (between 2 MiB and the 20 MiB local installation limit) remain device-local.
 All cached theme packages are isolated per account, are never shared through
@@ -432,7 +432,7 @@ while the interface resets to the default theme.
 
 ## 10. Plugin Views
 
-Plugin views ([Plugins](plugins.md), section 5) are markup that the client
+Plugin views ([Plugins](plugin-api.md), section 5) are markup that the client
 draws with its own interface engine, so tokens apply to them as to the rest
 of the interface, and the client's default stylesheet for their elements is
 written with the tokens' variables. Their parts are styled as follows:
@@ -448,7 +448,7 @@ written with the tokens' variables. Their parts are styled as follows:
   the ones themes may rely on.
 
 A plugin's stylesheet uses the language of section 4 with the additions of
-[Plugins](plugins.md), section 5.6, and applies only to the plugin's views,
+[Plugins](plugin-api.md), section 5.6, and applies only to the plugin's views,
 without a prefix. Rules apply in this order, later ones winning: the client's
 default stylesheet, the plugin's stylesheet and `style` attributes, the
 theme's rules, and the theme's settings. The limits and contrast measurement

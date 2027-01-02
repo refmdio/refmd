@@ -1,27 +1,25 @@
 # Git Synchronization
 
 Git synchronization is a built-in client feature (**Settings → Features → Git
-synchronization**, implemented natively in `crates/git`) that synchronizes Markdown documents of a workspace
-with a branch of a Git repository over HTTPS or SSH
-([Requirements](requirements.md), F-EXT-3). It runs inside the client—using
-direct TLS 1.3 / SSHv2 on desktop and an on-demand WebAssembly worker over
-RefMD's zero-knowledge tunnel relay on the web—so a repository receives
-plaintext only from devices where a user has enabled and configured Git
-synchronization for that workspace.
+synchronization**) that synchronizes Markdown documents of a workspace
+with a branch of a Git repository over HTTPS or SSH. It runs inside the client—connecting
+directly over HTTPS or SSH on desktop, and through RefMD's zero-knowledge relay
+on the web—so a repository receives plaintext only from devices where a user has
+enabled and configured Git synchronization for that workspace.
 
 ## 1. Access & Privacy Model
 
 | Scope | Used for |
 | --- | --- |
 | Workspace documents | Reading Markdown documents to commit and applying changes pulled from the repository |
-| Encrypted credentials | Keeping repository tokens, passwords, and SSH private keys encrypted under the account (`git_credentials` in `AccountPreferences`, synchronized end-to-end encrypted across the account's full devices) |
+| Encrypted credentials | Keeping repository tokens, passwords, and SSH private keys encrypted under your account preferences and synced end-to-end encrypted across your full devices |
 | Remote repository transport | Connecting directly (desktop) or through the zero-knowledge relay (web) to the configured Git host |
 
 The repository URL, branch, folder, user name, pinned SSH host key fingerprint,
 and selective target filters are stored in the workspace's encrypted data so
 members synchronize against the same repository. Enabling Git synchronization
 sends document plaintext to the configured Git server
-([Threat Model](security/threat-model.md), N13).
+(see [Threat Model](../architecture/security/threat-model.md)).
 
 ## 2. Configuration
 

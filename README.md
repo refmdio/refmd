@@ -30,18 +30,17 @@ RefMD ships as a single container image on GHCR (`ghcr.io/refmdio/refmd`, `linux
 docker run --rm ghcr.io/refmdio/refmd:latest /app/bin/refmd eval 'Refmd.Release.gen_oauth_key()'
 ```
 
-See [Operating a Server](docs/operations.md) for the complete `compose.yaml`, environment configuration, reverse-proxy templates, multi-node Erlang clustering, and S3 attachment storage.
+See [Install with Docker Compose](docs/self-hosting/install.md) for the complete `compose.yaml`, environment configuration, reverse-proxy templates, multi-node Erlang clustering, and S3 attachment storage.
 
 ## Documentation
 
-Full architecture, cryptography, and operations documentation is published on **[HexDocs](https://refmd.hexdocs.pm)** and stored in [`docs/`](https://github.com/refmdio/refmd/tree/main/docs):
+Full documentation is published on **[HexDocs](https://refmd.hexdocs.pm)** and indexed in [`docs/`](docs/README.md):
 
-- **Overview**: [Requirements](docs/requirements.md) · [Technology](docs/technology.md) · [Accessibility](docs/accessibility.md)
-- **Security & Cryptography**: [Threat model](docs/security/threat-model.md) · [Authorization](docs/security/authorization.md) · [Cryptographic algorithms](docs/crypto/algorithms.md) · [Key hierarchy](docs/crypto/key-hierarchy.md) · [Wire format](docs/crypto/wire-format.md)
-- **Architecture**: [Synchronization](docs/sync.md) · [Local storage](docs/storage.md) · [Git synchronization](docs/git-sync.md)
-- **Clients & Automation**: [Command-line client](docs/cli.md) · [Model Context Protocol server](docs/mcp.md)
-- **Extensibility**: [Plugins](docs/plugins.md) · [Themes](docs/themes.md)
-- **Operations**: [Operating a server](docs/operations.md) · [Releases](docs/release.md)
+- **Getting Started**: [Quickstart](docs/getting-started/quickstart.md) · [Devices & Recovery](docs/getting-started/devices-and-recovery.md) · [Clients](docs/getting-started/clients.md)
+- **User Guides**: [Writing & Search](docs/guides/writing-and-search.md) · [Sharing & Collaboration](docs/guides/sharing-and-collaboration.md) · [Publishing](docs/guides/publishing.md) · [Plugins & Themes](docs/guides/plugins-and-themes.md) · [Git Sync](docs/guides/git-sync.md) · [CLI](docs/guides/cli.md) · [AI Agents (MCP)](docs/guides/ai-agents.md)
+- **Self-Hosting**: [Install](docs/self-hosting/install.md) · [Configuration](docs/self-hosting/configuration.md) · [Storage & Scaling](docs/self-hosting/storage-and-scaling.md) · [Federation](docs/self-hosting/federation.md) · [Backup & Upgrade](docs/self-hosting/backup-and-upgrade.md) · [Releases](docs/self-hosting/releases.md)
+- **Developers**: [Plugin Quickstart](docs/developers/plugin-quickstart.md) · [Plugin API](docs/developers/plugin-api.md) · [Themes](docs/developers/themes.md)
+- **Architecture & Specifications**: [Overview](docs/architecture/overview.md) · [Requirements](docs/architecture/requirements.md) · [Sync Protocol](docs/architecture/sync-protocol.md) · [Local Storage](docs/architecture/local-storage.md) · [Threat Model](docs/architecture/security/threat-model.md) · [Authorization](docs/architecture/security/authorization.md) · [Cryptographic Algorithms](docs/architecture/crypto/algorithms.md) · [Key Hierarchy](docs/architecture/crypto/key-hierarchy.md) · [Wire Format](docs/architecture/crypto/wire-format.md) · [Accessibility](docs/architecture/accessibility.md)
 
 ## Development
 

@@ -1,7 +1,7 @@
 # Releases
 
 This document describes how RefMD releases are versioned, built, signed, and
-verified. The requirement is section 2.7 of [Requirements](requirements.md):
+verified. The requirement is section 2.7 of [Requirements](../architecture/requirements.md):
 native client releases are signed.
 
 ## 1. Versions
@@ -9,7 +9,7 @@ native client releases are signed.
 RefMD uses Semantic Versioning. A release tag `vX.Y.Z` builds every artifact
 from the same commit, so the server, the clients, and the command-line client
 of a release share its version. The synchronization protocol has its own
-version, reported by `GET /api/server` ([Synchronization](sync.md), section 2.3); a
+version, reported by `GET /api/server` ([Synchronization](../architecture/sync-protocol.md), section 2.3); a
 release changes it only with a major version.
 
 Builds use the locked dependencies and the Rust release pinned in

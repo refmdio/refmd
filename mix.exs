@@ -114,54 +114,78 @@ defmodule Refmd.MixProject do
       homepage_url: "https://refmd.io",
       extras: [
         "README.md": [title: "Overview"],
-        "docs/requirements.md": [title: "Requirements"],
-        "docs/technology.md": [title: "Technology"],
-        "docs/accessibility.md": [title: "Accessibility"],
-        "docs/security/threat-model.md": [title: "Threat Model"],
-        "docs/security/authorization.md": [title: "Authorization"],
-        "docs/crypto/algorithms.md": [title: "Cryptographic Algorithms"],
-        "docs/crypto/key-hierarchy.md": [title: "Key Hierarchy"],
-        "docs/crypto/wire-format.md": [title: "Wire Format"],
-        "docs/sync.md": [title: "Synchronization"],
-        "docs/storage.md": [title: "Local Storage"],
-        "docs/git-sync.md": [title: "Git Synchronization"],
-        "docs/cli.md": [title: "Command-Line Client"],
-        "docs/mcp.md": [title: "Model Context Protocol Server"],
-        "docs/plugins.md": [title: "Plugins"],
-        "docs/themes.md": [title: "Themes"],
-        "docs/operations.md": [title: "Operating a Server"],
-        "docs/release.md": [title: "Releases"]
+        "docs/README.md": [title: "Documentation", filename: "documentation"],
+        "docs/getting-started/quickstart.md": [title: "Quickstart"],
+        "docs/getting-started/devices-and-recovery.md": [title: "Devices & Recovery"],
+        "docs/getting-started/clients.md": [title: "Clients"],
+        "docs/guides/writing-and-search.md": [title: "Writing & Search"],
+        "docs/guides/sharing-and-collaboration.md": [title: "Sharing & Collaboration"],
+        "docs/guides/publishing.md": [title: "Publishing"],
+        "docs/guides/plugins-and-themes.md": [title: "Plugins & Themes"],
+        "docs/guides/git-sync.md": [title: "Git Sync"],
+        "docs/guides/cli.md": [title: "Command-Line Client"],
+        "docs/guides/ai-agents.md": [title: "AI Agents (MCP)"],
+        "docs/self-hosting/install.md": [title: "Install with Docker Compose"],
+        "docs/self-hosting/configuration.md": [title: "Configuration"],
+        "docs/self-hosting/storage-and-scaling.md": [title: "Storage & Scaling"],
+        "docs/self-hosting/federation.md": [title: "Federation"],
+        "docs/self-hosting/backup-and-upgrade.md": [title: "Backup & Upgrade"],
+        "docs/self-hosting/releases.md": [title: "Releases"],
+        "docs/developers/plugin-quickstart.md": [title: "Plugin Quickstart"],
+        "docs/developers/plugin-api.md": [title: "Plugin API Reference"],
+        "docs/developers/themes.md": [title: "Themes"],
+        "docs/architecture/overview.md": [title: "Architecture Overview"],
+        "docs/architecture/requirements.md": [title: "Requirements"],
+        "docs/architecture/sync-protocol.md": [title: "Sync Protocol"],
+        "docs/architecture/local-storage.md": [title: "Local Storage"],
+        "docs/architecture/accessibility.md": [title: "Accessibility"],
+        "docs/architecture/security/threat-model.md": [title: "Threat Model"],
+        "docs/architecture/security/authorization.md": [title: "Authorization"],
+        "docs/architecture/crypto/algorithms.md": [title: "Cryptographic Algorithms"],
+        "docs/architecture/crypto/key-hierarchy.md": [title: "Key Hierarchy"],
+        "docs/architecture/crypto/wire-format.md": [title: "Wire Format"]
       ],
       groups_for_extras: [
-        Overview: [
+        "Getting Started": [
           "README.md",
-          "docs/requirements.md",
-          "docs/technology.md",
-          "docs/accessibility.md"
+          "docs/README.md",
+          "docs/getting-started/quickstart.md",
+          "docs/getting-started/devices-and-recovery.md",
+          "docs/getting-started/clients.md"
         ],
-        "Security & Cryptography": [
-          "docs/security/threat-model.md",
-          "docs/security/authorization.md",
-          "docs/crypto/algorithms.md",
-          "docs/crypto/key-hierarchy.md",
-          "docs/crypto/wire-format.md"
+        "User Guides": [
+          "docs/guides/writing-and-search.md",
+          "docs/guides/sharing-and-collaboration.md",
+          "docs/guides/publishing.md",
+          "docs/guides/plugins-and-themes.md",
+          "docs/guides/git-sync.md",
+          "docs/guides/cli.md",
+          "docs/guides/ai-agents.md"
         ],
-        Architecture: [
-          "docs/sync.md",
-          "docs/storage.md",
-          "docs/git-sync.md"
+        "Self-Hosting": [
+          "docs/self-hosting/install.md",
+          "docs/self-hosting/configuration.md",
+          "docs/self-hosting/storage-and-scaling.md",
+          "docs/self-hosting/federation.md",
+          "docs/self-hosting/backup-and-upgrade.md",
+          "docs/self-hosting/releases.md"
         ],
-        "Clients & Automation": [
-          "docs/cli.md",
-          "docs/mcp.md"
+        Developers: [
+          "docs/developers/plugin-quickstart.md",
+          "docs/developers/plugin-api.md",
+          "docs/developers/themes.md"
         ],
-        Extensibility: [
-          "docs/plugins.md",
-          "docs/themes.md"
-        ],
-        Operations: [
-          "docs/operations.md",
-          "docs/release.md"
+        "Architecture & Specifications": [
+          "docs/architecture/overview.md",
+          "docs/architecture/requirements.md",
+          "docs/architecture/sync-protocol.md",
+          "docs/architecture/local-storage.md",
+          "docs/architecture/accessibility.md",
+          "docs/architecture/security/threat-model.md",
+          "docs/architecture/security/authorization.md",
+          "docs/architecture/crypto/algorithms.md",
+          "docs/architecture/crypto/key-hierarchy.md",
+          "docs/architecture/crypto/wire-format.md"
         ]
       ]
     ]
