@@ -6,7 +6,7 @@ defmodule RefmdWeb.LocaleTest do
   test "pages follow the browser's language and the chosen one" do
     japanese =
       build_conn()
-      |> put_req_header("accept-language", "fr;q=1.0, ja-JP;q=0.9, en;q=0.5")
+      |> put_req_header("accept-language", "xx;q=1.0, ja-JP;q=0.9, en;q=0.5")
       |> get("/login")
 
     assert html_response(japanese, 200) =~ "RefMD にサインイン"
@@ -20,7 +20,7 @@ defmodule RefmdWeb.LocaleTest do
     assert %{"refmd_locale" => %{value: "en"}} = chosen.resp_cookies
 
     # The languages are those with translations; unknown choices are ignored.
-    assert RefmdWeb.Plugs.Locale.locales() == ["en", "ja"]
+    assert RefmdWeb.Plugs.Locale.locales() == ["en", "de", "fr", "ja", "ko", "zh_CN"]
     unknown = build_conn() |> get("/login?locale=xx")
     assert html_response(unknown, 200) =~ "Sign in to RefMD"
     refute Map.has_key?(unknown.resp_cookies, "refmd_locale")
