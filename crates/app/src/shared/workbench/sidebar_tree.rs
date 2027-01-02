@@ -664,7 +664,7 @@ impl RenderOnce for KeyboardTree {
         let theme = self.theme.clone();
         let on_move = self.on_move.clone();
         let on_import = self.on_import.clone();
-        let content_h = rems(metrics.row_height * count as f32);
+        let content_h = rems((metrics.row_height + GAP) * count as f32);
         let tree = div()
             .id(id)
             .role(Role::Tree)

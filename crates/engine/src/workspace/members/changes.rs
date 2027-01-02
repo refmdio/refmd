@@ -1016,27 +1016,31 @@ fn commit_member_change(
     created: Timestamp,
 ) -> Result<(), Error> {
     // Keep every queued Submission well under MAX_STRUCTURE_SIZE (8 MiB) so
-    // `outbox::pending` can always decode it cleanly, splitting overflow
-    // `ResourceKeysV2` batches into follow-up submissions in the same transaction.
+    // `outbox::pending` can always decode it cleanly, packing objects greedily
+    // in their existing causal order (AuthorizationEntryV2 -> WorkspaceKeyDeliveryV2
+    // -> ResourceKeysV2 -> LinkKeysV2) without ever reordering dependencies.
     const MAX_SUBMISSION_TARGET: usize = 4 * 1024 * 1024;
     let submissions = if encode(&submission).len() <= MAX_SUBMISSION_TARGET {
         vec![submission]
     } else {
-        let mut primary = Vec::new();
-        let mut follow_ups = Vec::new();
+        let mut batches: Vec<Submission> = Vec::new();
+        let mut current: Vec<Object> = Vec::new();
+        let mut current_bytes: usize = 8;
         for object in submission.objects {
-            if object.object_type == refmd_protocol::sync::ObjectType::ResourceKeysV2 {
-                follow_ups.push(Submission {
-                    objects: vec![object],
+            let obj_bytes = encode(&object).len();
+            if !current.is_empty() && current_bytes + obj_bytes > MAX_SUBMISSION_TARGET {
+                batches.push(Submission {
+                    objects: std::mem::take(&mut current),
                 });
-            } else {
-                primary.push(object);
+                current_bytes = 8;
             }
+            current_bytes += obj_bytes;
+            current.push(object);
         }
-        let mut all = Vec::with_capacity(1 + follow_ups.len());
-        all.push(Submission { objects: primary });
-        all.extend(follow_ups);
-        all
+        if !current.is_empty() {
+            batches.push(Submission { objects: current });
+        }
+        batches
     };
 
     let mut check_view = view.clone();

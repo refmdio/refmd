@@ -424,17 +424,26 @@ impl Engine {
         }
         if !dropped_auth_hashes.is_empty() {
             for item in &pending_items {
-                if let Some(Ok(AnyObject::ResourceKeysV2(batch))) =
-                    item.submission.objects.first().map(|object| object.parse())
-                    && batch
-                        .batch
-                        .tbs
-                        .signer
-                        .authorization
-                        .heads
-                        .iter()
-                        .any(|h| dropped_auth_hashes.contains(h))
-                {
+                let refs_dropped =
+                    match item.submission.objects.first().map(|object| object.parse()) {
+                        Some(Ok(AnyObject::ResourceKeysV2(batch))) => batch
+                            .batch
+                            .tbs
+                            .signer
+                            .authorization
+                            .heads
+                            .iter()
+                            .any(|h| dropped_auth_hashes.contains(h)),
+                        Some(Ok(AnyObject::LinkKeysV2(link_keys))) => link_keys
+                            .tbs
+                            .signer
+                            .authorization
+                            .heads
+                            .iter()
+                            .any(|h| dropped_auth_hashes.contains(h)),
+                        _ => false,
+                    };
+                if refs_dropped {
                     outbox::remove(self.store().connection(), item.id)?;
                 }
             }

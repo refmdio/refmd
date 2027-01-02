@@ -437,7 +437,16 @@ fn render_diff_rows(diff: &Rc<TextDiff>, diff_list: &ListState, cx: &App) -> Any
     }
 
     let diff_rc = diff.clone();
-    let list_height = px(((diff_rc.rows.len().clamp(1, 14) as f32) * 24.).min(320.));
+    let est_lines: usize = diff_rc
+        .rows
+        .iter()
+        .take(14)
+        .map(|row| match row {
+            DiffRow::Line(line) => line.text.chars().count().max(1).div_ceil(68),
+            DiffRow::Collapsed { .. } => 1,
+        })
+        .sum();
+    let list_height = px(((est_lines.clamp(1, 14) as f32) * 24.).min(320.));
     div()
         .w_full()
         .min_w_0()
