@@ -176,13 +176,21 @@ impl ViewState {
 
     /// Resolves relative attachment cover paths (`./attachments/...` or
     /// `attachments/...`) configured in the active view's `card_image_prop`
-    /// into inline `data:<mime>;base64,...` URIs for Cards rendering.
+    /// into inline `data:<mime>;base64,...` URIs for Cards rendering, bounded
+    /// in count and total bytes to stay well inside host view limits.
     pub(crate) fn resolve_attachment_covers(&mut self) {
+        const MAX_COVER_IMAGES: usize = 24;
+        const MAX_COVER_BYTES: usize = 2 * 1024 * 1024;
         let prop = self.config.active().card_image_prop.clone();
         if prop.is_empty() {
             return;
         }
+        let mut resolved_count = 0usize;
+        let mut resolved_bytes = 0usize;
         for row in &mut self.rows {
+            if resolved_count >= MAX_COVER_IMAGES || resolved_bytes >= MAX_COVER_BYTES {
+                break;
+            }
             let raw = row.property(&prop).trim().to_owned();
             let rel = raw
                 .strip_prefix("./attachments/")
@@ -205,16 +213,17 @@ impl ViewState {
             };
             if let Ok(content) = host::attachment_get(&info.attachment)
                 && !content.content.is_empty()
+                && resolved_bytes + content.content.len() <= MAX_COVER_BYTES
             {
                 let mime = if content.media_type.starts_with("image/") {
                     content.media_type
                 } else {
                     "image/png".to_owned()
                 };
-                row.resolved_covers.insert(
-                    prop.clone(),
-                    format!("data:{mime};base64,{}", content.content),
-                );
+                let data_url = format!("data:{mime};base64,{}", content.content);
+                resolved_bytes += data_url.len();
+                resolved_count += 1;
+                row.resolved_covers.insert(prop.clone(), data_url);
             }
         }
     }
@@ -239,12 +248,12 @@ impl ViewState {
         };
         let current = got.text.as_str();
         let updated = frontmatter::set_property(current, key, value);
-        if updated != current
+        if let Some((start, old_end, replacement)) = minimal_utf8_splice(current, &updated)
             && host::document_edit(&EditDocument::replace_range(
                 target_doc,
-                0,
-                current.len(),
-                &updated,
+                start,
+                old_end,
+                replacement,
             ))
             .is_err()
         {
@@ -349,4 +358,38 @@ impl ViewState {
             "data": data,
         })
     }
+}
+
+/// Computes the minimal UTF-8 char-boundary byte splice `(start, old_end, replacement)`
+/// transforming `old` into `new`, or `None` when identical.
+fn minimal_utf8_splice<'a>(old: &str, new: &'a str) -> Option<(usize, usize, &'a str)> {
+    if old == new {
+        return None;
+    }
+    let old_b = old.as_bytes();
+    let new_b = new.as_bytes();
+    let mut start = old_b
+        .iter()
+        .zip(new_b.iter())
+        .take_while(|(a, b)| a == b)
+        .count();
+    while start > 0 && (!old.is_char_boundary(start) || !new.is_char_boundary(start)) {
+        start -= 1;
+    }
+    let max_suffix = (old_b.len() - start).min(new_b.len() - start);
+    let mut suffix = old_b[old_b.len() - max_suffix..]
+        .iter()
+        .rev()
+        .zip(new_b[new_b.len() - max_suffix..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    while suffix > 0
+        && (!old.is_char_boundary(old_b.len() - suffix)
+            || !new.is_char_boundary(new_b.len() - suffix))
+    {
+        suffix -= 1;
+    }
+    let old_end = old_b.len() - suffix;
+    let new_end = new_b.len() - suffix;
+    Some((start, old_end, &new[start..new_end]))
 }

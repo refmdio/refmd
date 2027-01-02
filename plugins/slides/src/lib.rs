@@ -73,7 +73,9 @@ impl ViewState {
                 self.current = max_idx;
             }
             self.deck = Some(parsed);
-            self.resolved_bg.clear();
+            if self.resolved_bg.len() > 32 {
+                self.resolved_bg.clear();
+            }
         }
     }
 
@@ -357,13 +359,16 @@ impl SlidesPlugin {
                 let now = refmd_sdk::host::time_now().unwrap_or(0);
                 if let Some(start) = state.timer_start_ms.take() {
                     state.timer_elapsed_sec += now.saturating_sub(start) / 1000;
+                    let _ = refmd_sdk::host::view_timer(key, "presenter-timer", None, false);
                 } else {
                     state.timer_start_ms = Some(now);
+                    let _ = refmd_sdk::host::view_timer(key, "presenter-timer", Some(1000), true);
                 }
             }
             ("reset-timer", "click") => {
                 state.timer_elapsed_sec = 0;
                 state.timer_start_ms = None;
+                let _ = refmd_sdk::host::view_timer(key, "presenter-timer", None, false);
             }
             ("present", "click") => {
                 if !state.fullscreen {
@@ -505,11 +510,16 @@ impl Plugin for SlidesPlugin {
                 Ok(state.render(&self.settings))
             }
             "view.event" => Ok(self.handle_event(&key, &params["event"])),
+            "view.timer" => {
+                let state = self.views.entry(key).or_default();
+                Ok(state.render(&self.settings))
+            }
             "view.theme" => {
                 let state = self.views.entry(key).or_default();
                 Ok(state.render(&self.settings))
             }
             "view.close" => {
+                let _ = refmd_sdk::host::view_timer(&key, "presenter-timer", None, false);
                 self.views.remove(&key);
                 Ok(Value::Null)
             }
