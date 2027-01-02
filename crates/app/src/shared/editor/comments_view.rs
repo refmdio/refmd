@@ -12,7 +12,6 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui_kit::base::ElementExt as _;
-use gpui_kit::component::avatar::Avatar;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{
     Editor, EditorState, Enter, Escape, Input, InputEvent, InputState,
@@ -20,7 +19,7 @@ use gpui_kit::component::input::{
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _, h_flex, v_flex,
+    ActiveTheme as _, Icon, IconName, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -423,6 +422,16 @@ impl CommentsView {
         cx.notify();
     }
 
+    /// The 1-indexed line number where `range` begins in the document.
+    fn line_number(&self, range: &Range<usize>) -> usize {
+        self.text
+            .chars()
+            .take(range.start)
+            .filter(|&c| c == '\n')
+            .count()
+            + 1
+    }
+
     /// The text a thread comments on, on one line.
     fn quote(&self, thread: &CommentThread) -> Option<String> {
         let range = thread.range.as_ref().filter(|range| !range.is_empty())?;
@@ -469,18 +478,6 @@ fn author_name(comment: &Comment) -> String {
     }
 }
 
-/// The name an author's avatar draws its initials and color from: their
-/// own name where it is known, also for the reader's own comments.
-fn avatar_name(comment: &Comment) -> String {
-    match &comment.author {
-        Author::Account {
-            name: Some(name), ..
-        }
-        | Author::Guest { name: Some(name) } => name.clone(),
-        _ => author_name(comment),
-    }
-}
-
 /// When a comment was written, as the reader reads it: a while ago for the
 /// last two days, the date and time before.
 pub fn when(created: u64, now: u64) -> String {
@@ -520,33 +517,48 @@ fn send_keys() -> SharedString {
 /// What a box for writing does when sent or given up.
 type Action = Rc<dyn Fn(&mut CommentsView, &mut Window, &mut Context<CommentsView>)>;
 
-/// The text a thread comments on, quoted.
-fn quote_line(text: SharedString, theme: &gpui_kit::component::Theme) -> AnyElement {
+/// The text a thread comments on, quoted as a highlight excerpt.
+fn quote_line(text: SharedString, active: bool, theme: &gpui_kit::component::Theme) -> AnyElement {
     div()
-        .pl_2()
+        .pl_2p5()
+        .py_0p5()
         .border_l_2()
-        .border_color(theme.warning)
+        .border_color(if active { theme.primary } else { theme.warning })
         .text_xs()
+        .line_height(rems(1.1))
         .text_color(theme.muted_foreground)
-        .line_clamp(2)
+        .hover(|s| s.text_color(theme.foreground))
+        .line_clamp(3)
         .child(text)
         .into_any_element()
 }
 
-/// What a thread is on when it is not a quote: the whole document, or text
-/// that was deleted.
-fn scope_line(text: SharedString, theme: &gpui_kit::component::Theme) -> AnyElement {
+/// Compact header badge identifying where a thread is anchored (e.g. `L12` or
+/// `Whole document`).
+fn anchor_label(
+    icon: Icon,
+    label: SharedString,
+    active: bool,
+    theme: &gpui_kit::component::Theme,
+) -> AnyElement {
     h_flex()
-        .gap_1()
+        .gap_1p5()
+        .items_center()
         .text_xs()
-        .text_color(theme.muted_foreground)
-        .child(text)
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(if active {
+            theme.primary
+        } else {
+            theme.muted_foreground
+        })
+        .child(icon.xsmall())
+        .child(div().truncate().child(label))
         .into_any_element()
 }
 
 impl CommentsView {
-    /// A box for writing a comment, with what sends and what cancels it:
-    /// the buttons, Ctrl+Enter (Cmd+Enter on macOS), and Escape.
+    /// A unified box for writing a comment, with its actions and shortcuts
+    /// (`Ctrl+Enter` / `Cmd+Enter`, `Escape`) attached as a footer bar.
     fn writing_box(
         &self,
         id: impl Into<ElementId>,
@@ -569,46 +581,49 @@ impl CommentsView {
         };
         // As tall as its text, from three lines to fourteen.
         let height = px(height + 12.).clamp(
-            rems(4.5).to_pixels(window.rem_size()),
+            rems(4.0).to_pixels(window.rem_size()),
             rems(14.).to_pixels(window.rem_size()),
         );
         let suggesting = input.clone();
         v_flex()
-            .gap_1()
+            .rounded(theme.radius)
+            .bg(theme.background)
+            .border_1()
+            .border_color(if focused { theme.ring } else { theme.input })
+            .overflow_hidden()
+            .capture_action(cx.listener(move |this, action: &Enter, window, cx| {
+                if action.secondary {
+                    cx.stop_propagation();
+                    on_enter(this, window, cx);
+                }
+            }))
+            // Escape closes the suggestions first, as the box's own
+            // action, which reaches this before the box.
+            .capture_action(cx.listener(move |this, _: &Escape, window, cx| {
+                if !suggesting.read(cx).completion_menu_state().open {
+                    cx.stop_propagation();
+                    on_escape(this, window, cx);
+                }
+            }))
             .child(
-                // One border, in the focus ring's color while it has focus,
-                // as GPUI Kit's inputs have.
-                div()
-                    .rounded(theme.radius)
-                    .border_1()
-                    .border_color(if focused { theme.ring } else { theme.input })
-                    .capture_action(cx.listener(move |this, action: &Enter, window, cx| {
-                        if action.secondary {
-                            cx.stop_propagation();
-                            on_enter(this, window, cx);
-                        }
-                    }))
-                    // Escape closes the suggestions first, as the box's own
-                    // action, which reaches this before the box.
-                    .capture_action(cx.listener(move |this, _: &Escape, window, cx| {
-                        if !suggesting.read(cx).completion_menu_state().open {
-                            cx.stop_propagation();
-                            on_escape(this, window, cx);
-                        }
-                    }))
-                    .child(
-                        Editor::new(input)
-                            .bordered(false)
-                            .font_family(theme.font_family.clone())
-                            .text_size(theme.font_size)
-                            .h(height)
-                            .aria_label(label),
-                    ),
+                div().px_1().py_0p5().child(
+                    Editor::new(input)
+                        .bordered(false)
+                        .font_family(theme.font_family.clone())
+                        .text_size(theme.font_size)
+                        .h(height)
+                        .aria_label(label),
+                ),
             )
             .child(
                 h_flex()
                     .gap_1()
                     .items_center()
+                    .px_2()
+                    .py_1()
+                    .bg(theme.muted.opacity(0.3))
+                    .border_t_1()
+                    .border_color(theme.border.opacity(0.6))
                     .child(
                         div()
                             .flex_1()
@@ -642,9 +657,10 @@ impl CommentsView {
     fn render_composer(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let composer = self.composer.as_ref()?;
         let theme = cx.theme().clone();
-        let scope = match &composer.range {
+        let (header, quote) = match &composer.range {
             Some(range) => {
-                let line = self
+                let line_label: SharedString = format!("L{}", self.line_number(range)).into();
+                let excerpt = self
                     .text
                     .chars()
                     .skip(range.start)
@@ -653,22 +669,44 @@ impl CommentsView {
                     .split_whitespace()
                     .collect::<Vec<_>>()
                     .join(" ");
-                quote_line(line.into(), &theme)
+                (
+                    anchor_label(Icon::new(Lucide::Quote), line_label, true, &theme),
+                    (!excerpt.is_empty()).then(|| quote_line(excerpt.into(), true, &theme)),
+                )
             }
-            None => scope_line(tr("comments.whole_document"), &theme),
+            None => (
+                anchor_label(
+                    Icon::new(IconName::File),
+                    tr("comments.whole_document"),
+                    true,
+                    &theme,
+                ),
+                None,
+            ),
         };
         let input = composer.input.clone();
         Some(
             v_flex()
                 .id("comment-composer")
                 .test_support()
-                .gap_2()
-                .p_2()
-                .rounded(theme.radius)
+                .flex_shrink_0()
+                .bg(theme.background)
+                .rounded(theme.radius_lg)
                 .border_1()
                 .border_color(theme.primary)
-                .child(scope)
-                .child(self.writing_box(
+                .overflow_hidden()
+                .child(
+                    h_flex()
+                        .px_3()
+                        .py_2()
+                        .border_b_1()
+                        .border_color(theme.border.opacity(0.6))
+                        .child(header),
+                )
+                .when_some(quote, |this, quote| {
+                    this.child(div().px_3().pt_2p5().pb_1().child(quote))
+                })
+                .child(div().p_2p5().child(self.writing_box(
                     "new-comment",
                     &input,
                     (tr("comments.new"), tr("comments.comment")),
@@ -681,13 +719,13 @@ impl CommentsView {
                     ),
                     window,
                     cx,
-                ))
+                )))
                 .into_any_element(),
         )
     }
 
-    /// A comment of a thread: its author, when it was written, its text,
-    /// and one's own comment's commands.
+    /// A comment of a thread: an inset card with a compact single-line
+    /// author/time header and body underneath.
     fn render_comment(
         &self,
         comment: &Comment,
@@ -767,58 +805,54 @@ impl CommentsView {
                 cx,
             ),
             (None, true) => Label::new(tr("comments.deleted"))
-                .text_sm()
+                .text_xs()
                 .text_color(theme.muted_foreground)
                 .into_any_element(),
             (None, false) => div()
                 .text_sm()
+                .line_height(rems(1.3))
+                .text_color(theme.foreground)
                 .child(comment.text.clone())
                 .into_any_element(),
         };
-        // The avatar beside a column of the name, the time, and the text,
-        // which share one edge.
-        h_flex()
+        v_flex()
             .id(("comment", index))
             .themed(&within(&panel_chain(false), PartName::new("comment")), cx)
-            .gap_2()
-            .items_start()
-            .child(Avatar::new().name(avatar_name(comment)).xsmall())
+            .gap_1p5()
+            .px_2p5()
+            .py_2()
+            .rounded(theme.radius)
+            .bg(theme.secondary.opacity(0.55))
             .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap_1()
+                h_flex()
+                    .gap_1p5()
+                    .items_center()
                     .child(
-                        h_flex()
-                            .gap_2()
-                            .items_start()
-                            .child(
-                                v_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .truncate()
-                                            .child(name),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(theme.muted_foreground)
-                                            .child(details.join(" · ")),
-                                    ),
-                            )
-                            .children(actions),
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.foreground)
+                            .truncate()
+                            .child(name),
                     )
-                    .child(body),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .truncate()
+                            .child(format!("· {}", details.join(" · "))),
+                    )
+                    .children(actions),
             )
+            .child(body)
             .into_any_element()
     }
 
-    /// A thread's card: what it is on, its comments, a reply, and resolving
-    /// it; folded when resolved.
+    /// A thread card: header with line/scope anchor and resolve action,
+    /// highlighted quote excerpt, inset comment cards, and a quiet inline
+    /// reply bar.
     fn render_thread(
         &self,
         thread: &CommentThread,
@@ -831,12 +865,43 @@ impl CommentsView {
         let id = thread.thread;
         let active = self.active == Some(id);
         let can_comment = self.can_comment();
-        // The text quoted, once the document's text is at hand.
-        let scope = match (&thread.range, self.quote(thread)) {
-            (None, _) => scope_line(tr("comments.whole_document"), &theme),
-            (Some(range), _) if range.is_empty() => scope_line(tr("comments.text_deleted"), &theme),
-            (Some(_), Some(quote)) => quote_line(quote.into(), &theme),
-            (Some(_), None) => quote_line("…".into(), &theme),
+        let (header_anchor, quote) = match (&thread.range, self.quote(thread)) {
+            (None, _) => (
+                anchor_label(
+                    Icon::new(IconName::File),
+                    tr("comments.whole_document"),
+                    active,
+                    &theme,
+                ),
+                None,
+            ),
+            (Some(range), _) if range.is_empty() => (
+                anchor_label(
+                    Icon::new(IconName::File),
+                    tr("comments.text_deleted"),
+                    active,
+                    &theme,
+                ),
+                None,
+            ),
+            (Some(range), Some(excerpt)) => (
+                anchor_label(
+                    Icon::new(Lucide::Quote),
+                    format!("L{}", self.line_number(range)).into(),
+                    active,
+                    &theme,
+                ),
+                Some(quote_line(excerpt.into(), active, &theme)),
+            ),
+            (Some(range), None) => (
+                anchor_label(
+                    Icon::new(Lucide::Quote),
+                    format!("L{}", self.line_number(range)).into(),
+                    active,
+                    &theme,
+                ),
+                Some(quote_line("…".into(), active, &theme)),
+            ),
         };
         let resolve = Button::new(("resolve", index))
             .ghost()
@@ -864,9 +929,14 @@ impl CommentsView {
                     .is_some_and(|found| found.resolved);
                 this.resolve(id, !resolved, cx)
             }));
+        let reply_count = thread.comments.len();
         let header = h_flex()
-            .gap_1()
-            .items_start()
+            .gap_1p5()
+            .items_center()
+            .px_3()
+            .py_1p5()
+            .border_b_1()
+            .border_color(theme.border.opacity(0.6))
             .child(
                 div()
                     .id(("show-thread", index))
@@ -876,19 +946,44 @@ impl CommentsView {
                     .cursor_pointer()
                     .role(Role::Button)
                     .aria_label(tr("comments.show_in_document"))
-                    .child(scope)
+                    .child(header_anchor)
                     .on_click(cx.listener(move |this, _, _, cx| this.select(id, cx))),
             )
+            .when(reply_count > 1 && !thread.resolved, |this| {
+                this.child(
+                    div()
+                        .px_1p5()
+                        .py_0p5()
+                        .rounded(theme.radius)
+                        .bg(theme.muted.opacity(0.6))
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(reply_count.to_string()),
+                )
+            })
             .when(self.abilities().resolve, |this| this.child(resolve));
         let card = v_flex()
             .id(("thread", index))
             .test_support()
-            .gap_2()
-            .p_2()
-            .rounded(theme.radius)
+            .flex_shrink_0()
+            .rounded(theme.radius_lg)
+            .bg(if thread.resolved {
+                theme.muted.opacity(0.35)
+            } else {
+                theme.background
+            })
             .border_1()
-            .border_color(if active { theme.primary } else { theme.border })
-            .when(thread.resolved, |this| this.opacity(0.8))
+            .border_color(if active {
+                theme.primary
+            } else if thread.resolved {
+                theme.border.opacity(0.7)
+            } else {
+                theme.border
+            })
+            .when(!active && !thread.resolved, |this| {
+                this.hover(|s| s.border_color(theme.muted_foreground.opacity(0.4)))
+            })
+            .overflow_hidden()
             .on_click(cx.listener(move |this, _, _, cx| {
                 if this.active != Some(id) {
                     this.select(id, cx);
@@ -896,11 +991,16 @@ impl CommentsView {
             }))
             .child(header);
         if thread.resolved {
-            // Folded: who started it and how.
+            // Folded resolved card: quote preview + who started it.
             let first = thread.comments.first();
             return card
+                .when_some(quote, |this, quote| {
+                    this.child(div().px_3().pt_2().child(quote))
+                })
                 .children(first.map(|comment| {
                     div()
+                        .px_3()
+                        .py_2()
                         .text_xs()
                         .text_color(theme.muted_foreground)
                         .truncate()
@@ -917,29 +1017,61 @@ impl CommentsView {
             })
             .collect();
         let reply = self.replies.get(&id).cloned();
-        card.children(comments)
-            .when(can_comment, |this| match reply {
-                Some(input) => this.child(self.writing_box(
-                    ("reply", index),
-                    &input,
-                    (tr("comments.reply"), tr("comments.reply")),
-                    (
-                        Rc::new(move |this, _, cx| this.send_reply(id, cx)),
-                        Rc::new(move |this, _, cx| {
-                            this.replies.remove(&id);
-                            cx.notify();
-                        }),
-                    ),
-                    window,
-                    cx,
-                )),
-                None => this.child(
-                    h_flex().child(
-                        Button::new(("reply-to", index))
-                            .ghost()
-                            .xsmall()
-                            .icon(Icon::new(Lucide::Reply))
-                            .label(tr("comments.reply"))
+        card.when_some(quote, |this, quote| {
+            this.child(
+                div()
+                    .id(("thread-quote", index))
+                    .px_3()
+                    .pt_2p5()
+                    .pb_1()
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| this.select(id, cx)))
+                    .child(quote),
+            )
+        })
+        .child(
+            v_flex()
+                .px_2p5()
+                .py_2()
+                .gap_1p5()
+                .children(comments)
+                .when(can_comment, |this| match reply {
+                    Some(input) => this.child(self.writing_box(
+                        ("reply", index),
+                        &input,
+                        (tr("comments.reply"), tr("comments.reply")),
+                        (
+                            Rc::new(move |this, _, cx| this.send_reply(id, cx)),
+                            Rc::new(move |this, _, cx| {
+                                this.replies.remove(&id);
+                                cx.notify();
+                            }),
+                        ),
+                        window,
+                        cx,
+                    )),
+                    None => this.child(
+                        h_flex()
+                            .id(("reply-to", index))
+                            .test_support()
+                            .gap_1p5()
+                            .items_center()
+                            .px_2p5()
+                            .py_1p5()
+                            .rounded(theme.radius)
+                            .border_1()
+                            .border_color(theme.border.opacity(0.65))
+                            .bg(theme.background)
+                            .hover(|s| {
+                                s.bg(theme.list_hover)
+                                    .border_color(theme.muted_foreground.opacity(0.35))
+                            })
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .role(Role::Button)
+                            .aria_label(tr("comments.reply"))
+                            .child(Icon::new(Lucide::Reply).xsmall())
+                            .child(tr("comments.reply_placeholder"))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 let input =
                                     this.textarea(tr("comments.reply_placeholder"), window, cx);
@@ -948,9 +1080,9 @@ impl CommentsView {
                                 cx.notify();
                             })),
                     ),
-                ),
-            })
-            .into_any_element()
+                }),
+        )
+        .into_any_element()
     }
 }
 
@@ -983,7 +1115,12 @@ impl Render for CommentsView {
             )
         });
         let can_comment = self.can_comment();
-        let empty = open.is_empty() && deleted.is_empty() && self.composer.is_none();
+        let open_count = open.len() + deleted.len();
+        let resolved_count = resolved.len();
+        let empty = open.is_empty()
+            && deleted.is_empty()
+            && (!self.show_resolved || resolved.is_empty())
+            && self.composer.is_none();
         let open: Vec<AnyElement> = open
             .iter()
             .map(|(index, thread)| self.render_thread(thread, *index, now, window, cx))
@@ -992,7 +1129,6 @@ impl Render for CommentsView {
             .iter()
             .map(|(index, thread)| self.render_thread(thread, *index, now, window, cx))
             .collect();
-        let resolved_count = resolved.len();
         let resolved: Vec<AnyElement> = if self.show_resolved {
             resolved
                 .iter()
@@ -1003,12 +1139,19 @@ impl Render for CommentsView {
         };
         let composer = self.render_composer(window, cx);
         let section = |label: SharedString| {
-            div()
+            h_flex()
                 .pt_2()
-                .text_xs()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.muted_foreground)
-                .child(label)
+                .pb_0p5()
+                .gap_2()
+                .items_center()
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.muted_foreground)
+                        .child(label),
+                )
+                .child(div().flex_1().h(px(1.)).bg(theme.border.opacity(0.6)))
         };
         v_flex()
             .id("comments")
@@ -1016,33 +1159,81 @@ impl Render for CommentsView {
             .test_support()
             .size_full()
             .child(
-                h_flex()
-                    .gap_1()
-                    .p_2()
+                v_flex()
+                    .gap_1p5()
+                    .px_2p5()
+                    .pt_2p5()
+                    .pb_2()
+                    .border_b_1()
+                    .border_color(theme.border.opacity(0.7))
                     .child(
-                        div().flex_1().min_w_0().child(
-                            Input::new(&self.search)
-                                .small()
-                                .cleanable(true)
-                                .prefix(Icon::new(IconName::Search).small())
-                                .aria_label(tr("comments.search")),
-                        ),
-                    )
-                    .when(can_comment, |this| {
-                        // Pressed, it keeps the text selected in the view,
-                        // which the comment is then on.
-                        this.child(
-                            div().keep_text_selection("add-comment-keeps").child(
-                                Button::new("add-comment")
-                                    .ghost()
-                                    .small()
-                                    .icon(Icon::new(Lucide::MessageSquarePlus))
-                                    .tooltip(tr("comments.add"))
-                                    .accessibility_label(tr("comments.add"))
-                                    .on_click(
-                                        cx.listener(|_, _, _, cx| cx.emit(CommentsEvent::Compose)),
+                        h_flex()
+                            .gap_1p5()
+                            .items_center()
+                            .child(
+                                div().flex_1().min_w_0().child(
+                                    Input::new(&self.search)
+                                        .small()
+                                        .cleanable(true)
+                                        .prefix(Icon::new(IconName::Search).small())
+                                        .aria_label(tr("comments.search")),
+                                ),
+                            )
+                            .when(can_comment, |this| {
+                                // Pressed, it keeps the text selected in the view,
+                                // which the comment is then on.
+                                this.child(
+                                    div().keep_text_selection("add-comment-keeps").child(
+                                        Button::new("add-comment")
+                                            .outline()
+                                            .small()
+                                            .icon(Icon::new(Lucide::MessageSquarePlus))
+                                            .tooltip(tr("comments.add"))
+                                            .accessibility_label(tr("comments.add"))
+                                            .on_click(cx.listener(|_, _, _, cx| {
+                                                cx.emit(CommentsEvent::Compose)
+                                            })),
                                     ),
-                            ),
+                                )
+                            }),
+                    )
+                    .when(open_count > 0 || resolved_count > 0, |this| {
+                        this.child(
+                            h_flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .child(
+                                    h_flex()
+                                        .gap_1()
+                                        .items_center()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child(Icon::new(Lucide::Quote).xsmall())
+                                        .child(format!("{open_count}")),
+                                )
+                                .when(resolved_count > 0, |this| {
+                                    this.child(
+                                        Button::new("toggle-resolved")
+                                            .ghost()
+                                            .xsmall()
+                                            .selected(self.show_resolved)
+                                            .icon(Icon::new(Lucide::Check))
+                                            .label(if self.show_resolved {
+                                                tr("comments.hide_resolved").to_string()
+                                            } else {
+                                                tr_with(
+                                                    "comments.show_resolved",
+                                                    &[("count", &resolved_count.to_string())],
+                                                )
+                                                .to_string()
+                                            })
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.show_resolved = !this.show_resolved;
+                                                cx.notify();
+                                            })),
+                                    )
+                                }),
                         )
                     }),
             )
@@ -1052,11 +1243,20 @@ impl Render for CommentsView {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .px_2()
-                    .pb_3()
-                    .gap_2()
+                    .px_2p5()
+                    .py_2p5()
+                    .gap_2p5()
                     .when_some(self.error.clone(), |this, error| {
-                        this.child(Label::new(error).text_sm().text_color(theme.danger))
+                        this.child(
+                            div()
+                                .px_2p5()
+                                .py_2()
+                                .rounded(theme.radius)
+                                .bg(theme.danger.opacity(0.1))
+                                .border_1()
+                                .border_color(theme.danger.opacity(0.3))
+                                .child(Label::new(error).text_xs().text_color(theme.danger)),
+                        )
                     })
                     .children(composer)
                     .when(empty, |this| {
@@ -1068,11 +1268,34 @@ impl Render for CommentsView {
                             tr("comments.none")
                         };
                         this.child(
-                            div()
-                                .py_2()
-                                .text_sm()
-                                .text_color(theme.muted_foreground)
-                                .child(text),
+                            v_flex()
+                                .items_center()
+                                .justify_center()
+                                .py_10()
+                                .px_4()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .w_9()
+                                        .h_9()
+                                        .rounded_full()
+                                        .bg(theme.muted)
+                                        .child(
+                                            Icon::new(Lucide::MessageSquarePlus)
+                                                .small()
+                                                .text_color(theme.muted_foreground),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_center()
+                                        .text_color(theme.muted_foreground)
+                                        .child(text),
+                                ),
                         )
                     })
                     .children(open)
@@ -1080,28 +1303,9 @@ impl Render for CommentsView {
                         this.child(section(tr("comments.deleted_section")))
                             .children(deleted)
                     })
-                    .when(resolved_count > 0, |this| {
-                        this.child(
-                            h_flex().pt_1().child(
-                                Button::new("toggle-resolved")
-                                    .ghost()
-                                    .xsmall()
-                                    .label(if self.show_resolved {
-                                        tr("comments.hide_resolved").to_string()
-                                    } else {
-                                        tr_with(
-                                            "comments.show_resolved",
-                                            &[("count", &resolved_count.to_string())],
-                                        )
-                                        .to_string()
-                                    })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.show_resolved = !this.show_resolved;
-                                        cx.notify();
-                                    })),
-                            ),
-                        )
-                        .children(resolved)
+                    .when(self.show_resolved && !resolved.is_empty(), |this| {
+                        this.child(section(tr("comments.resolved_section")))
+                            .children(resolved)
                     }),
             )
     }
