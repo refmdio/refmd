@@ -40,7 +40,8 @@ jobs:
           path: |
             deps
             _build
-          key: hexdocs-${{ runner.os }}-otp-29-elixir-1.20-${{ hashFiles('mix.lock') }}
+            priv/native
+          key: hexdocs-v2-${{ runner.os }}-otp-29-elixir-1.20-${{ hashFiles('mix.lock', 'Cargo.lock') }}
 
       - name: Install dependencies and verify ExDoc
         run: |
