@@ -116,6 +116,8 @@ pub struct PluginView {
     file_drop_active: bool,
     /// The element the view is drawn as.
     id: SharedString,
+    /// Active UI language when the view was last opened; triggers a reopen on change.
+    language: crate::i18n::Language,
     templates: Rc<Templates>,
     /// Cached client default stylesheet for this plugin.
     default_sheet: Rc<Stylesheet>,
@@ -495,6 +497,18 @@ impl PluginView {
 
 impl Render for PluginView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let language = crate::i18n::current();
+        if self.language != language {
+            self.language = language;
+            let installed_self = self
+                .host
+                .installed()
+                .into_iter()
+                .find(|installed| installed.id == self.plugin);
+            self.plugin_display_name =
+                Self::compute_plugin_display_name(installed_self.as_ref(), &self.plugin);
+            self.reopen(cx);
+        }
         self.ensure_index();
         self.sync_fields(window, cx);
         self.tick(cx);

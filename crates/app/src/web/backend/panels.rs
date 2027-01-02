@@ -212,6 +212,7 @@ pub fn settings_pages<T: Transport>(
     window: &mut Window,
     cx: &mut Context<Bench<T>>,
 ) -> Vec<SettingsPage> {
+    use crate::shared::settings_view::DynamicText;
     use gpui_kit::assets::IconName as Lucide;
     use gpui_kit::component::Icon;
     let account = this.account_entity(window, cx);
@@ -219,7 +220,7 @@ pub fn settings_pages<T: Transport>(
         SettingsPage::view(
             "account",
             Icon::new(Lucide::CircleUser),
-            tr("account.title"),
+            DynamicText::key("account.title"),
             account,
         )
         .protected(),
@@ -229,7 +230,7 @@ pub fn settings_pages<T: Transport>(
     pages.push(SettingsPage::new(
         "appearance",
         Icon::new(Lucide::Palette),
-        tr("settings.appearance"),
+        DynamicText::key("settings.appearance"),
         move |_, cx| {
             v_flex()
                 .gap_4()
@@ -250,7 +251,7 @@ pub fn settings_pages<T: Transport>(
             SettingsPage::view(
                 "plugins",
                 Icon::new(Lucide::Puzzle),
-                tr("plugins.personal_title"),
+                DynamicText::key("plugins.personal_title"),
                 plugins,
             )
             .protected(),

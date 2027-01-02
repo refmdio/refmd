@@ -10,4 +10,6 @@ mod paged;
 mod plugin_host;
 mod workbench;
 
-pub use paged::{PagedView, SettingsPage, clamp_dialog_width, open_paged_dialog, setting_row};
+pub use paged::{
+    DynamicText, PagedView, SettingsPage, clamp_dialog_width, open_paged_dialog, setting_row,
+};

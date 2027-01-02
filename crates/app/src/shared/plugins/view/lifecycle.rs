@@ -103,6 +103,7 @@ impl PluginView {
             editable: true,
             file_drop_active: false,
             id,
+            language: crate::i18n::current(),
             templates,
             default_sheet,
             plugin_sheet,
@@ -415,7 +416,7 @@ impl PluginView {
         self.editable && self.is_document_markdown_view()
     }
 
-    fn compute_plugin_display_name(
+    pub(super) fn compute_plugin_display_name(
         installed: Option<&crate::shared::plugins::PluginInfo>,
         plugin_id: &str,
     ) -> String {

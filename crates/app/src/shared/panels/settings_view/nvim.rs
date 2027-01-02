@@ -240,7 +240,7 @@ pub(super) fn nvim_settings_page<B: Hooks>(workbench: WeakEntity<Workbench<B>>) 
     SettingsPage::new(
         "feature:neovim",
         Icon::new(gpui_kit::assets::IconName::Terminal),
-        tr("features.neovim"),
+        super::DynamicText::key("features.neovim"),
         move |_, cx| {
             let nvim_rel = workbench
                 .upgrade()

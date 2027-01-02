@@ -18,15 +18,60 @@ enum PageBody {
     Lazy(LazyContent),
 }
 
+/// Text that resolves on each render, so dialogs like Settings reflect a
+/// language change immediately without closing and reopening.
+#[derive(Clone)]
+pub enum DynamicText {
+    Static(SharedString),
+    Key(&'static str),
+    Dynamic(Rc<dyn Fn() -> SharedString>),
+}
+
+impl DynamicText {
+    pub fn key(key: &'static str) -> Self {
+        Self::Key(key)
+    }
+
+    pub fn dynamic(f: impl Fn() -> SharedString + 'static) -> Self {
+        Self::Dynamic(Rc::new(f))
+    }
+
+    pub fn resolve(&self) -> SharedString {
+        match self {
+            Self::Static(text) => text.clone(),
+            Self::Key(key) => crate::i18n::tr(key),
+            Self::Dynamic(f) => f(),
+        }
+    }
+}
+
+impl From<SharedString> for DynamicText {
+    fn from(value: SharedString) -> Self {
+        Self::Static(value)
+    }
+}
+
+impl From<&'static str> for DynamicText {
+    fn from(value: &'static str) -> Self {
+        Self::Static(SharedString::from(value))
+    }
+}
+
+impl From<String> for DynamicText {
+    fn from(value: String) -> Self {
+        Self::Static(SharedString::from(value))
+    }
+}
+
 /// A page of a dialog of pages, such as the settings.
 #[derive(Clone)]
 pub struct SettingsPage {
     pub id: SharedString,
     pub icon: Icon,
-    pub label: SharedString,
+    pub label: DynamicText,
     /// Optional sidebar section heading rendered above a group of pages
     /// (for example, plugin settings panels below the built-in pages).
-    section: Option<SharedString>,
+    section: Option<DynamicText>,
     /// Whether the page is drawn as a protected surface (themes section 8),
     /// as the account's and the plugins' permissions are.
     protected: bool,
@@ -37,7 +82,7 @@ impl SettingsPage {
     pub fn new(
         id: impl Into<SharedString>,
         icon: impl Into<Icon>,
-        label: impl Into<SharedString>,
+        label: impl Into<DynamicText>,
         content: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
     ) -> Self {
         Self {
@@ -54,7 +99,7 @@ impl SettingsPage {
     pub fn lazy(
         id: impl Into<SharedString>,
         icon: impl Into<Icon>,
-        label: impl Into<SharedString>,
+        label: impl Into<DynamicText>,
         build: impl FnOnce(&mut Window, &mut App) -> Content + 'static,
     ) -> Self {
         Self {
@@ -71,7 +116,7 @@ impl SettingsPage {
     pub fn lazy_view<V: Into<AnyView>>(
         id: impl Into<SharedString>,
         icon: impl Into<Icon>,
-        label: impl Into<SharedString>,
+        label: impl Into<DynamicText>,
         build: impl FnOnce(&mut Window, &mut App) -> V + 'static,
     ) -> Self {
         Self::lazy(id, icon, label, move |window, cx| {
@@ -81,7 +126,7 @@ impl SettingsPage {
     }
 
     /// Places this page under a sidebar section heading in [`PagedView`].
-    pub fn in_section(mut self, section: impl Into<SharedString>) -> Self {
+    pub fn in_section(mut self, section: impl Into<DynamicText>) -> Self {
         self.section = Some(section.into());
         self
     }
@@ -97,7 +142,7 @@ impl SettingsPage {
     pub fn view(
         id: impl Into<SharedString>,
         icon: impl Into<Icon>,
-        label: impl Into<SharedString>,
+        label: impl Into<DynamicText>,
         view: impl Into<AnyView>,
     ) -> Self {
         let view: AnyView = view.into();
@@ -187,8 +232,8 @@ pub fn clamp_dialog_width(preferred: Pixels, window: &Window) -> Pixels {
 /// The pages of a dialog and the one shown.
 pub struct PagedView {
     /// What the list of pages is named, and the heading above it, if any.
-    label: SharedString,
-    group: Option<SharedString>,
+    label: DynamicText,
+    group: Option<DynamicText>,
     pages: Vec<SettingsPage>,
     selected: usize,
     /// In narrow (mobile) viewports, whether the page list is shown instead of
@@ -199,14 +244,14 @@ pub struct PagedView {
 
 impl PagedView {
     pub fn new(
-        label: SharedString,
-        group: Option<SharedString>,
+        label: impl Into<DynamicText>,
+        group: Option<DynamicText>,
         pages: Vec<SettingsPage>,
         selected: usize,
         cx: &mut Context<Self>,
     ) -> Self {
         let view = Self {
-            label,
+            label: label.into(),
             group,
             selected: selected.min(pages.len().saturating_sub(1)),
             pages,
@@ -280,10 +325,11 @@ impl Render for PagedView {
         } else {
             (window.viewport_size().height - px(200.)).clamp(px(320.), px(720.))
         };
+        let nav_label = self.label.resolve();
         let nav = v_flex()
             .id("settings-pages")
             .role(Role::TabList)
-            .aria_label(self.label.clone())
+            .aria_label(nav_label.clone())
             .test_support()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
@@ -308,25 +354,28 @@ impl Render for PagedView {
             .px_2()
             .py_3()
             .gap_0p5()
-            .when_some(self.group.clone(), |this, group| {
-                this.child(
-                    div()
-                        .px_2()
-                        .pb_1()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.muted_foreground)
-                        .child(group),
-                )
-            })
+            .when_some(
+                self.group.as_ref().map(DynamicText::resolve),
+                |this, group| {
+                    this.child(
+                        div()
+                            .px_2()
+                            .pb_1()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.muted_foreground)
+                            .child(group),
+                    )
+                },
+            )
             .children({
                 let mut items: Vec<AnyElement> = Vec::with_capacity(self.pages.len());
-                let mut current_section: Option<&SharedString> = None;
+                let mut current_section: Option<SharedString> = None;
                 for (index, page) in self.pages.iter().enumerate() {
-                    if let Some(section) = page.section.as_ref()
-                        && current_section != Some(section)
+                    if let Some(section) = page.section.as_ref().map(DynamicText::resolve)
+                        && current_section.as_ref() != Some(&section)
                     {
-                        current_section = Some(section);
+                        current_section = Some(section.clone());
                         items.push(
                             div()
                                 .pt_3()
@@ -335,16 +384,17 @@ impl Render for PagedView {
                                 .text_xs()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme.muted_foreground)
-                                .child(section.clone())
+                                .child(section)
                                 .into_any_element(),
                         );
                     }
                     let on = index == selected;
+                    let page_label = page.label.resolve();
                     items.push(
                         div()
                             .id(("settings-page", index))
                             .role(Role::Tab)
-                            .aria_label(page.label.clone())
+                            .aria_label(page_label.clone())
                             .aria_selected(on)
                             .test_support()
                             .flex()
@@ -362,13 +412,7 @@ impl Render for PagedView {
                                 this.hover(|this| this.bg(theme.foreground.opacity(0.067)))
                             })
                             .child(page.icon.clone().small().text_color(theme.muted_foreground))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .child(page.label.clone()),
-                            )
+                            .child(div().flex_1().min_w_0().truncate().child(page_label))
                             .on_click(cx.listener(move |this, _, _, cx| this.show(index, cx)))
                             .into_any_element(),
                     );
@@ -378,11 +422,12 @@ impl Render for PagedView {
         let show_content = !narrow || !self.mobile_list;
         let content = show_content.then_some(page).flatten().map(|page| {
             let page_content = page.materialize(window, cx);
+            let page_label = page.label.resolve();
             let back_button = narrow.then(|| {
                 Button::new("settings-mobile-back")
                     .ghost()
                     .icon(gpui_kit::assets::IconName::ChevronLeft)
-                    .label(self.label.clone())
+                    .label(nav_label.clone())
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.mobile_list = true;
                         cx.notify();
@@ -391,7 +436,7 @@ impl Render for PagedView {
             let column = v_flex()
                 .id("settings-content")
                 .role(Role::TabPanel)
-                .aria_label(page.label.clone())
+                .aria_label(page_label.clone())
                 .test_support()
                 .size_full()
                 .overflow_y_scroll()
@@ -407,7 +452,7 @@ impl Render for PagedView {
                         .test_support()
                         .text_lg()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(page.label.clone()),
+                        .child(page_label),
                 )
                 .child(page_content(window, cx));
             // A protected page is protected as a whole, heading and all, in
@@ -447,13 +492,14 @@ impl Render for PagedView {
 /// Opens a dialog of pages titled `title`, at the page `page` when it is
 /// one of them, and gives its list of pages focus.
 pub fn open_paged_dialog(
-    title: SharedString,
-    group: Option<SharedString>,
+    title: impl Into<DynamicText>,
+    group: Option<DynamicText>,
     pages: Vec<SettingsPage>,
     page: Option<&str>,
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<PagedView> {
+    let title: DynamicText = title.into();
     let selected = page
         .and_then(|page| pages.iter().position(|candidate| candidate.id == page))
         .unwrap_or(0);
@@ -470,7 +516,7 @@ pub fn open_paged_dialog(
                 // nothing to confirm: Enter in one of its fields, which
                 // reaches the dialog after the field, leaves it open.
                 dialog
-                    .title(title.clone())
+                    .title(title.resolve())
                     .w(width)
                     .centered()
                     .on_ok(|_, _, _| false)
@@ -545,7 +591,7 @@ mod tests {
                         },
                     ),
                 ];
-                cx.new(|cx| PagedView::new("Settings".into(), None, pages, 0, cx))
+                cx.new(|cx| PagedView::new("Settings", None, pages, 0, cx))
             },
         )
         .expect("open window");
@@ -575,5 +621,17 @@ mod tests {
         .unwrap();
         assert_eq!(built_a.get(), 1);
         assert_eq!(built_b.get(), 1);
+    }
+
+    #[test]
+    fn dynamic_text_follows_active_locale() {
+        let label = super::DynamicText::key("settings.appearance");
+        crate::i18n::apply(crate::i18n::Language::from_tag("en"), None);
+        let en = label.resolve();
+        crate::i18n::apply(crate::i18n::Language::from_tag("ja"), None);
+        let ja = label.resolve();
+        crate::i18n::apply(crate::i18n::Language::from_tag("en"), None);
+        assert_ne!(en, ja);
+        assert_eq!(en, "Appearance");
     }
 }

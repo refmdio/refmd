@@ -446,18 +446,19 @@ impl Hooks for Backend {
         workbench.extra.preferences = Some(preferences.clone());
         let initial_update = workbench.extra.available_update.clone();
         let updater = cx.new(|cx| super::updater::UpdaterPanel::new(initial_update, cx));
+        use crate::shared::settings_view::DynamicText;
         let mut pages = vec![
             SettingsPage::view(
                 "account",
                 gpui_kit::component::Icon::new(Lucide::CircleUser),
-                tr("account.title"),
+                DynamicText::key("account.title"),
                 account,
             )
             .protected(),
             SettingsPage::view(
                 "appearance",
                 gpui_kit::component::Icon::new(Lucide::Palette),
-                tr("settings.appearance"),
+                DynamicText::key("settings.appearance"),
                 preferences,
             ),
         ];
@@ -466,7 +467,7 @@ impl Hooks for Backend {
                 SettingsPage::view(
                     "plugins",
                     gpui_kit::component::Icon::new(Lucide::Puzzle),
-                    tr("plugins.personal_title"),
+                    DynamicText::key("plugins.personal_title"),
                     plugins,
                 )
                 .protected(),
@@ -475,7 +476,7 @@ impl Hooks for Backend {
         pages.push(SettingsPage::view(
             "updates",
             gpui_kit::component::Icon::new(Lucide::Download),
-            tr("updater.title"),
+            DynamicText::key("updater.title"),
             updater,
         ));
         pages

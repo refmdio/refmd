@@ -175,7 +175,7 @@ pub fn transfer_page<B: Hooks + Transfer>(
     crate::shared::settings_view::SettingsPage::new(
         "transfer",
         gpui_kit::component::Icon::new(gpui_kit::assets::IconName::ArrowUpDown),
-        tr("transfer.title"),
+        crate::shared::settings_view::DynamicText::key("transfer.title"),
         move |_, cx| {
             let (status, can_export) = workbench
                 .upgrade()

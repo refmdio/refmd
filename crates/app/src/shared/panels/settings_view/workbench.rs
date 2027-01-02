@@ -9,7 +9,7 @@ use super::feature_pages::{
 };
 use super::nvim::nvim_settings_page;
 use super::plugin_host::PluginSettingsHostView;
-use super::{PagedView, SettingsPage, open_paged_dialog, setting_row};
+use super::{DynamicText, PagedView, SettingsPage, open_paged_dialog, setting_row};
 use crate::i18n::{tr, tr_with};
 use crate::shared::ItemId;
 use crate::shared::git_sync;
@@ -111,7 +111,7 @@ impl<B: Hooks> Workbench<B> {
             pages.push(SettingsPage::view(
                 "hotkeys",
                 Icon::new(gpui_kit::assets::IconName::Keyboard),
-                tr("command.keyboard_shortcuts"),
+                DynamicText::key("command.keyboard_shortcuts"),
                 shortcuts,
             ));
         } else {
@@ -120,7 +120,7 @@ impl<B: Hooks> Workbench<B> {
             pages.push(SettingsPage::lazy_view(
                 "hotkeys",
                 Icon::new(gpui_kit::assets::IconName::Keyboard),
-                tr("command.keyboard_shortcuts"),
+                DynamicText::key("command.keyboard_shortcuts"),
                 move |_, cx| {
                     let keymap = wb_hotkeys
                         .upgrade()
@@ -139,7 +139,7 @@ impl<B: Hooks> Workbench<B> {
         }
         // Mount dedicated settings pages for configurable built-in features under a
         // "Features" sidebar section.
-        let features_section = tr("features.title");
+        let features_section = DynamicText::key("features.title");
         if self.features.daily_notes {
             let wb = cx.entity().downgrade();
             let fallback_date = self.features.daily_notes_config.date_format.clone();
@@ -149,14 +149,14 @@ impl<B: Hooks> Workbench<B> {
                 SettingsPage::view(
                     "feature:daily-notes",
                     Icon::new(gpui_kit::assets::IconName::Calendar),
-                    tr("features.daily_notes"),
+                    DynamicText::key("features.daily_notes"),
                     daily_view,
                 )
             } else {
                 SettingsPage::lazy_view(
                     "feature:daily-notes",
                     Icon::new(gpui_kit::assets::IconName::Calendar),
-                    tr("features.daily_notes"),
+                    DynamicText::key("features.daily_notes"),
                     move |window, cx| {
                         let initial_date = wb
                             .upgrade()
@@ -179,14 +179,14 @@ impl<B: Hooks> Workbench<B> {
                 SettingsPage::view(
                     "feature:templates",
                     Icon::new(gpui_kit::assets::IconName::FileText),
-                    tr("features.templates"),
+                    DynamicText::key("features.templates"),
                     templates_view,
                 )
             } else {
                 SettingsPage::lazy_view(
                     "feature:templates",
                     Icon::new(gpui_kit::assets::IconName::FileText),
-                    tr("features.templates"),
+                    DynamicText::key("features.templates"),
                     move |window, cx| {
                         let (initial_date, initial_time) = wb
                             .upgrade()
@@ -227,14 +227,14 @@ impl<B: Hooks> Workbench<B> {
                 SettingsPage::view(
                     "feature:git-sync",
                     Icon::new(gpui_kit::assets::IconName::GitBranch),
-                    tr("features.git_sync"),
+                    DynamicText::key("features.git_sync"),
                     git_view,
                 )
             } else {
                 SettingsPage::lazy_view(
                     "feature:git-sync",
                     Icon::new(gpui_kit::assets::IconName::GitBranch),
-                    tr("features.git_sync"),
+                    DynamicText::key("features.git_sync"),
                     move |window, cx| {
                         let (ws, initial_host, initial_sync_revision) = wb
                             .upgrade()
@@ -262,7 +262,7 @@ impl<B: Hooks> Workbench<B> {
         }
         // Mount settings panels contributed by enabled personal plugins (section 6.16).
         if let Some(host) = self.plugin_host() {
-            let section = tr("plugins.title");
+            let section = DynamicText::key("plugins.title");
             for info in host.installed() {
                 if info.enabled
                     && !info.workspace_scoped
@@ -293,8 +293,8 @@ impl<B: Hooks> Workbench<B> {
             _ => {}
         }
         let view = open_paged_dialog(
-            tr("shell.settings"),
-            Some(tr("settings.options")),
+            DynamicText::key("shell.settings"),
+            Some(DynamicText::key("settings.options")),
             pages,
             page,
             window,
@@ -341,7 +341,7 @@ impl<B: Hooks> Workbench<B> {
         &mut self,
         host: &Rc<dyn plugins::PluginHost>,
         info: &plugins::PluginInfo,
-        section: SharedString,
+        section: DynamicText,
         workspace: Option<ItemId>,
         cx: &mut Context<Self>,
     ) -> SettingsPage {
@@ -357,10 +357,20 @@ impl<B: Hooks> Workbench<B> {
         let workbench = cx.entity().downgrade();
         let plugin_id = info.id.clone();
         let host = host.clone();
+        let manifest_name = info.manifest.name.clone();
+        let fallback_id = info.id.clone();
+        let page_label = DynamicText::dynamic(move || {
+            let name = plugins::localized(&manifest_name);
+            if name.trim().is_empty() {
+                SharedString::from(fallback_id.clone())
+            } else {
+                SharedString::from(name)
+            }
+        });
         SettingsPage::lazy_view(
             format!("plugin:{}", info.id),
             Icon::new(gpui_kit::assets::IconName::Puzzle),
-            info.name(),
+            page_label,
             move |window, cx| {
                 cx.new(|cx| {
                     PluginSettingsHostView::new(
@@ -418,7 +428,7 @@ impl<B: Hooks> Workbench<B> {
                     SettingsPage::view(
                         "shared-plugins",
                         Icon::new(gpui_kit::assets::IconName::Puzzle),
-                        tr("plugins.shared_title"),
+                        DynamicText::key("plugins.shared_title"),
                         panel,
                     )
                     .protected()
@@ -427,7 +437,7 @@ impl<B: Hooks> Workbench<B> {
                     SettingsPage::lazy(
                         "shared-plugins",
                         Icon::new(gpui_kit::assets::IconName::Puzzle),
-                        tr("plugins.shared_title"),
+                        DynamicText::key("plugins.shared_title"),
                         move |window, cx| {
                             let Some(wb) = wb_shared.upgrade() else {
                                 return Rc::new(|_, _| div().into_any_element());
@@ -466,7 +476,7 @@ impl<B: Hooks> Workbench<B> {
                 pages.insert(insert_at, shared);
             }
             // Mount settings panels contributed by enabled shared plugins (section 6.16).
-            let section = tr("plugins.shared_title");
+            let section = DynamicText::key("plugins.shared_title");
             for info in plugins::enabled(host.as_ref()) {
                 if plugins::has_settings(&info) && shared_cfg.is_enabled(&info.id) {
                     pages.push(self.plugin_settings_page(

@@ -624,13 +624,14 @@ impl<B: Hooks> Workbench<B> {
             _ => "general",
         };
 
+        use crate::shared::settings_view::DynamicText;
         let this = cx.entity().downgrade();
         let general_page = if initial == "general" {
             let general = self.general_entity(workspace, window, cx);
             SettingsPage::view(
                 "general",
                 Icon::new(Lucide::Settings),
-                tr("workspace_general.page"),
+                DynamicText::key("workspace_general.page"),
                 general,
             )
             .protected()
@@ -639,7 +640,7 @@ impl<B: Hooks> Workbench<B> {
             SettingsPage::lazy(
                 "general",
                 Icon::new(Lucide::Settings),
-                tr("workspace_general.page"),
+                DynamicText::key("workspace_general.page"),
                 move |window, cx| {
                     if let Some(wb) = wb_general.upgrade() {
                         let view: AnyView = wb
@@ -661,7 +662,7 @@ impl<B: Hooks> Workbench<B> {
             SettingsPage::view(
                 "members",
                 Icon::new(Lucide::Users),
-                tr("members.page"),
+                DynamicText::key("members.page"),
                 members,
             )
             .protected()
@@ -670,7 +671,7 @@ impl<B: Hooks> Workbench<B> {
             SettingsPage::lazy(
                 "members",
                 Icon::new(Lucide::Users),
-                tr("members.page"),
+                DynamicText::key("members.page"),
                 move |window, cx| {
                     if let Some(wb) = wb_members.upgrade() {
                         let view: AnyView = wb
@@ -690,13 +691,18 @@ impl<B: Hooks> Workbench<B> {
             let roles = cx.new(|cx| {
                 crate::shared::panels::roles::RolesPanel::new(roles_backend, workspace, window, cx)
             });
-            SettingsPage::view("roles", Icon::new(Lucide::Shield), tr("roles.page"), roles)
-                .protected()
+            SettingsPage::view(
+                "roles",
+                Icon::new(Lucide::Shield),
+                DynamicText::key("roles.page"),
+                roles,
+            )
+            .protected()
         } else {
             SettingsPage::lazy_view(
                 "roles",
                 Icon::new(Lucide::Shield),
-                tr("roles.page"),
+                DynamicText::key("roles.page"),
                 move |window, cx| {
                     cx.new(|cx| {
                         crate::shared::panels::roles::RolesPanel::new(
@@ -723,7 +729,7 @@ impl<B: Hooks> Workbench<B> {
             SettingsPage::view(
                 "sharing",
                 Icon::new(Lucide::Globe),
-                tr("workspace_sharing.page"),
+                DynamicText::key("workspace_sharing.page"),
                 sharing,
             )
             .protected()
@@ -731,7 +737,7 @@ impl<B: Hooks> Workbench<B> {
             SettingsPage::lazy_view(
                 "sharing",
                 Icon::new(Lucide::Globe),
-                tr("workspace_sharing.page"),
+                DynamicText::key("workspace_sharing.page"),
                 move |_, cx| {
                     cx.new(|cx| {
                         crate::shared::panels::workspace_sharing::WorkspaceSharingPanel::new(
@@ -752,7 +758,7 @@ impl<B: Hooks> Workbench<B> {
             SettingsPage::lazy(
                 "audit",
                 Icon::new(Lucide::ScrollText),
-                tr("audit.title"),
+                DynamicText::key("audit.title"),
                 move |window, cx| {
                     crate::shared::audit::audit_page(audit_backend, workspace, window, cx)
                         .materialize(window, cx)
@@ -762,13 +768,18 @@ impl<B: Hooks> Workbench<B> {
 
         let trash_page = if initial == "trash" {
             let trash = self.trash_entity(workspace, cx);
-            SettingsPage::view("trash", Icon::new(Lucide::Trash), tr("tree.trash"), trash)
+            SettingsPage::view(
+                "trash",
+                Icon::new(Lucide::Trash),
+                DynamicText::key("tree.trash"),
+                trash,
+            )
         } else {
             let wb_trash = this.clone();
             SettingsPage::lazy(
                 "trash",
                 Icon::new(Lucide::Trash),
-                tr("tree.trash"),
+                DynamicText::key("tree.trash"),
                 move |_, cx| {
                     if let Some(wb) = wb_trash.upgrade() {
                         let view: AnyView = wb

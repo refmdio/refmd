@@ -393,7 +393,7 @@ pub(super) fn features_page<B: Hooks>(workbench: WeakEntity<Workbench<B>>) -> Se
     SettingsPage::new(
         "features",
         Icon::new(gpui_kit::assets::IconName::SlidersHorizontal),
-        tr("features.title"),
+        super::DynamicText::key("features.title"),
         move |_, cx| {
             let (current, nvim_enabled) = workbench
                 .upgrade()
@@ -473,7 +473,7 @@ pub(super) fn editor_page<B: Hooks>(workbench: WeakEntity<Workbench<B>>) -> Sett
     SettingsPage::new(
         "editor",
         Icon::new(gpui_kit::assets::IconName::FileText),
-        tr("settings.editor"),
+        super::DynamicText::key("settings.editor"),
         move |_, cx| {
             let current = workbench
                 .upgrade()

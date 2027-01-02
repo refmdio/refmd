@@ -148,6 +148,7 @@ pub fn apply(choice: Option<Language>, system: Option<&str>) -> Language {
         .or_else(|| system.and_then(Language::from_tag))
         .unwrap_or(Language::ENGLISH);
     rust_i18n::set_locale(language.tag());
+    gpui_kit::component::set_locale(language.tag());
     language
 }
 

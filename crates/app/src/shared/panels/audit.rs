@@ -159,7 +159,7 @@ pub fn audit_page<B: Audit>(
     crate::shared::settings_view::SettingsPage::view(
         "audit",
         gpui_kit::component::Icon::new(gpui_kit::assets::IconName::ScrollText),
-        tr("audit.title"),
+        crate::shared::settings_view::DynamicText::key("audit.title"),
         panel,
     )
 }
