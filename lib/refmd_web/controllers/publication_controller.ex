@@ -108,6 +108,7 @@ defmodule RefmdWeb.PublicationController do
       |> put_publication_headers(
         "default-src 'none'; img-src data: https:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
       )
+      |> put_resp_header("cache-control", "public, max-age=60, stale-while-revalidate=300")
       |> robots(publication)
       |> send_resp(200, PublicationHTML.page(publication, public_url(publication.slug)))
     else
@@ -119,21 +120,27 @@ defmodule RefmdWeb.PublicationController do
   def site(conn, %{"site_slug" => site_slug}) do
     with true <- publication_host?(conn),
          publications when publications != [] <- Publishing.list_site(site_slug) do
+      listed_only = Enum.filter(publications, & &1.listed)
+
+      {visible, indexed?} =
+        if listed_only != [], do: {listed_only, true}, else: {publications, false}
+
       conn =
         conn
         |> put_publication_headers(
           "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
         )
+        |> put_resp_header("cache-control", "public, max-age=60, stale-while-revalidate=300")
 
       conn =
-        if Enum.any?(publications, & &1.listed),
+        if indexed?,
           do: conn,
           else: put_resp_header(conn, "x-robots-tag", "noindex, nofollow")
 
       send_resp(
         conn,
         200,
-        PublicationHTML.site_index_page(site_slug, publications, publication_base_url())
+        PublicationHTML.site_index_page(site_slug, visible, publication_base_url())
       )
     else
       _ -> not_published(conn)
@@ -145,22 +152,27 @@ defmodule RefmdWeb.PublicationController do
     with true <- publication_host?(conn),
          publications when publications != [] <- Publishing.list_site(site_slug) do
       base = publication_base_url()
+      listed_only = Enum.filter(publications, & &1.listed)
+
+      {visible, indexed?} =
+        if listed_only != [], do: {listed_only, true}, else: {publications, false}
 
       conn =
         conn
         |> put_resp_header("x-content-type-options", "nosniff")
         |> put_resp_header("referrer-policy", "no-referrer")
+        |> put_resp_header("cache-control", "public, max-age=60, stale-while-revalidate=300")
         |> put_resp_content_type("application/rss+xml")
 
       conn =
-        if Enum.any?(publications, & &1.listed),
+        if indexed?,
           do: conn,
           else: put_resp_header(conn, "x-robots-tag", "noindex, nofollow")
 
       send_resp(
         conn,
         200,
-        PublicationHTML.rss_feed(site_slug, "#{base}/p/site/#{site_slug}", publications, base)
+        PublicationHTML.rss_feed(site_slug, "#{base}/p/site/#{site_slug}", visible, base)
       )
     else
       _ -> send_resp(conn, 404, "")
@@ -175,8 +187,10 @@ defmodule RefmdWeb.PublicationController do
 
       {title, url, items} =
         if is_binary(publication.site_slug) and publication.site_slug != "" do
-          {publication.site_slug, "#{base}/p/site/#{publication.site_slug}",
-           Publishing.list_site(publication.site_slug)}
+          site_items = Publishing.list_site(publication.site_slug)
+          listed_only = Enum.filter(site_items, & &1.listed)
+          visible = if listed_only != [], do: listed_only, else: site_items
+          {publication.site_slug, "#{base}/p/site/#{publication.site_slug}", visible}
         else
           {publication.title, public_url(publication.slug), [publication]}
         end
@@ -185,6 +199,7 @@ defmodule RefmdWeb.PublicationController do
         conn
         |> put_resp_header("x-content-type-options", "nosniff")
         |> put_resp_header("referrer-policy", "no-referrer")
+        |> put_resp_header("cache-control", "public, max-age=60, stale-while-revalidate=300")
         |> put_resp_content_type("application/rss+xml")
 
       conn =
@@ -206,6 +221,7 @@ defmodule RefmdWeb.PublicationController do
       conn
       |> put_resp_header("x-content-type-options", "nosniff")
       |> put_resp_header("referrer-policy", "no-referrer")
+      |> put_resp_header("cache-control", "public, max-age=300, stale-while-revalidate=600")
       |> put_resp_content_type("application/xml")
       |> send_resp(200, PublicationHTML.sitemap_xml(publications, publication_base_url()))
     else

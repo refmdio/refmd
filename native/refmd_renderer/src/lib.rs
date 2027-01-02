@@ -60,6 +60,10 @@ fn font_resolver(fonts_dir: &str) -> &'static usvg::FontdbResolver {
             let mut db = usvg::fontdb::Database::new();
             if !dir.is_empty() {
                 load_fonts_from_dir(&mut db, Path::new(&dir));
+                let web_dir = Path::new(&dir).join("web");
+                if web_dir.is_dir() {
+                    load_fonts_from_dir(&mut db, &web_dir);
+                }
             }
             db.set_sans_serif_family("IBM Plex Sans");
             db
