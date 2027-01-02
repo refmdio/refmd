@@ -499,19 +499,17 @@ pub(crate) fn search_in(
     // scan indexed rows in `search` in one query rather than N+1 lookups.
     if indexed_bodies.is_empty() && (has_trigram_positive || needs_body_filter) {
         let scan_limit = if needs_body_filter {
-            visible_docs.len().min(10_000) as i64
+            visible_docs.len().min(10_000)
         } else {
-            SMALL_VAULT_FUZZY_BODY_LIMIT
+            SMALL_VAULT_FUZZY_BODY_LIMIT as usize
         };
         let total_indexed: i64 =
             connection.query_row("SELECT count(*) FROM search", [], |row| row.get(0))?;
-        if total_indexed <= scan_limit || needs_body_filter {
+        if total_indexed <= scan_limit as i64 || needs_body_filter {
             for (workspace, resource, tags, body) in
-                scan_indexed_search(connection, scan_limit, &visible_workspaces)?
+                scan_indexed_search(connection, scan_limit, &visible_workspaces, &visible_docs)?
             {
-                if visible_docs.contains_key(&(workspace, resource)) {
-                    indexed_bodies.insert((workspace, resource), (tags, body));
-                }
+                indexed_bodies.insert((workspace, resource), (tags, body));
             }
         }
     }
@@ -553,8 +551,11 @@ pub(crate) fn search_in(
         } else if !fzf_query.is_empty()
             && let Some(m) = fzf_query.match_fields(&[(&doc.title, 48), (&doc.path, 20)])
         {
-            if has_negation {
+            if has_negation || needs_body_filter {
                 let (tags, body) = load_indexed_text(connection, workspace, resource)?;
+                if needs_body_filter && !matches_structured_body(&doc.title, &body, &parsed) {
+                    continue;
+                }
                 let Some(full) = fzf_query.match_fields(&[
                     (&doc.title, 48),
                     (&doc.path, 20),
@@ -1032,26 +1033,25 @@ fn query_like_candidates(
     Ok(out)
 }
 
-fn scan_indexed_search(
+fn scan_indexed_search<V>(
     connection: &rusqlite::Connection,
-    limit: i64,
+    limit: usize,
     workspaces: &[Id],
+    visible_docs: &std::collections::BTreeMap<(Id, Id), V>,
 ) -> Result<Vec<(Id, Id, String, String)>, Error> {
-    if workspaces.is_empty() {
+    if workspaces.is_empty() || limit == 0 {
         return Ok(Vec::new());
     }
     let placeholders = (0..workspaces.len())
-        .map(|i| format!("?{}", i + 2))
+        .map(|i| format!("?{}", i + 1))
         .collect::<Vec<_>>()
         .join(", ");
     let sql = format!(
         "SELECT workspace, resource, tags, body FROM search
-         WHERE workspace IN ({placeholders})
-         LIMIT ?1"
+         WHERE workspace IN ({placeholders})"
     );
     let mut statement = connection.prepare(&sql)?;
-    let mut bind_vals: Vec<rusqlite::types::Value> = Vec::with_capacity(workspaces.len() + 1);
-    bind_vals.push(rusqlite::types::Value::Integer(limit));
+    let mut bind_vals: Vec<rusqlite::types::Value> = Vec::with_capacity(workspaces.len());
     for ws in workspaces {
         bind_vals.push(rusqlite::types::Value::Blob(ws.0.to_vec()));
     }
@@ -1067,7 +1067,13 @@ fn scan_indexed_search(
     for row in rows {
         let (workspace, resource, tags, body) = row?;
         if let (Ok(workspace), Ok(resource)) = (workspace.try_into(), resource.try_into()) {
-            out.push((Id(workspace), Id(resource), tags, body));
+            let key = (Id(workspace), Id(resource));
+            if visible_docs.contains_key(&key) {
+                out.push((key.0, key.1, tags, body));
+                if out.len() >= limit {
+                    break;
+                }
+            }
         }
     }
     Ok(out)

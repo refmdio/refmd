@@ -1015,8 +1015,35 @@ fn commit_member_change(
     encoded_intent: &[u8],
     created: Timestamp,
 ) -> Result<(), Error> {
-    if let Err((_, rejection)) = view.clone().apply(&submission) {
-        return Err(Error::Refused(rejection.reason()));
+    // Keep every queued Submission well under MAX_STRUCTURE_SIZE (8 MiB) so
+    // `outbox::pending` can always decode it cleanly, splitting overflow
+    // `ResourceKeysV2` batches into follow-up submissions in the same transaction.
+    const MAX_SUBMISSION_TARGET: usize = 4 * 1024 * 1024;
+    let submissions = if encode(&submission).len() <= MAX_SUBMISSION_TARGET {
+        vec![submission]
+    } else {
+        let mut primary = Vec::new();
+        let mut follow_ups = Vec::new();
+        for object in submission.objects {
+            if object.object_type == refmd_protocol::sync::ObjectType::ResourceKeysV2 {
+                follow_ups.push(Submission {
+                    objects: vec![object],
+                });
+            } else {
+                primary.push(object);
+            }
+        }
+        let mut all = Vec::with_capacity(1 + follow_ups.len());
+        all.push(Submission { objects: primary });
+        all.extend(follow_ups);
+        all
+    };
+
+    let mut check_view = view.clone();
+    for sub in &submissions {
+        if let Err((_, rejection)) = check_view.apply(sub) {
+            return Err(Error::Refused(rejection.reason()));
+        }
     }
     if let Some((new_kid, new_wk)) = new_wk_pair {
         transaction.execute(
@@ -1041,12 +1068,23 @@ fn commit_member_change(
             ],
         )?;
     }
-    outbox::queue_with_intent(
-        transaction,
-        Scope::Workspace(workspace),
-        &submission,
-        Some(encoded_intent),
-        created,
-    )?;
+    let mut iter = submissions.into_iter();
+    if let Some(primary) = iter.next() {
+        outbox::queue_with_intent(
+            transaction,
+            Scope::Workspace(workspace),
+            &primary,
+            Some(encoded_intent),
+            created,
+        )?;
+    }
+    for follow_up in iter {
+        outbox::queue(
+            transaction,
+            Scope::Workspace(workspace),
+            &follow_up,
+            created,
+        )?;
+    }
     Ok(())
 }

@@ -370,7 +370,10 @@ impl Engine {
         }
         let state = view.current_state();
         let mut results = Vec::new();
-        for item in outbox::pending(self.store().connection(), Scope::Workspace(workspace))? {
+        let mut dropped_auth_hashes = std::collections::BTreeSet::new();
+        let pending_items =
+            outbox::pending(self.store().connection(), Scope::Workspace(workspace))?;
+        for item in &pending_items {
             let Some(Ok(AnyObject::AuthorizationEntryV2(entry))) =
                 item.submission.objects.first().map(|object| object.parse())
             else {
@@ -415,7 +418,25 @@ impl Engine {
             };
             if redundant {
                 outbox::remove(self.store().connection(), item.id)?;
+                dropped_auth_hashes.insert(hash);
                 results.push(Rebuilt::NoLongerNeeded);
+            }
+        }
+        if !dropped_auth_hashes.is_empty() {
+            for item in &pending_items {
+                if let Some(Ok(AnyObject::ResourceKeysV2(batch))) =
+                    item.submission.objects.first().map(|object| object.parse())
+                    && batch
+                        .batch
+                        .tbs
+                        .signer
+                        .authorization
+                        .heads
+                        .iter()
+                        .any(|h| dropped_auth_hashes.contains(h))
+                {
+                    outbox::remove(self.store().connection(), item.id)?;
+                }
             }
         }
         Ok(results)
