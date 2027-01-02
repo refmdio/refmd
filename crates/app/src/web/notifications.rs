@@ -40,8 +40,33 @@ pub(crate) fn send_browser_notification(title: &str, body: &str) {
         &JsValue::from_str("icon"),
         &JsValue::from_str("/images/icon-192.png"),
     );
-    let args = Array::of2(&JsValue::from_str(title), &opts.into());
-    let _ = Reflect::construct(&func, &args);
+    let args = Array::of2(&JsValue::from_str(title), &opts.clone().into());
+    if Reflect::construct(&func, &args).is_ok() {
+        return;
+    }
+    // Android Chrome / PWA forbids `new Notification(...)` and requires
+    // `ServiceWorkerRegistration.showNotification(...)`.
+    let title = title.to_owned();
+    wasm_bindgen_futures::spawn_local(async move {
+        let Ok(nav) = Reflect::get(&window, &JsValue::from_str("navigator")) else {
+            return;
+        };
+        let Ok(sw) = Reflect::get(&nav, &JsValue::from_str("serviceWorker")) else {
+            return;
+        };
+        let Ok(ready) = Reflect::get(&sw, &JsValue::from_str("ready")) else {
+            return;
+        };
+        let Ok(reg) = wasm_bindgen_futures::JsFuture::from(js_sys::Promise::from(ready)).await
+        else {
+            return;
+        };
+        if let Ok(show_fn) = Reflect::get(&reg, &JsValue::from_str("showNotification"))
+            && let Ok(show_fn) = show_fn.dyn_into::<js_sys::Function>()
+        {
+            let _ = show_fn.call2(&reg, &JsValue::from_str(&title), &opts.into());
+        }
+    });
 }
 
 /// Requests browser Notification permission and, when VAPID Web Push is enabled

@@ -59,10 +59,23 @@ pub fn open_file_input(
     if let Some(accept) = accept {
         set(&input, "accept", &JsValue::from_str(accept))?;
     }
+    // Attach the hidden input to `document.body` so Safari/iOS does not GC a
+    // detached element before the asynchronous `change` / `cancel` event fires.
+    if let Ok(style) = get(&input, "style") {
+        let _ = set(&style, "display", &JsValue::from_str("none"));
+    }
+    if let Ok(body) = get(&document, "body")
+        && !body.is_null()
+        && !body.is_undefined()
+    {
+        let _ = call(&body, "appendChild", std::slice::from_ref(&input));
+    }
     let chosen = Promise::new(&mut |resolve, _| {
         for event in ["change", "cancel"] {
             let resolve = resolve.clone();
+            let input_ref = input.clone();
             let listener = Closure::once_into_js(move || {
+                let _ = call(&input_ref, "remove", &[]);
                 resolve.call0(&JsValue::NULL).ok();
             });
             call(
@@ -140,10 +153,16 @@ pub fn offer(name: &str, bytes: &[u8], media_type: &str, offer: Offer) -> Result
         Offer::Tab => {
             let tab = call(&global, "open", &[url.clone(), JsValue::from_str("_blank")])?;
             if tab.is_null() || tab.is_undefined() {
-                call(&url_class, "revokeObjectURL", &[url])?;
-                return Err(crate::i18n::tr("attachments.tab_blocked").to_string());
+                // Safari/iOS may block `window.open` after async decryption;
+                // fall back to triggering a download link instead of failing.
+                let document = get(&global, "document")?;
+                let link = call(&document, "createElement", &[JsValue::from_str("a")])?;
+                set(&link, "href", &url)?;
+                set(&link, "download", &JsValue::from_str(name))?;
+                call(&link, "click", &[])?;
+            } else {
+                set(&tab, "opener", &JsValue::NULL)?;
             }
-            set(&tab, "opener", &JsValue::NULL)?;
             let revoke = Closure::once_into_js(move || {
                 let _ = call(&url_class, "revokeObjectURL", &[url]);
             });

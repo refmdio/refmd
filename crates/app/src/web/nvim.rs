@@ -67,6 +67,21 @@ impl WebNvim {
     /// Starts the `nvim` worker and boots `nvim-opt.wasm` with optional user
     /// `init.lua` and Pure Lua plugins.
     pub fn start(config: NvimConfig) -> Result<Self, String> {
+        let global = js_sys::global();
+        let isolated = js_sys::Reflect::get(&global, &JsValue::from_str("crossOriginIsolated"))
+            .ok()
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let has_sab = js_sys::Reflect::get(&global, &JsValue::from_str("SharedArrayBuffer"))
+            .ok()
+            .is_some_and(|v| !v.is_undefined() && !v.is_null());
+        if !isolated || !has_sab {
+            return Err(
+                "Neovim requires cross-origin isolation (SharedArrayBuffer is unavailable)"
+                    .to_owned(),
+            );
+        }
+
         let options = WorkerOptions::new();
         options.set_type(WorkerType::Module);
         let worker = Worker::new_with_options(&super::bridge::worker_url(WORKER)?, &options)
