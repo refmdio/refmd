@@ -576,11 +576,9 @@ async function handlePluginStream(port, request) {
           // Ignore cancel errors.
         }
         port.postMessage({
-          kind: "head",
-          status: response.status,
-          headers: extractHeaders(response.headers),
+          kind: "end",
+          error: { code: "denied", message: "cross-origin redirect denied" },
         });
-        port.postMessage({ kind: "end", error: null });
         return;
       }
       if (hop === MAX_REDIRECTS) {
@@ -638,7 +636,18 @@ async function handlePluginStream(port, request) {
     }
 
     const reader = response.body.getReader();
+    // Keep the MV3 service worker alive during slow SSE/NDJSON inference pauses.
+    const keepalive = setInterval(() => {
+      try {
+        if (typeof chrome !== "undefined" && chrome.runtime?.getPlatformInfo) {
+          chrome.runtime.getPlatformInfo(() => {});
+        }
+      } catch {
+        // Ignore keepalive errors.
+      }
+    }, 20_000);
     let total = 0;
+    try {
     while (!cancelled) {
       stepTimer = setTimeout(() => {
         timedOut = true;
@@ -668,6 +677,9 @@ async function handlePluginStream(port, request) {
     }
     if (!cancelled) {
       port.postMessage({ kind: "end", error: null });
+    }
+    } finally {
+      clearInterval(keepalive);
     }
   } catch (err) {
     if (cancelled) {

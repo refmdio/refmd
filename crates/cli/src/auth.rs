@@ -145,6 +145,8 @@ pub(crate) fn login(
 pub(crate) struct RestrictedScope {
     pub(crate) workspaces: Vec<String>,
     pub(crate) edit: bool,
+    pub(crate) delete: bool,
+    pub(crate) read_only: bool,
 }
 
 /// The names of seven emoji, as a terminal shows them: "dog cat lion …".
@@ -217,9 +219,15 @@ pub(crate) fn device_add(
         None => None,
         Some(restricted) => {
             let engine = online.lock()?;
-            let mut permissions = vec![Permission::Comment];
-            if restricted.edit {
-                permissions.push(Permission::Edit);
+            let mut permissions = Vec::new();
+            if !restricted.read_only {
+                permissions.push(Permission::Comment);
+                if restricted.edit {
+                    permissions.push(Permission::Edit);
+                }
+                if restricted.delete {
+                    permissions.push(Permission::Delete);
+                }
             }
             let scope: Vec<ScopeEntry> = resolve_workspace_flags(&engine, &restricted.workspaces)?
                 .into_iter()

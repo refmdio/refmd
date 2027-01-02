@@ -411,6 +411,17 @@ pub(crate) enum DeviceCommand {
         /// comment.
         #[arg(long, requires = "restricted")]
         edit: bool,
+        /// Lets the restricted device move documents and folders to the trash.
+        #[arg(long, requires = "restricted")]
+        delete: bool,
+        /// Limits the restricted device to reading documents only (no
+        /// commenting, editing, or deleting).
+        #[arg(
+            long,
+            requires = "restricted",
+            conflicts_with_all = ["edit", "delete"]
+        )]
+        read_only: bool,
     },
     /// Revokes another device of this account (revoking a full device requires
     /// --recovery-key).

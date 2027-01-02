@@ -443,8 +443,15 @@ fn run_device_command(context: &Context, command: DeviceCommand) -> Result<Repor
             restricted,
             workspaces,
             edit,
+            delete,
+            read_only,
         } => {
-            let scope = restricted.then_some(auth::RestrictedScope { workspaces, edit });
+            let scope = restricted.then_some(auth::RestrictedScope {
+                workspaces,
+                edit,
+                delete,
+                read_only,
+            });
             auth::device_add(context, emoji.as_deref(), scope.as_ref())
         }
         DeviceCommand::Revoke {

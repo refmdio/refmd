@@ -149,6 +149,11 @@ impl OAuthResponse {
     }
 }
 
+/// Global failed passcode cap within a 15-minute sliding window across all
+/// authorization sessions to prevent CSRF-rotation brute-forcing.
+const GLOBAL_PASSCODE_WINDOW: Duration = Duration::from_secs(15 * 60);
+const GLOBAL_MAX_PASSCODE_FAILURES: usize = 15;
+
 /// In-memory OAuth 2.1 state for one `refmd mcp --http` server process.
 pub(crate) struct OAuthServer {
     issuer: String,
@@ -160,6 +165,7 @@ pub(crate) struct OAuthServer {
     codes: BTreeMap<String, AuthorizationCode>,
     access_tokens: BTreeMap<String, AccessToken>,
     refresh_tokens: BTreeMap<String, RefreshToken>,
+    global_passcode_failures: Vec<Instant>,
 }
 
 impl OAuthServer {
@@ -176,6 +182,7 @@ impl OAuthServer {
             codes: BTreeMap::new(),
             access_tokens: BTreeMap::new(),
             refresh_tokens: BTreeMap::new(),
+            global_passcode_failures: Vec::new(),
         }
     }
 
@@ -482,7 +489,20 @@ impl OAuthServer {
             );
         }
 
+        let now = Instant::now();
+        self.global_passcode_failures
+            .retain(|ts| now.saturating_duration_since(*ts) < GLOBAL_PASSCODE_WINDOW);
+        if self.global_passcode_failures.len() >= GLOBAL_MAX_PASSCODE_FAILURES {
+            return OAuthResponse::html(
+                429,
+                render_error_page(
+                    "Too many invalid server token attempts. Wait 15 minutes before trying again.",
+                ),
+            );
+        }
+
         if !ct_eq(passcode.as_bytes(), self.operator_secret.as_bytes()) {
+            self.global_passcode_failures.push(now);
             pending.attempts = pending.attempts.saturating_add(1);
             if pending.attempts >= MAX_PASSCODE_ATTEMPTS {
                 return redirect_oauth_error(
@@ -508,6 +528,7 @@ impl OAuthServer {
             return OAuthResponse::html(403, html);
         }
 
+        self.global_passcode_failures.clear();
         let Ok(code) = random_token() else {
             return redirect_oauth_error(
                 &pending.redirect_uri,
