@@ -109,7 +109,6 @@ impl EnrollState {
     }
 
     /// Sets the busy state of the open account-reset form, if any.
-    #[cfg(target_arch = "wasm32")]
     pub fn set_reset_busy(&self, busy: bool, cx: &mut App) {
         if let Some(form) = &self.reset {
             form.update(cx, |form, cx| form.set_busy(busy, cx));

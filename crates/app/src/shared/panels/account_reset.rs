@@ -60,7 +60,6 @@ impl ResetForm {
     }
 
     /// Marks whether an account reset operation is currently in flight.
-    #[cfg(any(target_arch = "wasm32", test))]
     pub fn set_busy(&mut self, busy: bool, cx: &mut Context<Self>) {
         if self.busy != busy {
             self.busy = busy;

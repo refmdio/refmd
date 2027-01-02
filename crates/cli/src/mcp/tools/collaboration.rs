@@ -57,8 +57,15 @@ impl Runner<'_> {
     }
 
     pub(super) fn post_comment(&mut self, arguments: &Arguments<'_>) -> Result<Output, CliError> {
+        const MAX_COMMENT_BYTES: usize = 16 * 1024;
         let reference = arguments.string("document")?;
         let text = arguments.string("text")?;
+        if text.trim().is_empty() {
+            return Err(CliError::usage("comment text must not be empty"));
+        }
+        if text.len() > MAX_COMMENT_BYTES {
+            return Err(CliError::usage("comment text exceeds 16 KiB limit"));
+        }
         let thread = arguments
             .optional_string("thread")?
             .map(|raw| path::parse_id(&raw))

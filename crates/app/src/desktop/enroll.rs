@@ -102,6 +102,10 @@ impl EnrollView {
         cx.notify();
     }
 
+    pub fn set_reset_busy(&self, busy: bool, cx: &mut App) {
+        self.state.set_reset_busy(busy, cx);
+    }
+
     fn offer_reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.state.offer_reset(
             |this: &mut Self| &mut this.state,

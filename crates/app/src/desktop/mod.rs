@@ -285,61 +285,58 @@ impl RefmdApp {
         cx: &mut Context<Self>,
     ) {
         let view = cx.new(|cx| EnrollView::new(backend.clone(), window, cx));
-        let subscription =
-            cx.subscribe_in(
-                &view,
-                window,
-                move |this, _, event, window, cx| match event {
-                    EnrollEvent::Enrolled => this.show_workbench(backend.clone(), window, cx),
-                    EnrollEvent::Cancel => {
-                        let server = backend.label().to_owned();
-                        let account = backend.account();
-                        this.clear_session_state(&server, account, true, window, cx);
-                        if let Some(session) = backend.take_session() {
-                            let _ = session.sign_out();
-                        }
-                        this.show_sign_in(Some(server), None, window, cx);
+        let subscription = cx.subscribe_in(
+            &view,
+            window,
+            move |this, enroll_view, event, window, cx| match event {
+                EnrollEvent::Enrolled => this.show_workbench(backend.clone(), window, cx),
+                EnrollEvent::Cancel => {
+                    let server = backend.label().to_owned();
+                    let account = backend.account();
+                    this.clear_session_state(&server, account, true, window, cx);
+                    if let Some(session) = backend.take_session() {
+                        let _ = session.sign_out();
                     }
-                    EnrollEvent::Reset(display_name) => {
-                        let server = backend.label().to_owned();
-                        let account = backend.account();
-                        this.clear_session_state(&server, account, true, window, cx);
-                        let Some(session) = backend.take_session() else {
-                            return;
-                        };
-                        let created = std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .map_or(0, |elapsed| elapsed.as_millis() as u64);
-                        match session.reset_account(
-                            display_name,
-                            &tr("sign_in.default_workspace"),
-                            Some(crate::i18n::current().tag()),
-                            created,
-                        ) {
-                            Ok((session, key)) => {
-                                this.show_sign_in(Some(server), None, window, cx);
-                                if let Screen::SignIn(view) = &this.screen {
-                                    view.update(cx, |view, cx| {
-                                        view.show_recovery_key(key, session, cx)
-                                    });
-                                }
+                    this.show_sign_in(Some(server), None, window, cx);
+                }
+                EnrollEvent::Reset(display_name) => {
+                    enroll_view.update(cx, |v, cx| v.set_reset_busy(true, cx));
+                    let server = backend.label().to_owned();
+                    let account = backend.account();
+                    this.clear_session_state(&server, account, true, window, cx);
+                    let Some(session) = backend.take_session() else {
+                        return;
+                    };
+                    let created = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |elapsed| elapsed.as_millis() as u64);
+                    match session.reset_account(
+                        display_name,
+                        &tr("sign_in.default_workspace"),
+                        Some(crate::i18n::current().tag()),
+                        created,
+                    ) {
+                        Ok((session, key)) => {
+                            this.show_sign_in(Some(server), None, window, cx);
+                            if let Screen::SignIn(view) = &this.screen {
+                                view.update(cx, |view, cx| {
+                                    view.show_recovery_key(key, session, cx)
+                                });
                             }
-                            Err(error) => this.show_sign_in(
-                                Some(server),
-                                Some(
-                                    tr_with(
-                                        "sign_in.create_failed",
-                                        &[("error", &error.to_string())],
-                                    )
-                                    .to_string(),
-                                ),
-                                window,
-                                cx,
-                            ),
                         }
+                        Err(error) => this.show_sign_in(
+                            Some(server),
+                            Some(
+                                tr_with("sign_in.create_failed", &[("error", &error.to_string())])
+                                    .to_string(),
+                            ),
+                            window,
+                            cx,
+                        ),
                     }
-                },
-            );
+                }
+            },
+        );
         self._subscriptions = vec![subscription];
         self.screen = Screen::Enroll(view);
         cx.notify();
