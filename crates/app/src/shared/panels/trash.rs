@@ -33,6 +33,7 @@ pub struct TrashView<B: Manage> {
     /// When emptying the trash, the initial item count so the UI can show
     /// server-confirmed deletion progress (`done / total`) as items are purged.
     emptying_total: Option<usize>,
+    scroll: UniformListScrollHandle,
     message: Option<(SharedString, bool)>,
 }
 
@@ -46,6 +47,7 @@ impl<B: Manage> TrashView<B> {
             items: Vec::new(),
             can_purge: false,
             emptying_total: None,
+            scroll: UniformListScrollHandle::new(),
             message: None,
         };
         view.refresh(cx);
@@ -243,38 +245,79 @@ impl<B: Manage> Render for TrashView<B> {
                         .text_color(muted),
                 )
             })
-            .children(self.items.iter().enumerate().map(|(index, item)| {
-                let resource = item.resource;
-                let target = item.clone();
-                h_flex()
-                    .id(("trashed", index))
-                    .gap_2()
-                    .child(gpui_kit::component::Icon::new(if item.is_folder() {
-                        IconName::Folder
-                    } else {
-                        IconName::FileText
-                    }))
-                    .child(div().flex_1().child(display_title(&item.title)))
-                    .child(
-                        Button::new(("restore-document", index))
-                            .small()
-                            .label(tr("tree.restore"))
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| this.restore(resource, cx)),
-                            ),
-                    )
-                    .when(self.can_purge, |this| {
-                        this.child(
-                            Button::new(("purge-document", index))
-                                .small()
-                                .ghost()
-                                .label(tr("tree.purge"))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.confirm_purge(target.clone(), window, cx)
-                                })),
-                        )
+            .when(!self.items.is_empty(), |this| {
+                let items = Rc::new(self.items.clone());
+                let count = items.len();
+                let can_purge = self.can_purge;
+                let view = cx.entity().downgrade();
+                let list_height = px((count.clamp(1, 10) as f32) * 40.);
+                this.child(
+                    uniform_list("trash-virtual-list", count, move |range, _, _| {
+                        range
+                            .filter_map(|index| {
+                                let item = items.get(index)?;
+                                let resource = item.resource;
+                                let target = item.clone();
+                                let view_restore = view.clone();
+                                let view_purge = view.clone();
+                                Some(
+                                    h_flex()
+                                        .id(("trashed", index))
+                                        .w_full()
+                                        .h(px(40.))
+                                        .items_center()
+                                        .gap_2()
+                                        .child(gpui_kit::component::Icon::new(
+                                            if item.is_folder() {
+                                                IconName::Folder
+                                            } else {
+                                                IconName::FileText
+                                            },
+                                        ))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .truncate()
+                                                .child(display_title(&item.title)),
+                                        )
+                                        .child(
+                                            Button::new(("restore-document", index))
+                                                .small()
+                                                .label(tr("tree.restore"))
+                                                .on_click(move |_, _, cx| {
+                                                    let _ = view_restore.update(cx, |this, cx| {
+                                                        this.restore(resource, cx)
+                                                    });
+                                                }),
+                                        )
+                                        .when(can_purge, |row| {
+                                            row.child(
+                                                Button::new(("purge-document", index))
+                                                    .small()
+                                                    .ghost()
+                                                    .label(tr("tree.purge"))
+                                                    .on_click(move |_, window, cx| {
+                                                        let target = target.clone();
+                                                        let _ =
+                                                            view_purge.update(cx, |this, cx| {
+                                                                this.confirm_purge(
+                                                                    target, window, cx,
+                                                                )
+                                                            });
+                                                    }),
+                                            )
+                                        })
+                                        .into_any_element(),
+                                )
+                            })
+                            .collect()
                     })
-            }))
+                    .track_scroll(&self.scroll)
+                    .w_full()
+                    .h(list_height),
+                )
+            })
             .when_some(self.message.clone(), |this, (message, error)| {
                 this.child(
                     div()

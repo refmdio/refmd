@@ -54,6 +54,7 @@ pub struct AuditPanel<B: Audit> {
     error: Option<SharedString>,
     filter: Option<ItemId>,
     filter_state: Entity<SelectState<Vec<FilterChoice>>>,
+    scroll: UniformListScrollHandle,
     _subscription: Subscription,
 }
 
@@ -69,6 +70,7 @@ impl<B: Audit> AuditPanel<B> {
         let subscription = cx.subscribe(&filter_state, |this: &mut Self, _, event, cx| {
             let SelectEvent::Confirm(choice) = event;
             this.filter = choice.flatten();
+            this.scroll.scroll_to_item(0, ScrollStrategy::Top);
             cx.notify();
         });
         let mut panel = Self {
@@ -78,6 +80,7 @@ impl<B: Audit> AuditPanel<B> {
             error: None,
             filter: None,
             filter_state,
+            scroll: UniformListScrollHandle::new(),
             _subscription: subscription,
         };
         panel.refresh(window, cx);
@@ -306,46 +309,73 @@ impl<B: Audit> Render for AuditPanel<B> {
                     )
                 },
             )
-            .child(
-                // The sheet scrolls the rows: a region of its own here
-                // would have no height to fill.
-                v_flex()
-                    .id("audit-rows")
-                    .children(rows.into_iter().map(|row| {
-                        let id = SharedString::from(format!(
-                            "audit-{}-{:?}-{}",
-                            row.at,
-                            row.action,
-                            row.resource
-                                .as_deref()
-                                .or(row.subject.as_deref())
-                                .unwrap_or("")
-                        ));
-                        v_flex()
-                            .id(ElementId::Name(id))
-                            .py_2()
-                            .gap_0p5()
-                            .border_b_1()
-                            .border_color(border)
-                            .child(div().text_sm().child(describe(row)))
-                            .child(
-                                h_flex()
-                                    .gap_2()
-                                    .text_xs()
-                                    .text_color(muted)
-                                    .child(actor(row))
-                                    .child(format_time(row.at))
-                                    .when(!row.verified, |this| this.child(tr("audit.reported")))
-                                    .when(!row.permitted, |this| {
-                                        this.child(
-                                            div()
-                                                .text_color(danger)
-                                                .child(tr("audit.not_permitted")),
-                                        )
-                                    }),
-                            )
-                    })),
-            )
+            .child({
+                let rows_owned: Rc<Vec<AuditRow>> = Rc::new(rows.into_iter().cloned().collect());
+                let count = rows_owned.len();
+                let list_height = px((count.clamp(1, 8) as f32) * 56.);
+                div().id("audit-rows").w_full().when(count > 0, |el| {
+                    let rows_for_list = rows_owned.clone();
+                    el.child(
+                        uniform_list("audit-virtual-list", count, move |range, _, _| {
+                            range
+                                .filter_map(|index| {
+                                    let row = rows_for_list.get(index)?;
+                                    let id = SharedString::from(format!(
+                                        "audit-{index}-{}-{:?}-{}",
+                                        row.at,
+                                        row.action,
+                                        row.resource
+                                            .as_deref()
+                                            .or(row.subject.as_deref())
+                                            .unwrap_or("")
+                                    ));
+                                    Some(
+                                        v_flex()
+                                            .id(ElementId::Name(id))
+                                            .w_full()
+                                            .h(px(56.))
+                                            .justify_center()
+                                            .py_1p5()
+                                            .gap_0p5()
+                                            .border_b_1()
+                                            .border_color(border)
+                                            .child(
+                                                div()
+                                                    .w_full()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .text_sm()
+                                                    .child(describe(row)),
+                                            )
+                                            .child(
+                                                h_flex()
+                                                    .gap_2()
+                                                    .text_xs()
+                                                    .text_color(muted)
+                                                    .child(actor(row))
+                                                    .child(format_time(row.at))
+                                                    .when(!row.verified, |this| {
+                                                        this.child(tr("audit.reported"))
+                                                    })
+                                                    .when(!row.permitted, |this| {
+                                                        this.child(
+                                                            div()
+                                                                .text_color(danger)
+                                                                .child(tr("audit.not_permitted")),
+                                                        )
+                                                    }),
+                                            )
+                                            .into_any_element(),
+                                    )
+                                })
+                                .collect()
+                        })
+                        .track_scroll(&self.scroll)
+                        .w_full()
+                        .h(list_height),
+                    )
+                })
+            })
             .when(unreadable > 0, |this| {
                 this.child(
                     Label::new(tr_with(
