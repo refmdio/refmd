@@ -664,6 +664,7 @@ impl RenderOnce for KeyboardTree {
         let theme = self.theme.clone();
         let on_move = self.on_move.clone();
         let on_import = self.on_import.clone();
+        let content_h = rems(metrics.row_height * count as f32);
         let tree = div()
             .id(id)
             .role(Role::Tree)
@@ -673,8 +674,8 @@ impl RenderOnce for KeyboardTree {
             .on_key_down(keys)
             .flex()
             .flex_col()
-            .size_full()
-            .min_h_0()
+            .w_full()
+            .when(count > 0, |el| el.h(content_h).max_h_full().min_h_0())
             .themed(&theme, cx);
         let tree = if count == 0 {
             #[cfg(feature = "perf-harness")]
@@ -711,7 +712,9 @@ impl RenderOnce for KeyboardTree {
                     },
                 )
                 .track_scroll(&scroll)
-                .size_full(),
+                .w_full()
+                .flex_1()
+                .min_h_0(),
             )
         };
         // Dropped on the tree's free space, a row moves to the top level,

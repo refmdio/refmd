@@ -99,7 +99,7 @@ pub struct HistoryPanel<B: History> {
     current_text: Option<String>,
     diff: Option<Rc<TextDiff>>,
     versions_scroll: UniformListScrollHandle,
-    diff_scroll: UniformListScrollHandle,
+    diff_list: ListState,
     loading_selected: bool,
     loading_previous: bool,
     loading_current: bool,
@@ -128,7 +128,7 @@ impl<B: History> HistoryPanel<B> {
             current_text: None,
             diff: None,
             versions_scroll: UniformListScrollHandle::new(),
-            diff_scroll: UniformListScrollHandle::new(),
+            diff_list: ListState::new(0, ListAlignment::Top, px(200.)),
             loading_selected: false,
             loading_previous: false,
             loading_current: false,
@@ -277,7 +277,8 @@ impl<B: History> HistoryPanel<B> {
                 _ => None,
             },
         };
-        self.diff_scroll.scroll_to_item(0, ScrollStrategy::Top);
+        self.diff_list
+            .reset(self.diff.as_ref().map_or(0, |d| d.rows.len()));
     }
 
     fn is_loading_view(&self) -> bool {
@@ -421,7 +422,7 @@ fn render_diff_line(line: &DiffLine, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-fn render_diff_rows(diff: &Rc<TextDiff>, scroll: &UniformListScrollHandle, cx: &App) -> AnyElement {
+fn render_diff_rows(diff: &Rc<TextDiff>, diff_list: &ListState, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let muted = theme.muted_foreground;
     if diff.is_empty() {
@@ -436,52 +437,37 @@ fn render_diff_rows(diff: &Rc<TextDiff>, scroll: &UniformListScrollHandle, cx: &
     }
 
     let diff_rc = diff.clone();
-    let row_count = diff_rc.rows.len();
-    let list_height = px((row_count.clamp(1, 14) as f32) * 24.);
+    let list_height = px(((diff_rc.rows.len().clamp(1, 14) as f32) * 24.).min(320.));
     div()
         .w_full()
         .min_w_0()
         .font_family(theme.mono_font_family.clone())
         .text_sm()
         .child(
-            uniform_list(
-                "history-diff-virtual-list",
-                row_count,
-                move |range, _, cx| {
-                    let theme = cx.theme();
-                    let muted = theme.muted_foreground;
-                    range
-                        .filter_map(|idx| {
-                            let row = diff_rc.rows.get(idx)?;
-                            Some(match row {
-                                DiffRow::Line(line) => div()
-                                    .w_full()
-                                    .h(px(24.))
-                                    .overflow_hidden()
-                                    .child(render_diff_line(line, cx))
-                                    .into_any_element(),
-                                DiffRow::Collapsed { count } => div()
-                                    .w_full()
-                                    .h(px(24.))
-                                    .px_3()
-                                    .flex()
-                                    .items_center()
-                                    .bg(theme.muted.opacity(0.45))
-                                    .border_y_1()
-                                    .border_color(theme.border.opacity(0.6))
-                                    .text_xs()
-                                    .text_color(muted)
-                                    .child(tr_with(
-                                        "history.unchanged_lines",
-                                        &[("count", &count.to_string())],
-                                    ))
-                                    .into_any_element(),
-                            })
-                        })
-                        .collect()
-                },
-            )
-            .track_scroll(scroll)
+            list(diff_list.clone(), move |idx, _window, cx| {
+                let theme = cx.theme();
+                let muted = theme.muted_foreground;
+                let Some(row) = diff_rc.rows.get(idx) else {
+                    return div().into_any_element();
+                };
+                match row {
+                    DiffRow::Line(line) => render_diff_line(line, cx),
+                    DiffRow::Collapsed { count } => div()
+                        .w_full()
+                        .px_3()
+                        .py_1()
+                        .bg(theme.muted.opacity(0.45))
+                        .border_y_1()
+                        .border_color(theme.border.opacity(0.6))
+                        .text_xs()
+                        .text_color(muted)
+                        .child(tr_with(
+                            "history.unchanged_lines",
+                            &[("count", &count.to_string())],
+                        ))
+                        .into_any_element(),
+                }
+            })
             .w_full()
             .h(list_height),
         )
@@ -677,7 +663,7 @@ impl<B: History> Render for HistoryPanel<B> {
                                         .child(self.text.clone().unwrap_or_default())
                                         .into_any_element()
                                 } else if let Some(diff) = &self.diff {
-                                    render_diff_rows(diff, &self.diff_scroll, cx)
+                                    render_diff_rows(diff, &self.diff_list, cx)
                                 } else {
                                     div()
                                         .p_3()

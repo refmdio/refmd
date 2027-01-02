@@ -734,6 +734,10 @@ impl<B: Hooks> RenderedEditor<B> {
                 )
             });
             self.doc_selection = None;
+            self.pending_undo = None;
+            if let Some((r_off, r_rem, r_ins)) = crate::shared::text::splice(&self.text, &current) {
+                self.rebase_history_for_remote_splice(r_off, r_rem, r_ins.len());
+            }
             self.set_text_local(current);
             self.last_source_text.clear();
             self.last_source_matches_text = true;

@@ -50,6 +50,7 @@ struct PdfViewState {
     pdf: Option<Pdf>,
     page_count: usize,
     start_page: usize,
+    last_rendered_count: usize,
     page_input: String,
     zoom_index: usize,
     fit_width: bool,
@@ -64,6 +65,7 @@ impl Default for PdfViewState {
             pdf: None,
             page_count: 0,
             start_page: 1,
+            last_rendered_count: 1,
             page_input: "1".to_owned(),
             zoom_index: DEFAULT_ZOOM_INDEX,
             fit_width: false,
@@ -214,6 +216,7 @@ impl PdfViewState {
             payload_bytes += entry_bytes;
             rendered.push(entry);
         }
+        self.last_rendered_count = rendered.len().max(1);
         rendered
     }
 
@@ -313,7 +316,8 @@ impl Plugin for PdfViewer {
                         state.set_page(next);
                     }
                     (Some("next-window"), _) if state.start_page < state.page_count => {
-                        let next = (state.start_page + WINDOW_PAGES).min(state.page_count);
+                        let step = state.last_rendered_count.max(1);
+                        let next = (state.start_page + step).min(state.page_count);
                         state.set_page(next);
                     }
                     (Some("prev-page" | "prev_page"), _) if state.start_page > 1 => {

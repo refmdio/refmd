@@ -15,25 +15,42 @@ defmodule RefmdWeb.AuthController do
   @providers %{"oidc" => :oidc, "github" => :github}
 
   def request(conn, %{"provider" => provider}) do
+    linking_user_id = get_session(conn, :linking_user_id)
+    conn = delete_session(conn, :linking_user_id)
+
     with {:ok, strategy, canonical} <- enabled_strategy(provider),
          {:ok, %{url: url, session_params: session_params}} <-
            ExternalAuth.authorize_url(strategy) do
+      oauth_params =
+        %{
+          "provider" => canonical,
+          "params" => session_params
+        }
+        |> then(fn map ->
+          if is_binary(linking_user_id),
+            do: Map.put(map, "linking_user_id", linking_user_id),
+            else: map
+        end)
+
       conn
-      |> put_session(:oauth_session_params, %{"provider" => canonical, "params" => session_params})
+      |> put_session(:oauth_session_params, oauth_params)
       |> redirect(external: url)
     else
       {:error, :not_found} ->
         conn |> send_resp(404, "Not found") |> halt()
 
       {:error, reason} ->
-        failure(conn, {strategy_name(provider), :request}, reason)
+        failure(conn, {strategy_name(provider), :request}, reason, is_binary(linking_user_id))
     end
   end
 
   def callback(conn, %{"provider" => provider} = params) do
     stored = get_session(conn, :oauth_session_params)
-    linking_user_id = get_session(conn, :linking_user_id)
-    conn = delete_session(conn, :oauth_session_params)
+
+    linking_user_id =
+      (is_map(stored) && stored["linking_user_id"]) || get_session(conn, :linking_user_id)
+
+    conn = conn |> delete_session(:oauth_session_params) |> delete_session(:linking_user_id)
 
     with {:ok, strategy, canonical} <- enabled_strategy(provider),
          {:ok, session_params} <- extract_session_params(stored, canonical),
@@ -41,22 +58,23 @@ defmodule RefmdWeb.AuthController do
            ExternalAuth.callback(strategy, params, session_params,
              linking_user_id: linking_user_id
            ) do
-      complete_sign_in(conn, user)
+      complete_sign_in(conn, user, linking_user_id)
     else
       {:error, :email_mismatch} ->
+        {path, conn} = Session.pop_return_to(conn)
+
         conn
-        |> delete_session(:linking_user_id)
         |> put_flash(
           :error,
-          "Could not link provider: the provider's email does not match your account."
+          gettext("The external account email does not match your signed-in account.")
         )
-        |> redirect(to: "/settings/account")
+        |> redirect(to: path)
 
       {:error, :not_found} ->
         conn |> send_resp(404, "Not found") |> halt()
 
       {:error, reason} ->
-        failure(conn, {strategy_name(provider), :callback}, reason)
+        failure(conn, {strategy_name(provider), :callback}, reason, is_binary(linking_user_id))
     end
   end
 
@@ -119,10 +137,7 @@ defmodule RefmdWeb.AuthController do
 
   defp strategy_name(provider), do: Map.get(@providers, provider, provider)
 
-  defp complete_sign_in(conn, user) do
-    linking_user_id = get_session(conn, :linking_user_id)
-    conn = delete_session(conn, :linking_user_id)
-
+  defp complete_sign_in(conn, user, linking_user_id) do
     if is_binary(linking_user_id) and linking_user_id != user.id do
       {path, conn} = Session.pop_return_to(conn)
 
@@ -145,9 +160,9 @@ defmodule RefmdWeb.AuthController do
     end
   end
 
-  defp failure(conn, activity, reason) do
+  defp failure(conn, activity, reason, linking?) do
     Logger.warning("External sign-in failed (#{inspect(activity)}): #{inspect(reason)}")
-    linking? = is_binary(get_session(conn, :linking_user_id))
+    linking? = linking? or is_binary(get_session(conn, :linking_user_id))
     conn = delete_session(conn, :linking_user_id)
 
     if linking? do
